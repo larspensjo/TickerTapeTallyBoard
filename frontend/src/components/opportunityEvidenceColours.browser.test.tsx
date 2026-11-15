@@ -1,5 +1,11 @@
 import "../styles.css";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -97,6 +103,9 @@ it("keeps evidence readable, approximation amber and n/a italic", () => {
     </MemoryRouter>,
   );
   const table = screen.getByRole("table", { name: "Opportunities" });
+  fireEvent.click(
+    within(table).getByRole("button", { name: "Show details for Company 1" }),
+  );
   const company = within(table).getByRole("group", {
     name: "Evidence for Company 1",
   });
@@ -118,6 +127,9 @@ it("keeps evidence readable, approximation amber and n/a italic", () => {
       "approximately 1.00%; built from three of four quarters",
     ),
   ).toBeTruthy();
+  fireEvent.click(
+    within(table).getByRole("button", { name: "Show details for Company 2" }),
+  );
   const fund = within(table).getByRole("group", {
     name: "Evidence for Company 2",
   });
@@ -139,6 +151,9 @@ it("keeps evidence within a 640px panel while its columns scroll sideways", asyn
   const table = screen.getByRole("table", { name: "Opportunities" });
   const wrapper = table.closest<HTMLDivElement>(".table-wrap");
   if (!wrapper) throw new Error("Missing table scroll container");
+  fireEvent.click(
+    within(table).getByRole("button", { name: "Show details for Company 1" }),
+  );
   expect(wrapper.scrollWidth).toBeGreaterThan(wrapper.clientWidth);
   const groups = within(table).getAllByRole("group", { name: /Evidence for/ });
   for (const scrollLeft of [0, wrapper.scrollWidth / 2, wrapper.scrollWidth]) {

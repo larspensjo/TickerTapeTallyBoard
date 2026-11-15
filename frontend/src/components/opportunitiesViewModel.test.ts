@@ -90,6 +90,72 @@ function symbols(rows: { instrument: { symbol: string } }[]): string[] {
   return rows.map((row) => row.instrument.symbol);
 }
 
+describe("opportunity evidence disclosure", () => {
+  const holding = {
+    ...opportunityRow("DIP", "-8.00"),
+    evidence: opportunityEvidence(),
+  };
+  const other = {
+    ...opportunityRow("OTHER", "-3.00"),
+    evidence: opportunityEvidence(),
+  };
+  const input = {
+    requestedWindow: "7d" as const,
+    order: "best_candidates_first" as const,
+    isError: false,
+    errorMessage: null,
+  };
+
+  it("starts collapsed and expands only the selected holding with a verdict", () => {
+    expect(
+      buildOpportunitiesViewModel({
+        ...input,
+        response: response([holding, other]),
+      }).rows.every((row) => !row.isExpanded),
+    ).toBe(true);
+    const model = buildOpportunitiesViewModel({
+      ...input,
+      response: response([holding, other]),
+      expandedInstrumentId: holding.instrument.id,
+    });
+    expect(
+      model.rows
+        .filter((row) => row.isExpanded)
+        .map((row) => row.instrument.id),
+    ).toEqual([holding.instrument.id]);
+  });
+
+  it.each(["7d", "14d", "30d"] as const)(
+    "keeps expansion in window %s after sorting",
+    (window) => {
+      const model = buildOpportunitiesViewModel({
+        ...input,
+        response: response([holding, other], window),
+        requestedWindow: window,
+        order: "risers_first",
+        expandedInstrumentId: holding.instrument.id,
+      });
+      expect(
+        model.rows
+          .filter((row) => row.isExpanded)
+          .map((row) => row.instrument.id),
+      ).toEqual([holding.instrument.id]);
+    },
+  );
+
+  it("does not expand a holding that lost its verdict, or one no longer shown", () => {
+    for (const rows of [[{ ...holding, evidence: null }, other], [other], []]) {
+      const model = buildOpportunitiesViewModel({
+        ...input,
+        response: response(rows),
+        expandedInstrumentId: holding.instrument.id,
+      });
+      expect(model.rows.every((row) => !row.isExpanded)).toBe(true);
+      expect(model.expandedInstrumentId).toBeNull();
+    }
+  });
+});
+
 describe("sortOpportunityRows", () => {
   const rows = [
     opportunityRow("NONE", ["no_price_source"]),

@@ -1,5 +1,5 @@
 import "../styles.css";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OpportunityVerdictCode } from "../api/types";
@@ -77,6 +77,9 @@ it("keeps verdict chip fills, neutral cautions and readable evidence colours", (
         </main>
       </div>
     </MemoryRouter>,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Show details for Company 1" }),
   );
   for (const [label, foreground, background] of [
     ["Sentiment-dip candidate", "--up", "--up-soft"],

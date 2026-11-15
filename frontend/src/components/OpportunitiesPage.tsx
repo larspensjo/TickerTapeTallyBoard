@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Fragment, useEffect, useReducer } from "react";
 import { useOpportunities } from "../api/queries";
 import {
@@ -30,15 +31,18 @@ import { StaleSignal } from "./valuationDisplay";
 export interface OpportunitiesPageState {
   window: OpportunityWindow;
   order: OpportunityOrder;
+  expandedInstrumentId: number | null;
 }
 
 export type OpportunitiesPageAction =
   | { type: "windowChanged"; window: OpportunityWindow }
-  | { type: "orderChanged"; order: OpportunityOrder };
+  | { type: "orderChanged"; order: OpportunityOrder }
+  | { type: "detailsToggled"; instrumentId: number };
 
 export const initialOpportunitiesPageState: OpportunitiesPageState = {
   window: "7d",
   order: "best_candidates_first",
+  expandedInstrumentId: null,
 };
 
 const WINDOW_KEY = "opportunities.window";
@@ -71,6 +75,7 @@ export function loadOpportunitiesPageState(): OpportunitiesPageState {
       initialOpportunitiesPageState.window,
     ),
     order: loadOpportunityOrder(),
+    expandedInstrumentId: null,
   };
 }
 
@@ -94,6 +99,14 @@ export function opportunitiesPageReducer(
         return state;
       }
       return { ...state, order: action.order };
+    case "detailsToggled":
+      return {
+        ...state,
+        expandedInstrumentId:
+          state.expandedInstrumentId === action.instrumentId
+            ? null
+            : action.instrumentId,
+      };
   }
 }
 
@@ -114,6 +127,7 @@ export function OpportunitiesPage() {
     response: opportunitiesQuery.data,
     requestedWindow: state.window,
     order: state.order,
+    expandedInstrumentId: state.expandedInstrumentId,
     isError: opportunitiesQuery.isError,
     errorMessage: opportunitiesQuery.error?.message ?? null,
   });
@@ -231,12 +245,34 @@ export function OpportunitiesPage() {
                     <Fragment key={row.instrument.id}>
                       <tr
                         className={
-                          row.verdict ? "opportunity-with-evidence" : undefined
+                          row.verdict
+                            ? `opportunity-disclosable${row.isExpanded ? " opportunity-with-evidence" : ""}`
+                            : undefined
                         }
+                        onClick={(event) => {
+                          if (
+                            event.detail > 1 ||
+                            window.getSelection()?.isCollapsed === false
+                          ) {
+                            return;
+                          }
+                          if (
+                            row.verdict &&
+                            event.target instanceof Element &&
+                            !event.target.closest(
+                              'a, button, input, select, textarea, summary, label, audio[controls], video[controls], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="combobox"], [tabindex], [contenteditable]:not([contenteditable="false"])',
+                            )
+                          ) {
+                            dispatch({
+                              type: "detailsToggled",
+                              instrumentId: row.instrument.id,
+                            });
+                          }
+                        }}
                       >
                         <td
                           aria-describedby={
-                            row.verdict
+                            row.isExpanded
                               ? `opportunity-evidence-${row.instrument.id}`
                               : undefined
                           }
@@ -250,11 +286,39 @@ export function OpportunitiesPage() {
                         <td>
                           {row.verdict ? (
                             <div className="opportunity-verdict">
-                              <span
-                                className={`status-chip opportunity-verdict-chip ${row.verdict.tone}`}
-                              >
-                                {row.verdict.label}
-                              </span>
+                              <div className="opportunity-verdict-heading">
+                                <span
+                                  className={`status-chip opportunity-verdict-chip ${row.verdict.tone}`}
+                                >
+                                  {row.verdict.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="opportunity-details-toggle"
+                                  aria-label={`${row.isExpanded ? "Hide" : "Show"} details for ${row.instrument.name}`}
+                                  aria-expanded={row.isExpanded}
+                                  aria-controls={
+                                    row.isExpanded
+                                      ? `opportunity-evidence-${row.instrument.id}`
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    dispatch({
+                                      type: "detailsToggled",
+                                      instrumentId: row.instrument.id,
+                                    })
+                                  }
+                                >
+                                  {row.isExpanded ? (
+                                    <ChevronDown size={16} aria-hidden="true" />
+                                  ) : (
+                                    <ChevronRight
+                                      size={16}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                              </div>
                               <span className="opportunity-because">
                                 {row.verdict.because}
                               </span>
@@ -322,14 +386,14 @@ export function OpportunitiesPage() {
                           ) : null}
                         </td>
                       </tr>
-                      {row.verdict ? (
+                      {row.isExpanded ? (
                         // biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: This continuation contains evidence text, not a second holding or interactive table row.
                         <tr
                           role="presentation"
                           className="opportunity-evidence-row"
                         >
                           <td role="presentation" colSpan={7}>
-                            <EvidenceLine
+                            <EvidenceDetails
                               id={`opportunity-evidence-${row.instrument.id}`}
                               checks={row.checks}
                               name={row.instrument.name}
@@ -386,7 +450,7 @@ function latestPriceCell(price: OpportunityLatestPriceViewModel) {
   );
 }
 
-function EvidenceLine({
+function EvidenceDetails({
   id,
   checks,
   name,

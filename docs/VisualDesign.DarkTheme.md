@@ -263,13 +263,28 @@ price. A replay of stored price history found no measurable difference in the
 following month between dips the price checks flagged and other dips; the company
 checks could not be replayed."
 
-Every row with a verdict has a full-width evidence line beneath it, spanning all
-columns, capped to the scroll area's visible width without widening the table.
-It stays in view while the data columns scroll sideways. The line
-belongs to the holding above, with no divider between them and the usual hairline
-after the evidence. Hovering either part uses `--surface-2` for both. It retains
-one accessible data row per holding; its text is reachable in a labelled evidence
-group described by the instrument cell. Rows without a verdict remain single-line. Checks appear as "Name: result" in this order: Unusual drop,
+Every row with a verdict starts with its evidence collapsed. A chevron disclosure
+button beside the verdict chip shows or hides details; clicking noninteractive
+content in the holding's data row does the same, except during text selection or
+multi-clicks. Only one holding can be expanded at a time. Expansion lasts for this
+page visit, survives window and order changes, and is never saved to settings. If
+the expanded holding is absent or loses its verdict under another window or order,
+nothing is shown expanded; it is expanded again when it returns with a verdict.
+Rows without a verdict have no disclosure. A collapsed row has the usual hairline
+beneath it.
+
+Expanded evidence spans all columns, capped to the scroll area's visible width
+without widening the table. It stays in view while the data columns scroll
+sideways. The block belongs to the holding above, with no divider between them
+and the usual hairline after the evidence. Hovering either part uses `--surface-2`
+for both. It retains one accessible data row per holding. The disclosure button
+names the holding, reports its expanded state and controls the labelled evidence
+group, also described by the instrument cell. Collapsed evidence is not rendered
+and neither control nor cell references a missing group.
+
+Checks appear one per line with a fixed-width (10rem), muted label column and
+results wrapping within their own column, never beneath the label. They keep the
+"Name: result" wording and this order: Unusual drop,
 Off its high, Report in the period, Report coming soon, Business, Market, Stopped
 falling, Ex-dividend, Room to buy. Labels may use `--text-muted`; results and
 unknown reasons use Body-sm (13px) in `--text-secondary`, with figures in mono.

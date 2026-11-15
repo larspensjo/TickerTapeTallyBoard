@@ -157,6 +157,7 @@ export interface OpportunityStaleSignalViewModel {
 
 export interface OpportunityRowViewModel {
   verdict: OpportunityVerdictViewModel | null;
+  isExpanded: boolean;
   checks: OpportunityCheckEntry[];
   instrument: Instrument;
   changeAvailable: boolean;
@@ -180,6 +181,7 @@ export type OpportunitiesPageStatus =
   | "available";
 
 export interface OpportunitiesViewModel {
+  expandedInstrumentId: number | null;
   hasVerdicts: boolean;
   status: OpportunitiesPageStatus;
   message: string | null;
@@ -193,6 +195,7 @@ export interface BuildOpportunitiesViewModelInput {
   response?: OpportunitiesResponse;
   requestedWindow: OpportunityWindow;
   order: OpportunityOrder;
+  expandedInstrumentId?: number | null;
   isError: boolean;
   errorMessage: string | null;
 }
@@ -277,7 +280,10 @@ function contextViewModel(row: OpportunityRow) {
 function rowViewModel(
   row: OpportunityRow,
   periodStart: string,
+  expandedInstrumentId: number | null,
 ): OpportunityRowViewModel {
+  const isExpanded =
+    row.evidence != null && row.instrument.id === expandedInstrumentId;
   const change = row.price_change;
   const latestPrice = row.latest_close
     ? {
@@ -289,6 +295,7 @@ function rowViewModel(
 
   if (change.status === "available") {
     return {
+      isExpanded,
       verdict:
         row.evidence == null ? null : opportunityVerdictViewModel(row.evidence),
       checks:
@@ -314,6 +321,7 @@ function rowViewModel(
   );
   const label = reasons.length > 0 ? reasons.join(", ") : "Unavailable";
   return {
+    isExpanded,
     verdict:
       row.evidence == null ? null : opportunityVerdictViewModel(row.evidence),
     checks:
@@ -342,6 +350,7 @@ export function buildOpportunitiesViewModel(
       periodSubtitle: null,
       isUpdating: false,
       rows: [],
+      expandedInstrumentId: null,
       hasVerdicts: false,
     };
   }
@@ -359,6 +368,7 @@ export function buildOpportunitiesViewModel(
       periodSubtitle: null,
       isUpdating: false,
       rows: [],
+      expandedInstrumentId: null,
       hasVerdicts: false,
     };
   }
@@ -372,6 +382,14 @@ export function buildOpportunitiesViewModel(
         response.period.end_date,
       )}`;
 
+  const rows = sortOpportunityRows(response.rows, input.order).map((row) =>
+    rowViewModel(
+      row,
+      response.period.start_date,
+      input.expandedInstrumentId ?? null,
+    ),
+  );
+
   return {
     status: response.rows.length === 0 ? "empty" : "available",
     message: response.rows.length === 0 ? "No holdings yet." : null,
@@ -379,8 +397,8 @@ export function buildOpportunitiesViewModel(
     periodSubtitle,
     isUpdating,
     hasVerdicts: response.rows.some((row) => row.evidence != null),
-    rows: sortOpportunityRows(response.rows, input.order).map((row) =>
-      rowViewModel(row, response.period.start_date),
-    ),
+    expandedInstrumentId:
+      rows.find((row) => row.isExpanded)?.instrument.id ?? null,
+    rows,
   };
 }

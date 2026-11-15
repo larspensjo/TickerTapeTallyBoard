@@ -245,7 +245,8 @@ button {
 .brand:focus-visible,
 .app-nav a:focus-visible,
 .segmented-control button:focus-visible,
-.sort-button:focus-visible {
+.sort-button:focus-visible,
+.opportunity-details-toggle:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
@@ -787,6 +788,36 @@ table {
   gap: var(--space-1);
 }
 
+.opportunity-verdict-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.opportunity-details-toggle {
+  display: inline-flex;
+  flex: 0 0 24px;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.opportunity-details-toggle:hover {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+.opportunity-disclosable {
+  cursor: pointer;
+}
+
 .status-chip.opportunity-verdict-chip.candidate {
   border-color: rgb(from var(--up) r g b / 28%);
   background: var(--up-soft);
@@ -835,8 +866,11 @@ table {
   line-height: 1.5;
 }
 
-.opportunity-check + .opportunity-check::before {
-  content: " · ";
+.opportunity-check {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding-block: 2px;
 }
 
 .opportunity-check-name {

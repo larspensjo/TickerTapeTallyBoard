@@ -124,6 +124,7 @@ function dataRows() {
 }
 
 afterEach(() => {
+  window.getSelection()?.removeAllRanges();
   cleanup();
   vi.clearAllMocks();
   localStorage.clear();
@@ -386,6 +387,14 @@ describe("Opportunities verdict presentation", () => {
     );
     renderPage();
     const table = screen.getByRole("table", { name: "Opportunities" });
+    expect(
+      within(table).queryByRole("group", { name: /Evidence for/ }),
+    ).toBeNull();
+    fireEvent.click(
+      within(table).getByRole("button", {
+        name: "Show details for Candidate Company",
+      }),
+    );
     const line = within(table).getByRole("group", {
       name: "Evidence for Candidate Company",
     });
@@ -428,6 +437,178 @@ describe("Opportunities verdict presentation", () => {
     expect(dataRows()).toHaveLength(2);
     expect(
       within(dataRows()[0]).getByRole("link", { name: "Rising Company" }),
+    ).toBeTruthy();
+    expect(
+      within(table).getByRole("group", {
+        name: "Evidence for Candidate Company",
+      }),
+    ).toBe(line);
+  });
+
+  it("discloses one holding at a time through its button or noninteractive row content", () => {
+    useAppMode.mockReturnValue({ canMutate: false });
+    const first = opportunityRow(10, "First Company", "-8.00");
+    first.evidence = opportunityEvidence();
+    const second = opportunityRow(11, "Second Company", "-5.00");
+    second.evidence = opportunityEvidence();
+    const riser = opportunityRow(12, "Rising Company", "2.00");
+    useOpportunities.mockReturnValue(
+      queryResult(response("7d", [first, second, riser])),
+    );
+    renderPage();
+    const table = screen.getByRole("table", { name: "Opportunities" });
+    const firstButton = within(table).getByRole("button", {
+      name: "Show details for First Company",
+    });
+    const firstCell = within(dataRows()[0]).getByRole("cell", {
+      name: /First Company/,
+    });
+    expect(firstButton).toHaveAttribute("aria-expanded", "false");
+    expect(firstButton).not.toHaveAttribute("aria-controls");
+    expect(firstCell).not.toHaveAttribute("aria-describedby");
+    expect(
+      within(table).queryByRole("group", { name: /Evidence for/ }),
+    ).toBeNull();
+    expect(within(dataRows()[2]).queryByRole("button")).toBeNull();
+
+    fireEvent.click(firstButton);
+    const firstGroup = within(table).getByRole("group", {
+      name: "Evidence for First Company",
+    });
+    expect(firstButton).toHaveAccessibleName("Hide details for First Company");
+    expect(firstButton).toHaveAttribute("aria-expanded", "true");
+    expect(firstButton).toHaveAttribute("aria-controls", firstGroup.id);
+    expect(firstCell).toHaveAttribute("aria-describedby", firstGroup.id);
+    expect(
+      within(table).getAllByRole("group", { name: /Evidence for/ }),
+    ).toHaveLength(1);
+    expect(dataRows()).toHaveLength(3);
+
+    // A navigation link remains a navigation link and does not disclose its row.
+    fireEvent.click(
+      within(dataRows()[1]).getByRole("link", { name: "Second Company" }),
+    );
+    expect(
+      within(table).getByRole("group", { name: "Evidence for First Company" }),
+    ).toBe(firstGroup);
+    fireEvent.click(within(dataRows()[1]).getByText("-5.00%"));
+    expect(
+      within(table).queryByRole("group", {
+        name: "Evidence for First Company",
+      }),
+    ).toBeNull();
+    expect(
+      within(table).getAllByRole("group", { name: /Evidence for/ }),
+    ).toHaveLength(1);
+    expect(
+      within(table).getByRole("group", { name: "Evidence for Second Company" }),
+    ).toBeTruthy();
+    expect(firstCell).not.toHaveAttribute("aria-describedby");
+    expect(firstButton).not.toHaveAttribute("aria-controls");
+
+    fireEvent.click(
+      within(table).getByRole("button", {
+        name: "Hide details for Second Company",
+      }),
+    );
+    expect(
+      within(table).queryByRole("group", { name: /Evidence for/ }),
+    ).toBeNull();
+    fireEvent.click(within(dataRows()[0]).getByText("-8.00%"));
+    fireEvent.click(within(dataRows()[0]).getByText("-8.00%"));
+    expect(
+      within(table).queryByRole("group", { name: /Evidence for/ }),
+    ).toBeNull();
+  });
+
+  it.each(["multi-click", "text selection"])(
+    "ignores row clicks during %s while keeping the disclosure button usable",
+    (interaction) => {
+      useAppMode.mockReturnValue({ canMutate: false });
+      const first = opportunityRow(10, "First Company", "-8.00");
+      first.evidence = opportunityEvidence();
+      const second = opportunityRow(11, "Second Company", "-5.00");
+      second.evidence = opportunityEvidence();
+      useOpportunities.mockReturnValue(
+        queryResult(response("7d", [first, second])),
+      );
+      renderPage();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show details for First Company" }),
+      );
+      const secondChange = screen.getByText("-5.00%");
+      if (interaction === "text selection") {
+        const range = document.createRange();
+        range.selectNodeContents(secondChange);
+        window.getSelection()?.addRange(range);
+      }
+      const detail = interaction === "multi-click" ? 2 : 1;
+      fireEvent.click(secondChange, { detail });
+      fireEvent.click(screen.getByText("-8.00%"), { detail });
+      expect(
+        screen.getByRole("group", { name: "Evidence for First Company" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("group", { name: "Evidence for Second Company" }),
+      ).toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show details for Second Company" }),
+        { detail },
+      );
+      expect(
+        screen.getByRole("group", { name: "Evidence for Second Company" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("group", { name: "Evidence for First Company" }),
+      ).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Hide details for Second Company" }),
+        { detail },
+      );
+      expect(screen.queryByRole("group", { name: /Evidence for/ })).toBeNull();
+
+      window.getSelection()?.removeAllRanges();
+      fireEvent.click(secondChange, { detail: 1 });
+      expect(
+        screen.getByRole("group", { name: "Evidence for Second Company" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("keeps details across windows and restores them when the verdict returns", () => {
+    useAppMode.mockReturnValue({ canMutate: false });
+    useOpportunities.mockImplementation((window: OpportunityWindow) => {
+      const row = opportunityRow(10, "Candidate Company", "-8.00");
+      row.evidence = window === "30d" ? null : opportunityEvidence();
+      return queryResult(response(window, [row]));
+    });
+    renderPage();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Show details for Candidate Company",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "2 weeks" }));
+    expect(
+      screen.getByRole("group", { name: "Evidence for Candidate Company" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+    expect(screen.queryByRole("group", { name: /Evidence for/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /details for Candidate Company/ }),
+    ).toBeNull();
+    expect(
+      within(dataRows()[0]).getByRole("cell", { name: /Candidate Company/ }),
+    ).not.toHaveAttribute("aria-describedby");
+    fireEvent.click(screen.getByRole("button", { name: "1 week" }));
+    expect(
+      screen.getByRole("button", {
+        name: "Hide details for Candidate Company",
+      }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("group", { name: "Evidence for Candidate Company" }),
     ).toBeTruthy();
   });
 

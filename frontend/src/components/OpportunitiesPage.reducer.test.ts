@@ -17,6 +17,7 @@ describe("opportunitiesPageReducer", () => {
     expect(initialOpportunitiesPageState).toEqual({
       window: "7d",
       order: "best_candidates_first",
+      expandedInstrumentId: null,
     });
   });
 
@@ -26,7 +27,7 @@ describe("opportunitiesPageReducer", () => {
       window: "30d",
     });
 
-    expect(next).toEqual({ window: "30d", order: "best_candidates_first" });
+    expect(next).toEqual({ ...initialOpportunitiesPageState, window: "30d" });
   });
 
   it("changes the order without touching the window", () => {
@@ -35,7 +36,45 @@ describe("opportunitiesPageReducer", () => {
       order: "risers_first",
     });
 
-    expect(next).toEqual({ window: "7d", order: "risers_first" });
+    expect(next).toEqual({
+      ...initialOpportunitiesPageState,
+      order: "risers_first",
+    });
+  });
+
+  it("opens, switches and closes details for one holding at a time", () => {
+    const opened = opportunitiesPageReducer(initialOpportunitiesPageState, {
+      type: "detailsToggled",
+      instrumentId: 1,
+    });
+    expect(opened.expandedInstrumentId).toBe(1);
+    const switched = opportunitiesPageReducer(opened, {
+      type: "detailsToggled",
+      instrumentId: 2,
+    });
+    expect(switched.expandedInstrumentId).toBe(2);
+    expect(
+      opportunitiesPageReducer(switched, {
+        type: "detailsToggled",
+        instrumentId: 2,
+      }).expandedInstrumentId,
+    ).toBeNull();
+  });
+
+  it("keeps the expanded holding when the window or order changes", () => {
+    const state = { ...initialOpportunitiesPageState, expandedInstrumentId: 1 };
+    expect(
+      opportunitiesPageReducer(state, {
+        type: "windowChanged",
+        window: "30d",
+      }).expandedInstrumentId,
+    ).toBe(1);
+    expect(
+      opportunitiesPageReducer(state, {
+        type: "orderChanged",
+        order: "risers_first",
+      }).expandedInstrumentId,
+    ).toBe(1);
   });
 
   it("returns the same state when the value does not change", () => {
@@ -74,15 +113,21 @@ describe("opportunities page persistence", () => {
   });
 
   it("saves both settings and loads them back", () => {
-    saveOpportunitiesPageState({ window: "14d", order: "risers_first" });
+    saveOpportunitiesPageState({
+      window: "14d",
+      order: "risers_first",
+      expandedInstrumentId: 1,
+    });
 
     expect(localStorage.getItem("opportunities.window")).toBe('"14d"');
     expect(localStorage.getItem("opportunities.ordering")).toBe(
       '"risers_first"',
     );
+    expect(localStorage.length).toBe(2);
     expect(loadOpportunitiesPageState()).toEqual({
       window: "14d",
       order: "risers_first",
+      expandedInstrumentId: null,
     });
   });
 });
@@ -109,7 +154,7 @@ describe("opportunities ordering carry-over", () => {
   it.each(["best_candidates_first", "fallers_first", "risers_first"] as const)(
     "round-trips %s under the new key and ignores the retired key",
     (order) => {
-      saveOpportunitiesPageState({ window: "7d", order });
+      saveOpportunitiesPageState({ ...initialOpportunitiesPageState, order });
       localStorage.setItem(
         "opportunities.order",
         JSON.stringify(
