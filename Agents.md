@@ -21,6 +21,11 @@ investigation, implementation, and verification; explain observable outcomes.
   ambiguities that materially affect behavior, scope, compatibility, or user data;
   explain the user-facing tradeoff and recommend an option. Resolve ordinary
   implementation details using judgment without requiring user code review.
+- UI and UX choices (layout, wording, interaction details) are usually cheap to
+  change. When planning or implementing, choose a sensible design, say what was
+  chosen, and let the user iterate on the result instead of asking up front. Ask
+  first only when the choice would be costly to reverse, such as one that shapes
+  stored data, compatibility, or a decision-log commitment.
 
 ## Project boundaries
 
