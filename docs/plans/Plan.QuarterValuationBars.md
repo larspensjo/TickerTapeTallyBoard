@@ -760,7 +760,8 @@ confirm the API, but the visual check waits for Phase 6.
   - `QuarterValuation` and `ValuationPrice`;
   - `FundamentalsQuarter.valuation`;
   - `InstrumentFundamentals.latest_quarter_now`;
-  - the six new `FigureReasonCode`s.
+  - the seven new `FigureReasonCode`s (the six below plus `quarter_currency_missing`,
+    added by the backend during implementation).
 - **`src/components/companyFiguresViewModel.ts`.** Add reason texts:
   - `quarter_close_missing`: "No stored close on or before the quarter end"
   - `quarter_close_too_old`: "The last close before the quarter end is more than five
@@ -771,6 +772,7 @@ confirm the API, but the visual check waits for Phase 6.
     quarter end"
   - `loss_quarter`: "The quarter's earnings are zero or negative"
   - `quarter_shares_missing`: "No diluted share count was reported for the quarter"
+  - `quarter_currency_missing`: "The quarter's figures carry no report currency"
   - Final wording is the builder's call.
 - **`src/components/companyFiguresPanelViewModel.ts`.**
   - `quarterChartView` adds a `ratio` view per bar (P/S for the sales chart, P/E for the

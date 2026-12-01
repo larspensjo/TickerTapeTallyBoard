@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
+
 use super::PriceCandidate;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,12 +35,22 @@ pub fn resolve_price_series(series_by_precedence: &[&[PriceCandidate]]) -> Vec<P
 pub fn pick_latest_on_or_before(
     candidates_by_precedence: &[Option<PriceCandidate>],
 ) -> Option<PriceCandidate> {
+    pick_latest_on_or_before_by_date(candidates_by_precedence.iter().flatten(), |candidate| {
+        candidate.date
+    })
+    .cloned()
+}
+
+/// Keeps any data attached to the candidate selected by date and precedence.
+pub(crate) fn pick_latest_on_or_before_by_date<T>(
+    candidates_by_precedence: impl IntoIterator<Item = T>,
+    date: impl Fn(&T) -> NaiveDate,
+) -> Option<T> {
     candidates_by_precedence
-        .iter()
-        .flatten()
+        .into_iter()
         .fold(None, |selected, candidate| match selected {
-            Some(current) if current.date >= candidate.date => Some(current),
-            _ => Some(candidate.clone()),
+            Some(current) if date(&current) >= date(&candidate) => Some(current),
+            _ => Some(candidate),
         })
 }
 

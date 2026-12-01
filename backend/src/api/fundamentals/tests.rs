@@ -9,16 +9,25 @@ use crate::{
     db::{
         fundamental_values::FetchWrite,
         fundamentals_sources::{GenerationWrite, LinkDefinition, LinkOrigin, PreviousLink},
-        prices,
+        prices, provider_symbols,
     },
     domain::fundamentals::{FundamentalValue, FundamentalsSource},
+    engine_logging::test_support::capture_errors,
     providers::MarketDataProvider,
 };
 use axum::http::StatusCode;
 use chrono::Duration;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+const COMPANY_QUARTER_ENDS: [&str; 5] = [
+    "2025-09-30",
+    "2025-12-31",
+    "2026-03-31",
+    "2026-06-30",
+    "2026-09-30",
+];
 
 fn date(s: &str) -> NaiveDate {
     s.parse().unwrap()
@@ -92,9 +101,11 @@ async fn offline_query_only_demo_endpoints_expose_every_figure_state_and_source_
         ] {
             assert!(f["source"].get(field).is_some(), "{symbol} {field}");
         }
-        for metric in ["pe", "ps", "next_report"] {
-            assert_eq!(row["fundamentals"][metric], f[metric], "{symbol} {metric}");
-        }
+        assert_eq!(
+            row["fundamentals"],
+            json!({"pe": f["pe"], "ps": f["ps"], "next_report": f["next_report"]}),
+            "{symbol}"
+        );
         if let Some(days) = f["next_report"]["days_until"].as_i64() {
             future |= days > 0;
             passed |= days < 0;
@@ -254,15 +265,19 @@ async fn seed_company(state: &AppState, id: i64) {
 }
 
 async fn seed_company_with_currencies(state: &AppState, id: i64, report: &str, listing: &str) {
+    seed_company_quarters(state, id, report, listing, &COMPANY_QUARTER_ENDS).await;
+}
+
+async fn seed_company_quarters(
+    state: &AppState,
+    id: i64,
+    report: &str,
+    listing: &str,
+    ends: &[&str],
+) {
     let today = state.clock.today();
     let mut values = Vec::new();
-    for end in [
-        "2025-09-30",
-        "2025-12-31",
-        "2026-03-31",
-        "2026-06-30",
-        "2026-09-30",
-    ] {
+    for end in ends {
         for (metric, value) in [
             (Metric::Revenue, dec!(1000)),
             (Metric::DilutedEps, dec!(1)),
@@ -314,6 +329,411 @@ async fn seed_company_with_currencies(state: &AppState, id: i64, report: &str, l
         GenerationWrite::Applied(_)
     ));
     tx.commit().await.unwrap();
+}
+
+async fn company_with_headline_price() -> (AppState, i64) {
+    let today = date("2026-11-07");
+    let state = AppState::for_tests().await.with_clock(Clock::fixed(today));
+    let id = seed_valued_at(
+        &state,
+        SeededHoldingSpec {
+            symbol: "TEST",
+            exchange: "STO",
+            currency: "SEK",
+            quantity: 10,
+            price: "100",
+            conviction: "High",
+            price_date: today,
+            fx_date: None,
+            fx_rate: None,
+        },
+    )
+    .await;
+    (state, id)
+}
+
+async fn stored_sek_close(
+    state: &AppState,
+    id: i64,
+    provider: MarketDataProvider,
+    day: &str,
+    close: Decimal,
+    fetched_at: &str,
+) -> prices::PriceRow {
+    prices::upsert(
+        &state.pool,
+        &prices::NewPrice {
+            instrument_id: id,
+            provider,
+            provider_symbol: "TEST".into(),
+            date: date(day),
+            close,
+            currency: "SEK".into(),
+            fetched_at: fetched_at.into(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn assert_complete_value(figure: &Value, value: Decimal) {
+    assert_eq!(figure["certainty"], "complete");
+    assert_eq!(
+        figure["value"]
+            .as_str()
+            .unwrap()
+            .parse::<Decimal>()
+            .unwrap(),
+        value
+    );
+    assert_eq!(figure["reasons"], json!([]));
+}
+
+fn assert_unavailable_reason(figure: &Value, code: &str, detail: Option<&str>) {
+    assert_eq!(figure["certainty"], "unavailable");
+    assert!(figure["value"].is_null());
+    let reason = match detail {
+        Some(detail) => json!({ "code": code, "detail": detail }),
+        None => json!({ "code": code }),
+    };
+    assert_eq!(figure["reasons"], json!([reason]));
+}
+
+#[tokio::test]
+async fn stock_page_values_each_quarter_at_its_close_and_now_at_the_headline_close() {
+    let (state, id) = company_with_headline_price().await;
+    seed_company(&state, id).await;
+    // Make the last quarter's annualised figures differ from trailing-four figures.
+    for (metric, value) in [
+        (Metric::DilutedEps, "2"),
+        (Metric::DilutedNetIncome, "200"),
+        (Metric::Revenue, "2000"),
+    ] {
+        sqlx::query("UPDATE fundamental_values SET value = ? WHERE instrument_id = ? AND period_end = ? AND metric = ?")
+            .bind(value)
+            .bind(id)
+            .bind("2026-09-30")
+            .bind(metric.as_str())
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    let url = format!("/api/instruments/{id}/fundamentals");
+    let before = get(&state, &url).await;
+    let results = [
+        (dec!(80), dec!(20), dec!(2)),
+        (dec!(84), dec!(21), dec!(2.1)),
+        (dec!(88), dec!(22), dec!(2.2)),
+        (dec!(92), dec!(23), dec!(2.3)),
+        (dec!(96), dec!(12), dec!(1.2)),
+    ];
+    for (end, (close, _, _)) in COMPANY_QUARTER_ENDS.into_iter().zip(results) {
+        stored_sek_close(
+            &state,
+            id,
+            MarketDataProvider::Yahoo,
+            end,
+            close,
+            "2026-11-07T08:00:00Z",
+        )
+        .await;
+    }
+
+    let panel = get(&state, &url).await;
+    let quarters = panel["quarters"].as_array().unwrap();
+    assert_eq!(quarters.len(), COMPANY_QUARTER_ENDS.len());
+    for ((quarter, end), (close, pe, ps)) in quarters.iter().zip(COMPANY_QUARTER_ENDS).zip(results)
+    {
+        assert_eq!(quarter["period_end"], end);
+        let valuation = &quarter["valuation"];
+        assert_eq!(
+            valuation["price"],
+            json!({ "date": end, "close": close.to_string(), "currency": "SEK" })
+        );
+        assert!(valuation["fx_conversion"].is_null());
+        // EPS × 4 = 4 (latest 8). Sales × 4 / diluted shares = 40 (latest 80).
+        assert_complete_value(&valuation["pe"], pe);
+        assert_complete_value(&valuation["ps"], ps);
+    }
+    let now = &panel["latest_quarter_now"];
+    assert_eq!(now["period_end"], "2026-09-30");
+    assert_eq!(
+        now["price"],
+        json!({ "date": "2026-11-07", "close": "100", "currency": "SEK" })
+    );
+    assert!(now["fx_conversion"].is_null());
+    assert_complete_value(&now["pe"], dec!(12.5)); // 100 / 8
+    assert_complete_value(&now["ps"], dec!(1.25)); // 100 / 80
+    for metric in ["pe", "ps", "next_report"] {
+        assert_eq!(panel[metric], before[metric]);
+    }
+    assert_complete_value(&panel["pe"], dec!(20)); // 100 / (1 + 1 + 1 + 2)
+    assert_complete_value(&panel["ps"], dec!(2)); // 100 × 100 / 5,000
+    let holdings = get(&state, "/api/holdings").await;
+    let fundamentals = &holdings["holdings"][0]["fundamentals"];
+    assert_eq!(
+        fundamentals,
+        &json!({ "pe": panel["pe"], "ps": panel["ps"], "next_report": panel["next_report"] })
+    );
+}
+
+#[tokio::test]
+async fn historical_valuation_converts_at_the_located_close_date() {
+    let (state, id) = company_with_headline_price().await;
+    seed_company_with_currencies(&state, id, "EUR", "SEK").await;
+    stored_sek_close(
+        &state,
+        id,
+        MarketDataProvider::Yahoo,
+        "2026-09-29",
+        dec!(96),
+        "2026-11-07T08:00:00Z",
+    )
+    .await;
+    for (day, rate) in [
+        ("2026-09-28", dec!(8)),
+        ("2026-09-30", dec!(16)),
+        ("2026-11-07", dec!(10)),
+    ] {
+        fx_rates::upsert(
+            &state.pool,
+            &fx_rates::NewFxRate {
+                base: "EUR".into(),
+                quote: "SEK".into(),
+                date: date(day),
+                rate,
+                provider: BASE_FX_PROVIDER,
+                fetched_at: "2026-11-07T08:00:00Z".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let panel = get(&state, &format!("/api/instruments/{id}/fundamentals")).await;
+    let quarter = &panel["quarters"][4];
+    assert_eq!(quarter["period_end"], "2026-09-30");
+    let valuation = &quarter["valuation"];
+    assert_eq!(valuation["price"]["date"], "2026-09-29");
+    assert_eq!(
+        valuation["fx_conversion"],
+        json!({
+            "from": "EUR", "to": "SEK", "rate": "8", "date": "2026-09-29",
+            "from_rate_date": "2026-09-28", "to_rate_date": "2026-09-29"
+        })
+    );
+    assert_complete_value(&valuation["pe"], dec!(3)); // 96 / (4 × 8)
+    assert_complete_value(&valuation["ps"], dec!(0.3)); // 96 / (40 × 8)
+    assert_complete_value(&panel["pe"], dec!(2.5)); // 100 / (4 × 10)
+    assert_complete_value(&panel["ps"], dec!(0.25)); // 100 / (40 × 10)
+    assert_eq!(
+        panel["latest_quarter_now"]["fx_conversion"],
+        panel["fx_conversion"]
+    );
+}
+
+#[tokio::test]
+async fn old_and_split_stale_closes_keep_the_price_and_explain_the_rejection() {
+    let (state, id) = company_with_headline_price().await;
+    seed_company(&state, id).await;
+    provider_symbols::upsert(
+        &state.pool,
+        &provider_symbols::NewProviderSymbol {
+            instrument_id: id,
+            provider: MarketDataProvider::NasdaqNordic,
+            provider_symbol: "TEST".into(),
+            asset_class: None,
+            currency: Some("SEK".into()),
+            enabled: true,
+            created_at: "2026-11-07T08:00:00Z".into(),
+            updated_at: "2026-11-07T08:00:00Z".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for (provider, day, fetched_at) in [
+        (
+            MarketDataProvider::Yahoo,
+            "2025-09-22",
+            "2026-11-07T08:00:00Z",
+        ),
+        (
+            MarketDataProvider::NasdaqNordic,
+            "2026-03-31",
+            "2026-11-07T08:00:00Z",
+        ),
+        (
+            MarketDataProvider::Yahoo,
+            "2026-06-30",
+            "2026-07-15T00:30:00+02:00",
+        ),
+    ] {
+        stored_sek_close(&state, id, provider, day, dec!(80), fetched_at).await;
+    }
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/api/transactions",
+        json!({
+            "instrument_id": id, "type": "Split", "trade_date": "2026-07-15", "quantity": 10
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let panel = get(&state, &format!("/api/instruments/{id}/fundamentals")).await;
+    for (index, end, close, code, detail) in [
+        // Six weekdays after the close through September 30.
+        (
+            0,
+            "2025-09-30",
+            "2025-09-22",
+            "quarter_close_too_old",
+            "2025-09-22",
+        ),
+        // Nasdaq Nordic has no Yahoo close on this date and does not restate.
+        (
+            2,
+            "2026-03-31",
+            "2026-03-31",
+            "split_since_close",
+            "2026-07-15",
+        ),
+        // July 15 at 00:30 +02:00 is July 14 UTC, before the ledger split.
+        (
+            3,
+            "2026-06-30",
+            "2026-06-30",
+            "split_since_close",
+            "2026-07-15",
+        ),
+    ] {
+        let quarter = &panel["quarters"][index];
+        assert_eq!(quarter["period_end"], end);
+        let valuation = &quarter["valuation"];
+        assert_eq!(
+            valuation["price"],
+            json!({ "date": close, "close": "80", "currency": "SEK" })
+        );
+        for metric in ["pe", "ps"] {
+            assert_unavailable_reason(&valuation[metric], code, Some(detail));
+        }
+    }
+}
+
+#[tokio::test]
+async fn stock_page_returns_only_the_latest_eight_slots_with_valuations() {
+    let (state, id) = company_with_headline_price().await;
+    let ends = [
+        "2024-06-30",
+        "2024-09-30",
+        "2024-12-31",
+        "2025-03-31",
+        "2025-06-30",
+        "2025-09-30",
+        "2025-12-31",
+        "2026-03-31",
+        "2026-06-30",
+        "2026-09-30",
+    ];
+    seed_company_quarters(&state, id, "SEK", "SEK", &ends).await;
+    // The two older closes would fail the request if the loader read past the card window.
+    for (index, end) in ends.into_iter().enumerate() {
+        let fetched_at = if index < 2 {
+            "invalid"
+        } else {
+            "2026-11-07T08:00:00Z"
+        };
+        stored_sek_close(
+            &state,
+            id,
+            MarketDataProvider::Yahoo,
+            end,
+            dec!(80),
+            fetched_at,
+        )
+        .await;
+    }
+    let panel = get(&state, &format!("/api/instruments/{id}/fundamentals")).await;
+    let quarters = panel["quarters"].as_array().unwrap();
+    assert_eq!(quarters.len(), 8);
+    for (quarter, end) in quarters.iter().zip(&ends[2..]) {
+        assert_eq!(quarter["period_end"], *end);
+        assert_complete_value(&quarter["valuation"]["pe"], dec!(20)); // 80 / 4
+        assert_complete_value(&quarter["valuation"]["ps"], dec!(2)); // 80 / 40
+    }
+    assert_complete_value(&panel["sales_growth"], Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn stock_page_values_every_slot_even_without_any_quarter_end_closes() {
+    let (state, id) = company_with_headline_price().await;
+    seed_company(&state, id).await;
+    let panel = get(&state, &format!("/api/instruments/{id}/fundamentals")).await;
+    let quarters = panel["quarters"].as_array().unwrap();
+    assert_eq!(quarters.len(), COMPANY_QUARTER_ENDS.len());
+    for (quarter, end) in quarters.iter().zip(COMPANY_QUARTER_ENDS) {
+        assert_eq!(quarter["period_end"], end);
+        let valuation = &quarter["valuation"];
+        assert_eq!(valuation.get("price"), Some(&Value::Null));
+        for metric in ["pe", "ps"] {
+            assert_unavailable_reason(&valuation[metric], "quarter_close_missing", None);
+        }
+    }
+    assert_complete_value(&panel["latest_quarter_now"]["pe"], dec!(25));
+    assert_complete_value(&panel["latest_quarter_now"]["ps"], dec!(2.5));
+}
+
+#[tokio::test]
+async fn holdings_skip_a_corrupt_close_used_only_by_the_stock_card() {
+    let (state, id) = company_with_headline_price().await;
+    seed_company(&state, id).await;
+    // Keep the daily-change lookup on November 6, after the historical close.
+    stored_sek_close(
+        &state,
+        id,
+        MarketDataProvider::Yahoo,
+        "2026-11-06",
+        dec!(98),
+        "2026-11-07T08:00:00Z",
+    )
+    .await;
+    let fetched_at = "2026-11-07T08:00:00Z";
+    let close = stored_sek_close(
+        &state,
+        id,
+        MarketDataProvider::Yahoo,
+        "2026-09-30",
+        dec!(80),
+        fetched_at,
+    )
+    .await;
+    let baseline = get(&state, "/api/holdings").await;
+    let uri = format!("/api/instruments/{id}/fundamentals");
+    for (field, stored_close, stored_fetched_at) in [
+        ("close", "invalid", fetched_at),
+        ("fetched_at", "80", "invalid"),
+    ] {
+        sqlx::query("UPDATE prices SET close = ?, fetched_at = ? WHERE id = ?")
+            .bind(stored_close)
+            .bind(stored_fetched_at)
+            .bind(close.id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let after = get(&state, "/api/holdings").await;
+        assert_eq!(after["holdings"], baseline["holdings"]);
+        assert_complete_value(&after["holdings"][0]["fundamentals"]["pe"], dec!(25));
+        assert_complete_value(&after["holdings"][0]["fundamentals"]["ps"], dec!(2.5));
+
+        let ((status, body), errors) = capture_errors(send(&state, "GET", &uri, Value::Null)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let context = format!(
+            "quarter-end close lookup failed instrument_id={id} period_end=2026-09-30: decode error: row_id={} field={field} ",
+            close.id
+        );
+        assert!(errors[0].contains(&context), "{errors:?}");
+    }
 }
 
 #[tokio::test]
@@ -383,6 +803,7 @@ async fn fundamentals_are_additive_and_corrections_exclude_all_set_aside_history
     let response = get(&state, &format!("/api/instruments/{id}/fundamentals")).await;
     assert_eq!(response["source"]["awaiting_figures"], true);
     assert!(response["quarters"].as_array().unwrap().is_empty());
+    assert_eq!(response.get("latest_quarter_now"), Some(&Value::Null));
     assert_eq!(response["pe"]["reasons"][0]["code"], "awaiting_figures");
     assert_eq!(
         response["next_report"]["reasons"][0]["code"],

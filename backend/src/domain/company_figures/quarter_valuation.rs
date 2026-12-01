@@ -1,6 +1,6 @@
 use super::{
     price_ratios::{self, Aggregation, PriceRatios},
-    quarters, Figure, FxConversion, Inputs, Price, Quarter, Reason, ShareBasis,
+    quarters, Figure, FxConversion, FxRate, Inputs, Price, Quarter, Reason, ShareBasis,
 };
 use crate::domain::{
     market_snapshot::trading_days_stale, split_restatement::close_needs_restatement, ProviderCode,
@@ -24,6 +24,8 @@ pub struct LocatedClose {
     /// UTC date of the stored fetch instant.
     pub fetched_on: NaiveDate,
     pub split_adjusted_at_fetch: bool,
+    /// Rates resolved at this close date, independently of headline and evidence FX.
+    pub fx: Vec<FxRate>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,11 +136,12 @@ fn value_bar(
     if quarter.missing {
         return QuarterValuation::blocked(price, &Figure::unavailable("quarter_missing"));
     }
+    let rates = close.map(|close| close.fx.as_slice()).unwrap_or_default();
     let ratios = price_ratios::compute_at(
         std::slice::from_ref(quarter),
         Aggregation::SingleQuarterAnnualised,
         usable_close(quarter.period_end, close, splits),
-        input.fx,
+        rates,
         basis,
         |fx| check_fx_age(quarter.period_end, fx),
     );

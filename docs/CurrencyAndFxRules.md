@@ -70,6 +70,15 @@ date cannot be used for this conversion. Missing FX, including any required
 currency outside the ECB set, makes the dependent price ratios unavailable with
 `fx_unavailable`. Unit-free profit margin and sales growth remain usable.
 
+### Quarter Valuation At The Quarter-End Close
+
+The stock page values each historical quarter using the effective close on or
+before its period end. Report currency converts to listing currency via SEK at
+that close's date. Each component rate must be within five weekdays of the
+quarter end. Carry-forward stops at that limit with `quarter_fx_too_old`, and the
+same ECB currency rule applies. The latest quarter's "now" entry uses the
+headline close date and its FX rules.
+
 ## Sharesight Import Rules
 
 Sharesight's `Exchange Rate` in the All Trades CSV is interpreted as instrument

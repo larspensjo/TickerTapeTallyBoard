@@ -1,11 +1,11 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::sqlite::SqlitePool;
 
 use crate::{
     db::{prices, provider_symbols, RepoError},
     domain::{
-        pick_latest_on_or_before, pick_previous_before, resolve_price_series, PriceCandidate,
-        ProviderCode,
+        pick_latest_on_or_before_by_date, pick_previous_before, resolve_price_series,
+        PriceCandidate, ProviderCode,
     },
     providers::{MarketDataProvider, PRICE_PROVIDER_PRECEDENCE},
 };
@@ -57,7 +57,7 @@ pub async fn effective_series(
                 .await?;
         series.push(
             rows.into_iter()
-                .map(|row| price_candidate(instrument_id, Some(instrument_currency), row))
+                .map(|row| price_candidate(instrument_id, Some(instrument_currency), &row))
                 .collect::<Result<Vec<_>, _>>()?,
         );
     }
@@ -71,16 +71,70 @@ pub async fn effective_latest_on_or_before(
     date: NaiveDate,
 ) -> Result<Option<PriceCandidate>, RepoError> {
     let sources = enabled_price_sources(pool, instrument_id).await?;
+    Ok(winning_close(pool, instrument_id, date, &sources, |row| {
+        price_candidate(instrument_id, None, row)
+    })
+    .await?
+    .map(|(_, candidate)| candidate))
+}
+
+pub(crate) struct QuarterClose {
+    pub candidate: PriceCandidate,
+    pub provider: MarketDataProvider,
+    pub fetched_at: DateTime<Utc>,
+}
+
+pub(crate) async fn effective_quarter_end_close(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    period_end: NaiveDate,
+    sources: &[PriceSourceMapping],
+) -> Result<Option<QuarterClose>, RepoError> {
+    let Some((row, candidate)) = winning_close(pool, instrument_id, period_end, sources, |row| {
+        decode_price_candidate(row)
+            .map_err(|(field, error)| quarter_close_decode_error(row.id, field, error))
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let fetched_at = DateTime::parse_from_rfc3339(&row.fetched_at)
+        .map_err(|error| quarter_close_decode_error(row.id, "fetched_at", error))?;
+    Ok(Some(QuarterClose {
+        candidate,
+        provider: row.provider,
+        fetched_at: fetched_at.with_timezone(&Utc),
+    }))
+}
+
+fn quarter_close_decode_error(
+    row_id: i64,
+    field: &str,
+    error: impl std::fmt::Display,
+) -> RepoError {
+    RepoError::Decode(format!("row_id={row_id} field={field} error={error}"))
+}
+
+async fn winning_close(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    date: NaiveDate,
+    sources: &[PriceSourceMapping],
+    decode: impl Fn(&prices::PriceRow) -> Result<PriceCandidate, RepoError>,
+) -> Result<Option<(prices::PriceRow, PriceCandidate)>, RepoError> {
     let mut candidates = Vec::with_capacity(sources.len());
-    for source in &sources {
-        let candidate =
-            prices::find_latest_on_or_before(pool, instrument_id, source.provider, date)
-                .await?
-                .map(|row| price_candidate(instrument_id, None, row))
-                .transpose()?;
-        candidates.push(candidate);
+    for source in sources {
+        if let Some(row) =
+            prices::find_latest_on_or_before(pool, instrument_id, source.provider, date).await?
+        {
+            let candidate = decode(&row)?;
+            candidates.push((row, candidate));
+        }
     }
-    Ok(pick_latest_on_or_before(&candidates))
+    Ok(pick_latest_on_or_before_by_date(
+        candidates,
+        |(_, candidate)| candidate.date,
+    ))
 }
 
 pub async fn effective_previous_before(
@@ -94,7 +148,7 @@ pub async fn effective_previous_before(
         let candidate =
             prices::find_previous_before(pool, instrument_id, source.provider, before_date)
                 .await?
-                .map(|row| price_candidate(instrument_id, None, row))
+                .map(|row| price_candidate(instrument_id, None, &row))
                 .transpose()?;
         candidates.push(candidate);
     }
@@ -104,30 +158,16 @@ pub async fn effective_previous_before(
 fn price_candidate(
     instrument_id: i64,
     instrument_currency: Option<&str>,
-    row: prices::PriceRow,
+    row: &prices::PriceRow,
 ) -> Result<PriceCandidate, RepoError> {
-    let date = row.date_value().map_err(|error| {
+    let candidate = decode_price_candidate(row).map_err(|(field, error)| {
         crate::engine_error!(
-            "effective price decode failure instrument_id={} row_id={} field=date error={}",
-            instrument_id,
-            row.id,
-            error
+            "effective price decode failure instrument_id={instrument_id} row_id={} field={field} error={error}",
+            row.id
         );
         RepoError::Decode(format!(
-            "price row {} for instrument {} has invalid date: {error}",
-            row.id, instrument_id
-        ))
-    })?;
-    let close = row.close_decimal().map_err(|error| {
-        crate::engine_error!(
-            "effective price decode failure instrument_id={} row_id={} field=close error={}",
-            instrument_id,
-            row.id,
-            error
-        );
-        RepoError::Decode(format!(
-            "price row {} for instrument {} has invalid close: {error}",
-            row.id, instrument_id
+            "price row {} for instrument {instrument_id} has invalid {field}: {error}",
+            row.id
         ))
     })?;
     if let Some(instrument_currency) = instrument_currency {
@@ -141,10 +181,16 @@ fn price_candidate(
             );
         }
     }
+    Ok(candidate)
+}
+
+fn decode_price_candidate(
+    row: &prices::PriceRow,
+) -> Result<PriceCandidate, (&'static str, RepoError)> {
     Ok(PriceCandidate {
-        date,
-        close,
-        currency: row.currency,
+        date: row.date_value().map_err(|error| ("date", error))?,
+        close: row.close_decimal().map_err(|error| ("close", error))?,
+        currency: row.currency.clone(),
         source: ProviderCode::new(row.provider.as_str()),
     })
 }
@@ -182,12 +228,17 @@ mod tests {
         .id
     }
 
-    async fn mapping(pool: &SqlitePool, instrument_id: i64, enabled: bool) {
+    async fn mapping(
+        pool: &SqlitePool,
+        instrument_id: i64,
+        provider: MarketDataProvider,
+        enabled: bool,
+    ) {
         provider_symbols::upsert(
             pool,
             &provider_symbols::NewProviderSymbol {
                 instrument_id,
-                provider: MarketDataProvider::Yahoo,
+                provider,
                 provider_symbol: "MSFT".to_owned(),
                 asset_class: None,
                 currency: Some("USD".to_owned()),
@@ -200,45 +251,65 @@ mod tests {
         .expect("mapping");
     }
 
-    async fn price(pool: &SqlitePool, instrument_id: i64) {
+    async fn price(
+        pool: &SqlitePool,
+        instrument_id: i64,
+        provider: MarketDataProvider,
+        day: u32,
+        close: rust_decimal::Decimal,
+        fetched_at: &str,
+    ) -> prices::PriceRow {
         prices::upsert(
             pool,
             &prices::NewPrice {
                 instrument_id,
-                provider: MarketDataProvider::Yahoo,
+                provider,
                 provider_symbol: "MSFT".to_owned(),
-                date: d(10),
-                close: dec!(100),
+                date: d(day),
+                close,
                 currency: "USD".to_owned(),
-                fetched_at: "2026-06-16T08:00:00Z".to_owned(),
+                fetched_at: fetched_at.to_owned(),
             },
         )
         .await
-        .expect("price");
+        .expect("price")
     }
 
     #[tokio::test]
     async fn disabled_or_missing_mapping_excludes_provider_rows() {
         let pool = testing::memory_pool().await;
         let id = instrument(&pool).await;
-        price(&pool, id).await;
+        price(
+            &pool,
+            id,
+            MarketDataProvider::Yahoo,
+            10,
+            dec!(100),
+            "2026-06-16T08:00:00Z",
+        )
+        .await;
         assert!(effective_series(&pool, id, "USD", None, None)
             .await
             .expect("series")
             .is_empty());
 
-        mapping(&pool, id, false).await;
+        mapping(&pool, id, MarketDataProvider::Yahoo, false).await;
         assert!(effective_series(&pool, id, "USD", None, None)
             .await
             .expect("series")
             .is_empty());
+        let sources = enabled_price_sources(&pool, id).await.unwrap();
+        assert!(effective_quarter_end_close(&pool, id, d(12), &sources)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
     async fn malformed_price_row_is_a_decode_error() {
         let pool = testing::memory_pool().await;
         let id = instrument(&pool).await;
-        mapping(&pool, id, true).await;
+        mapping(&pool, id, MarketDataProvider::Yahoo, true).await;
         sqlx::query("INSERT INTO prices (instrument_id, provider, provider_symbol, date, close, currency, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(id)
             .bind(MarketDataProvider::Yahoo.as_str())
@@ -254,6 +325,96 @@ mod tests {
         assert!(matches!(
             effective_series(&pool, id, "USD", None, None).await,
             Err(RepoError::Decode(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn quarter_end_uses_newest_enabled_source_and_breaks_ties_by_precedence() {
+        let pool = testing::memory_pool().await;
+        let id = instrument(&pool).await;
+        let yahoo = MarketDataProvider::Yahoo;
+        let nordic = MarketDataProvider::NasdaqNordic;
+        mapping(&pool, id, yahoo, true).await;
+        mapping(&pool, id, nordic, true).await;
+        price(&pool, id, yahoo, 10, dec!(100), "2026-06-16T08:00:00Z").await;
+        // The timestamp for this same-date losing row must never be decoded.
+        let losing_row = price(&pool, id, nordic, 10, dec!(91), "invalid").await;
+        price(
+            &pool,
+            id,
+            nordic,
+            11,
+            dec!(110),
+            "2026-06-16T00:30:00+02:00",
+        )
+        .await;
+
+        let sources = enabled_price_sources(&pool, id).await.unwrap();
+        for (day, provider, close, fetched_day) in
+            [(10, yahoo, dec!(100), 16), (11, nordic, dec!(110), 15)]
+        {
+            let quarter = effective_quarter_end_close(&pool, id, d(day), &sources)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(quarter.provider, provider);
+            assert_eq!(quarter.candidate.source.as_str(), provider.as_str());
+            assert_eq!(quarter.candidate.date, d(day));
+            assert_eq!(quarter.candidate.close, close);
+            assert_eq!(quarter.fetched_at.date_naive(), d(fetched_day));
+            assert_eq!(
+                effective_latest_on_or_before(&pool, id, d(day))
+                    .await
+                    .unwrap(),
+                Some(quarter.candidate),
+            );
+        }
+
+        // The losing row's close still has to decode for either lookup.
+        sqlx::query("UPDATE prices SET close = 'invalid' WHERE id = ?")
+            .bind(losing_row.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            effective_latest_on_or_before(&pool, id, d(10)).await,
+            Err(RepoError::Decode(message)) if message.contains("invalid close")
+        ));
+        assert!(matches!(
+            effective_quarter_end_close(&pool, id, d(10), &sources).await,
+            Err(RepoError::Decode(message)) if message.contains("field=close")
+        ));
+
+        mapping(&pool, id, nordic, false).await;
+        let sources = enabled_price_sources(&pool, id).await.unwrap();
+        let quarter = effective_quarter_end_close(&pool, id, d(11), &sources)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(quarter.provider, yahoo);
+        assert_eq!(quarter.candidate.date, d(10));
+        assert_eq!(quarter.candidate.close, dec!(100));
+    }
+
+    #[tokio::test]
+    async fn malformed_winning_fetch_time_only_fails_quarter_close() {
+        let pool = testing::memory_pool().await;
+        let id = instrument(&pool).await;
+        let yahoo = MarketDataProvider::Yahoo;
+        mapping(&pool, id, yahoo, true).await;
+        price(&pool, id, yahoo, 10, dec!(100), "invalid").await;
+
+        let legacy = effective_latest_on_or_before(&pool, id, d(12))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(legacy.date, d(10));
+        assert_eq!(legacy.close, dec!(100));
+        assert_eq!(legacy.source.as_str(), yahoo.as_str());
+        let sources = enabled_price_sources(&pool, id).await.unwrap();
+        assert!(matches!(
+            effective_quarter_end_close(&pool, id, d(12), &sources).await,
+            Err(RepoError::Decode(message)) if message.contains("fetched_at")
         ));
     }
 }

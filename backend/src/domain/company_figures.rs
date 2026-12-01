@@ -13,6 +13,7 @@ mod tests;
 use super::fundamentals::{Classification, FundamentalValue, LinkStatus, Metric};
 use chrono::NaiveDate;
 pub use quarters::{card_quarter_ends, quarter_grid, Quarter};
+pub(crate) use quarters::{card_quarters, CARD_QUARTERS};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 

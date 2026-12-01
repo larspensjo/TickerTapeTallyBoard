@@ -25,6 +25,7 @@ fn close(end: &str, day: &str, value: Decimal, currency: &str) -> QuarterEndClos
             provider: ProviderCode::new("yahoo"),
             fetched_on: date("2026-11-04"),
             split_adjusted_at_fetch: true,
+            fx: Vec::new(),
         }),
     }
 }
@@ -146,7 +147,11 @@ impl Company {
     }
 
     fn with_closes(&self, closes: &[QuarterEndClose]) -> CompanyFigures {
-        compute_card(&self.inputs(closes))
+        let mut closes = closes.to_vec();
+        for close in closes.iter_mut().filter_map(|entry| entry.close.as_mut()) {
+            close.fx.clone_from(&self.fx);
+        }
+        compute_card(&self.inputs(&closes))
     }
 
     fn historical(&self) -> QuarterValuation {

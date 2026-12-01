@@ -83,6 +83,7 @@ pub struct QuarterResponse {
     pub currency: Option<String>,
     pub sales: FigureResponse,
     pub eps: FigureResponse,
+    pub valuation: Option<QuarterValuationResponse>,
 }
 impl From<figures::Quarter> for QuarterResponse {
     fn from(quarter: figures::Quarter) -> Self {
@@ -94,6 +95,7 @@ impl From<figures::Quarter> for QuarterResponse {
             currency: quarter.currency,
             sales: quarter.sales.into(),
             eps: quarter.eps.into(),
+            valuation: quarter.valuation.map(Into::into),
         }
     }
 }
@@ -141,6 +143,58 @@ impl From<figures::FxConversion> for FxConversionResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ValuationPriceResponse {
+    pub date: NaiveDate,
+    pub close: String,
+    pub currency: String,
+}
+
+impl From<figures::Price> for ValuationPriceResponse {
+    fn from(price: figures::Price) -> Self {
+        Self {
+            date: price.date,
+            close: price.close.to_string(),
+            currency: price.currency,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuarterValuationResponse {
+    pub price: Option<ValuationPriceResponse>,
+    pub fx_conversion: Option<FxConversionResponse>,
+    pub pe: FigureResponse,
+    pub ps: FigureResponse,
+}
+
+impl From<figures::QuarterValuation> for QuarterValuationResponse {
+    fn from(valuation: figures::QuarterValuation) -> Self {
+        Self {
+            price: valuation.price.map(Into::into),
+            fx_conversion: valuation.fx_conversion.map(Into::into),
+            pe: valuation.pe.into(),
+            ps: valuation.ps.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LatestQuarterNowResponse {
+    pub period_end: NaiveDate,
+    #[serde(flatten)]
+    pub valuation: QuarterValuationResponse,
+}
+
+impl From<figures::LatestQuarterNow> for LatestQuarterNowResponse {
+    fn from(now: figures::LatestQuarterNow) -> Self {
+        Self {
+            period_end: now.period_end,
+            valuation: now.valuation.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct CompanyFiguresResponse {
     pub pe: FigureResponse,
     pub ps: FigureResponse,
@@ -149,9 +203,14 @@ pub struct CompanyFiguresResponse {
     pub fx_conversion: Option<FxConversionResponse>,
     pub share_basis: ShareBasisResponse,
     pub quarters: Vec<QuarterResponse>,
+    pub latest_quarter_now: Option<LatestQuarterNowResponse>,
 }
 impl From<figures::CompanyFigures> for CompanyFiguresResponse {
     fn from(figures: figures::CompanyFigures) -> Self {
+        let first = figures
+            .quarters
+            .len()
+            .saturating_sub(figures::CARD_QUARTERS);
         Self {
             pe: figures.pe.into(),
             ps: figures.ps.into(),
@@ -159,7 +218,13 @@ impl From<figures::CompanyFigures> for CompanyFiguresResponse {
             sales_growth: figures.sales_growth.into(),
             fx_conversion: figures.fx_conversion.map(Into::into),
             share_basis: figures.share_basis.into(),
-            quarters: figures.quarters.into_iter().map(Into::into).collect(),
+            quarters: figures
+                .quarters
+                .into_iter()
+                .skip(first)
+                .map(Into::into)
+                .collect(),
+            latest_quarter_now: figures.latest_quarter_now.map(Into::into),
         }
     }
 }

@@ -20,8 +20,42 @@ macro_rules! engine_info { ($($arg:tt)*) => {{ log::info!($($arg)*); }}; }
 macro_rules! engine_debug { ($($arg:tt)*) => {{ log::debug!($($arg)*); }}; }
 #[macro_export]
 macro_rules! engine_warn { ($($arg:tt)*) => {{ log::warn!($($arg)*); }}; }
+#[cfg(not(test))]
 #[macro_export]
 macro_rules! engine_error { ($($arg:tt)*) => {{ log::error!($($arg)*); }}; }
+
+#[cfg(test)]
+#[macro_export]
+macro_rules! engine_error {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        $crate::engine_logging::test_support::record_error(&message);
+        log::error!("{message}");
+    }};
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::{cell::RefCell, future::Future};
+
+    tokio::task_local! {
+        static ERRORS: RefCell<Vec<String>>;
+    }
+
+    /// Captures errors emitted by the supplied future without installing a process-wide logger.
+    pub(crate) async fn capture_errors<T>(operation: impl Future<Output = T>) -> (T, Vec<String>) {
+        ERRORS
+            .scope(RefCell::default(), async {
+                let result = operation.await;
+                (result, ERRORS.with(RefCell::take))
+            })
+            .await
+    }
+
+    pub(crate) fn record_error(message: &str) {
+        let _ = ERRORS.try_with(|errors| errors.borrow_mut().push(message.to_owned()));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogSettings {

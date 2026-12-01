@@ -46,6 +46,7 @@ pub use position::{
     derive_position, derive_position_performance, BaseAmount, BaseCostBasis, Position,
     PositionPerformance, RealizedGain, UnavailableReason,
 };
+pub(crate) use price_resolution::pick_latest_on_or_before_by_date;
 pub use price_resolution::{
     pick_latest_on_or_before, pick_previous_before, resolve_price_series, ProviderCode,
 };

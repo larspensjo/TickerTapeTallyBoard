@@ -1,5 +1,14 @@
 use super::*;
-use crate::domain::LedgerTransaction;
+use crate::{
+    db::RepoError,
+    domain::{
+        company_figures::{LocatedClose, QuarterEndClose},
+        LedgerTransaction,
+    },
+};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+
+type FxReads = BTreeMap<(String, NaiveDate), Option<FxRate>>;
 
 #[derive(Clone, Copy)]
 pub enum LoadScope<'a> {
@@ -171,7 +180,7 @@ pub async fn load_inputs(
     };
     // Read FX only for crossings used by the ratios or independent unit evidence.
     // Same-currency figures require no FX, and each (currency, date) is read once.
-    let mut requests = std::collections::BTreeSet::new();
+    let mut requests = BTreeSet::new();
     if let Some(price) = &price {
         for currency in values
             .iter()
@@ -211,31 +220,27 @@ pub async fn load_inputs(
         }
     }
     let mut fx = Vec::new();
-    for (currency, date) in requests
-        .into_iter()
-        .filter(|(c, _)| c != "SEK" && company_figures::ECB_CURRENCIES.contains(&c.as_str()))
-    {
-        if let Some(f) = loaded_fx.filter(|f| {
+    // Share reads by request date. Keep the historical rates out of headline inputs.
+    let mut stock_fx_reads = matches!(scope, LoadScope::Stock).then(FxReads::new);
+    for (currency, date) in requests.into_iter().filter(|(c, _)| needs_stored_fx(c)) {
+        let rate = if let Some(f) = loaded_fx.filter(|f| {
             f.base == currency
                 && f.quote == "SEK"
                 && f.date <= date
                 && price.as_ref().is_some_and(|p| p.date == date)
         }) {
-            fx.push(FxRate {
-                currency,
+            Some(FxRate {
+                currency: currency.clone(),
                 date: f.date,
                 sek_per_unit: f.rate,
-            });
-        } else if let Some(f) =
-            fx_rates::find_latest_on_or_before(pool, &currency, "SEK", BASE_FX_PROVIDER, date)
-                .await?
-        {
-            fx.push(FxRate {
-                currency,
-                date: f.date_value()?,
-                sek_per_unit: f.rate_decimal()?,
-            });
+            })
+        } else {
+            read_fx(pool, &currency, date).await?
+        };
+        if let Some(reads) = &mut stock_fx_reads {
+            reads.insert((currency, date), rate.clone());
         }
+        fx.extend(rate);
     }
     let provider_splits: Vec<_> = fundamental_values::active_splits(pool, id)
         .await?
@@ -259,22 +264,27 @@ pub async fn load_inputs(
                 .map(|t| t.trade_date),
         );
     }
-    let compute = if ledger.is_some() {
-        company_figures::compute_holdings
-    } else {
-        company_figures::compute
+    let quarter_closes = match &mut stock_fx_reads {
+        Some(reads) => {
+            load_quarter_closes(pool, id, today, price_sources, &values, &splits, reads).await?
+        }
+        None => Vec::new(),
     };
-    let figures = compute(&Inputs {
+    let input = Inputs {
         today,
         values: &values,
         splits: &splits,
         price: price.as_ref(),
-        quarter_closes: &[],
+        quarter_closes: &quarter_closes,
         evidence_price: evidence_price.as_ref(),
         fx: &fx,
         source: &source,
         next_report: next_report.expectation(),
-    });
+    };
+    let figures = match scope {
+        LoadScope::Stock => company_figures::compute_card(&input),
+        _ => company_figures::compute_holdings(&input),
+    };
     Ok(Loaded {
         figures,
         next_report,
@@ -288,4 +298,99 @@ pub async fn load_inputs(
         earliest_first_seen,
         provider_splits,
     })
+}
+
+fn needs_stored_fx(currency: &str) -> bool {
+    currency != "SEK" && company_figures::ECB_CURRENCIES.contains(&currency)
+}
+
+async fn read_fx(
+    pool: &SqlitePool,
+    currency: &str,
+    date: NaiveDate,
+) -> Result<Option<FxRate>, RepoError> {
+    fx_rates::find_latest_on_or_before(pool, currency, "SEK", BASE_FX_PROVIDER, date)
+        .await?
+        .map(|row| {
+            Ok(FxRate {
+                currency: currency.to_owned(),
+                date: row.date_value()?,
+                sek_per_unit: row.rate_decimal()?,
+            })
+        })
+        .transpose()
+}
+
+async fn load_quarter_closes(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    today: NaiveDate,
+    price_sources: &[effective_prices::PriceSourceMapping],
+    values: &[ReportedValue],
+    splits: &[NaiveDate],
+    fx_reads: &mut FxReads,
+) -> Result<Vec<QuarterEndClose>, ApiError> {
+    let ends = company_figures::card_quarter_ends(values);
+    let mut closes = Vec::with_capacity(ends.len());
+    for period_end in ends {
+        let located =
+            effective_prices::effective_quarter_end_close(pool, instrument_id, period_end, price_sources)
+                .await
+                .map_err(|error| {
+                    ApiError::internal(format!(
+                        "quarter-end close lookup failed instrument_id={instrument_id} period_end={period_end}: {error}"
+                    ))
+                })?;
+        closes.push(QuarterEndClose {
+            period_end,
+            close: located.map(|located| LocatedClose {
+                price: Price {
+                    date: located.candidate.date,
+                    close: located.candidate.close,
+                    currency: located.candidate.currency,
+                    stale: false,
+                },
+                provider: located.candidate.source,
+                fetched_on: located.fetched_at.date_naive(),
+                split_adjusted_at_fetch: located.provider.history_is_split_adjusted_at_fetch(),
+                fx: Vec::new(),
+            }),
+        });
+    }
+
+    // Both card selectors use the same grid dates, including inserted gaps.
+    let historical_splits: Vec<_> = splits.iter().copied().filter(|s| *s <= today).collect();
+    let quarters = company_figures::card_quarters(values, &historical_splits);
+    for (entry, quarter) in closes.iter_mut().zip(quarters) {
+        let Some(close) = entry.close.as_mut() else {
+            continue;
+        };
+        let Some(report) = quarter
+            .currency
+            .as_deref()
+            .filter(|report| !quarter.missing && *report != close.price.currency)
+        else {
+            continue;
+        };
+        let period_end = entry.period_end;
+        let date = close.price.date;
+        for currency in [report, close.price.currency.as_str()]
+            .into_iter()
+            .filter(|currency| needs_stored_fx(currency))
+        {
+            let rate = match fx_reads.entry((currency.to_owned(), date)) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(slot) => {
+                    let rate = read_fx(pool, currency, date).await.inspect_err(|error| {
+                        crate::engine_error!(
+                            "quarter-end close FX lookup failed instrument_id={instrument_id} period_end={period_end} currency={currency} close_date={date}: {error}"
+                        );
+                    })?;
+                    slot.insert(rate)
+                }
+            };
+            close.fx.extend(rate.clone());
+        }
+    }
+    Ok(closes)
 }

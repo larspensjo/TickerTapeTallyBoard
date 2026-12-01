@@ -5,7 +5,7 @@ use chrono::{Months, NaiveDate};
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
-pub(super) const CARD_QUARTERS: usize = 8;
+pub(crate) const CARD_QUARTERS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quarter {
@@ -41,7 +41,7 @@ pub(super) fn trailing_quarters(values: &[ReportedValue], splits: &[NaiveDate]) 
     build_grid(values, splits, GridWindow::Trailing)
 }
 
-pub(super) fn card_quarters(values: &[ReportedValue], splits: &[NaiveDate]) -> Vec<Quarter> {
+pub(crate) fn card_quarters(values: &[ReportedValue], splits: &[NaiveDate]) -> Vec<Quarter> {
     build_grid(values, splits, GridWindow::Card)
 }
 
