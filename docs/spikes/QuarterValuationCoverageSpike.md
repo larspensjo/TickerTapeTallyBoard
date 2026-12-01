@@ -52,4 +52,31 @@ Only aggregates are recorded here. The copy and the temporary tool are deleted a
 
 ## Results
 
-Not yet run.
+**Run 2026-12-01** against a copy of the 2026-11-18 launch backup. The demo sanity run
+behaved as expected (no close for a short-history listing's older quarters, pre-split
+quarters split-stale, a converted listing with its rate). No evaluation failed.
+
+Population: 20 companies with quarterly figures, all held, so the held subset equals the
+total. Every slot shown had stored figures.
+
+| Position | Slots | No close | Close too old | Split-stale | Usable close |
+|---|---|---|---|---|---|
+| 1 (latest) | 20 | 1 | 0 | 0 | 19 (95%) |
+| 2 | 20 | 1 | 0 | 0 | 19 (95%) |
+| 3 | 20 | 3 | 0 | 0 | 17 (85%) |
+| 4 | 20 | 3 | 0 | 0 | 17 (85%) |
+| 5 | 20 | 3 | 0 | 0 | 17 (85%) |
+| 6 | 9 | 3 | 0 | 0 | 6 (67%) |
+| 7 | suppressed | | | | |
+| 8 | none | | | | |
+| Total | 111 | 16 | 0 | 0 | 95 (86%) |
+
+- Most companies have five or six stored quarters; positions 7 and 8 are rare.
+- Missing closes come from listings whose stored price history starts after the quarter
+  end, not from closes beyond the five-weekday tolerance, and no stored split made a close
+  stale.
+- About 10% of slots need a report-currency conversion, but fewer than three companies
+  need one, so FX usability and overall usability are suppressed under the publication
+  floors.
+- The latest four quarter ends are not mostly unusable, so the card goes ahead as
+  planned with unavailable older bars accepted.
