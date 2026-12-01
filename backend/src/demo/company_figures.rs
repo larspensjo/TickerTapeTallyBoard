@@ -123,6 +123,9 @@ fn figure_captures(
                     Metric::DilutedEps,
                     income / dec!(100)
                         * match case {
+                            // The disagreement reaches the quarter ratios, while
+                            // the trailing window and year-ago pair stay consistent.
+                            FigureCase::Recovery if n == 4 => dec!(1.08),
                             FigureCase::ApproximateEps => dec!(1.12), // usable, approximate EPS comparison
                             FigureCase::RecentListing => dec!(1.5), // severe disagreement, unknown business
                             _ => Decimal::ONE,

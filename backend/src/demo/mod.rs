@@ -255,3 +255,14 @@ fn fx_rate_for_currency(currency: &str, date: NaiveDate) -> Decimal {
 mod coverage_tests;
 #[cfg(test)]
 mod tests;
+
+/// Exercise every weekday and calendar boundaries in the offline demo.
+#[cfg(test)]
+pub(crate) fn coverage_dates() -> impl Iterator<Item = NaiveDate> {
+    (0..7)
+        .map(|offset| NaiveDate::from_ymd_opt(2026, 11, 9).unwrap() + Duration::days(offset))
+        .chain(
+            [(2026, 12, 31), (2027, 1, 1), (2028, 2, 29), (2027, 4, 1)]
+                .map(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d).unwrap()),
+        )
+}

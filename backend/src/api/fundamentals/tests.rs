@@ -21,6 +21,8 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde_json::{json, Value};
 
+mod demo_quarter_valuation;
+
 const COMPANY_QUARTER_ENDS: [&str; 5] = [
     "2025-09-30",
     "2025-12-31",
@@ -33,7 +35,10 @@ fn date(s: &str) -> NaiveDate {
     s.parse().unwrap()
 }
 async fn demo() -> AppState {
-    let today = date("2026-11-07");
+    demo_at(date("2026-11-07")).await
+}
+
+async fn demo_at(today: NaiveDate) -> AppState {
     let state = AppState::for_tests()
         .await
         .with_clock(Clock::fixed(today))
@@ -116,7 +121,8 @@ async fn offline_query_only_demo_endpoints_expose_every_figure_state_and_source_
         }
         match symbol {
             "NOVA" => {
-                assert_eq!(f["pe"]["certainty"], "complete");
+                assert_complete_value(&f["pe"], dec!(72) / dec!(4.08));
+                assert_complete_value(&f["ps"], dec!(7200) / dec!(4500));
                 assert_eq!(f["last_report"]["certainty"], "confirmed");
                 assert_eq!(f["next_report"]["certainty"], "confirmed");
                 assert!(f["fx_conversion"].is_null());

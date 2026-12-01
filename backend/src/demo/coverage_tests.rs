@@ -17,7 +17,8 @@ use crate::{
     },
     state::AppState,
 };
-use chrono::{Duration, NaiveDate};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use std::collections::{BTreeMap, BTreeSet};
 
 // The match is deliberately exhaustive. Adding a domain variant breaks this
@@ -99,13 +100,7 @@ async fn opportunities_reach_every_verdict_check_state_and_caution_for_each_week
         Consistent => "consistent", Approximate => "approximate", Inconsistent => "inconsistent",
         NotCrossChecked => "not_cross_checked", Unavailable => "unavailable",
     });
-    let dates = (0..7)
-        .map(|offset| NaiveDate::from_ymd_opt(2026, 11, 9).unwrap() + Duration::days(offset))
-        .chain(
-            [(2026, 12, 31), (2027, 1, 1), (2028, 2, 29), (2027, 4, 1)]
-                .map(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d).unwrap()),
-        );
-    for today in dates {
+    for today in super::coverage_dates() {
         let state = AppState::for_tests()
             .await
             .with_clock(Clock::fixed(today))
@@ -132,12 +127,12 @@ async fn opportunities_reach_every_verdict_check_state_and_caution_for_each_week
                     "{today} {window} {row}"
                 );
                 let evidence = &row["evidence"];
-                let start: rust_decimal::Decimal = row["price_change"]["start_close"]
+                let start: Decimal = row["price_change"]["start_close"]
                     .as_str()
                     .unwrap()
                     .parse()
                     .unwrap();
-                let end: rust_decimal::Decimal = row["price_change"]["end_close"]
+                let end: Decimal = row["price_change"]["end_close"]
                     .as_str()
                     .unwrap()
                     .parse()
@@ -210,6 +205,18 @@ async fn opportunities_reach_every_verdict_check_state_and_caution_for_each_week
                     soon_labels.insert(basis.to_owned());
                 }
                 let business = &checks["business"];
+                if row["instrument"]["symbol"] == "NOVA" {
+                    let consistency = &business["eps_consistency"];
+                    let gap: Decimal = consistency["gap_percent"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    assert_eq!(gap, dec!(3), "{today} {window} {business}");
+                    assert_eq!(consistency["state"], "consistent", "{today} {window}");
+                    assert_eq!(business["earnings_not_sliding"]["passes"], true);
+                    assert_eq!(business["state"], "intact", "{today} {window} {business}");
+                }
                 seen_eps.insert(
                     business["eps_consistency"]["state"]
                         .as_str()
