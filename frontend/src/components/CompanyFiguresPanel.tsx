@@ -20,16 +20,18 @@ export function CompanyFiguresPanel({
           {view.awaiting}
         </p>
       ) : null}
-      <dl className="company-figure-tiles">
-        {view.figures.map(({ label, value }) => (
-          <div key={label}>
-            <dt className="company-figure-label">{label}</dt>
-            <dd>
-              <CompanyFigureValue value={value} label={label} />
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <section aria-label="Headline figures">
+        <dl className="company-figure-tiles">
+          {view.figures.map(({ label, value }) => (
+            <div key={label}>
+              <dt className="company-figure-label">{label}</dt>
+              <dd>
+                <CompanyFigureValue value={value} label={label} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
       {view.fxNote ? (
         <p className="asset-subtle number">{view.fxNote}</p>
       ) : null}

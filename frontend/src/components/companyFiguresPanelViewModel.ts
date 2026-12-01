@@ -1,14 +1,25 @@
 import type {
   FundamentalsQuarter,
   FundamentalsSource,
+  FxConversion,
   InstrumentFundamentals,
+  QuarterValuation,
 } from "../api/types";
-import { companyFigureView, reportDateView } from "./companyFiguresViewModel";
+import {
+  type CompanyFigureView,
+  companyFigureView,
+  reportDateView,
+} from "./companyFiguresViewModel";
 import {
   formatCompactAmount,
   formatExchangeRate,
   formatGroupedNumber,
+  formatUnitPrice,
 } from "./valuationDisplay";
+
+interface QuarterRatioView extends CompanyFigureView {
+  compactText: string | null;
+}
 
 export interface QuarterBar {
   periodEnd: string;
@@ -20,11 +31,99 @@ export interface QuarterBar {
   height: number;
   bottom: number;
   text: string;
+  ratio: QuarterRatioView;
+  ratioLabel: string;
+}
+
+const compactRatioFormatter = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumSignificantDigits: 2,
+});
+
+function fxConversionNote(fx: FxConversion | null | undefined): string | null {
+  if (!fx || fx.from === fx.to) return null;
+  const rateDates =
+    fx.from_rate_date !== fx.date || fx.to_rate_date !== fx.date
+      ? `; rates from ${fx.from_rate_date} and ${fx.to_rate_date}`
+      : "";
+  return `Converted ${fx.from}→${fx.to} at ${formatExchangeRate(fx.rate)} (${fx.date})${rateDates}`;
+}
+
+function compactRatioText(figure: CompanyFigureView): string | null {
+  const narrowLimit = 6 - figure.prefix.length;
+  if (figure.text.length <= narrowLimit) return null;
+  const ratio = Number(figure.text.replaceAll(",", ""));
+  const compact = compactRatioFormatter.format(ratio);
+  return compact.length <= narrowLimit
+    ? compact
+    : ratio.toExponential(0).replace("e+", "e");
+}
+
+function quarterRatioView(
+  valuation: QuarterValuation | null,
+  metric: "pe" | "ps",
+  periodEnd: string,
+  timing: "quarter-end" | "now",
+): QuarterRatioView {
+  const figure = companyFigureView(
+    valuation?.[metric] ?? {
+      certainty: "unavailable",
+      value: null,
+      reasons: [],
+    },
+  );
+  const price = valuation?.price;
+  const quarter =
+    timing === "now"
+      ? `Latest quarter (ending ${periodEnd}) ×4`
+      : `Quarter ending ${periodEnd} ×4`;
+  const priceLabel = timing === "now" ? "latest price" : "quarter-end close";
+  const basis = [
+    price
+      ? `${quarter} at the ${priceLabel} of ${formatUnitPrice(price.close)} ${price.currency} on ${price.date}`
+      : quarter,
+    price && timing === "quarter-end"
+      ? "The close predates the quarter’s results"
+      : null,
+    fxConversionNote(valuation?.fx_conversion),
+    valuation ? null : "No quarter valuation supplied",
+  ]
+    .filter(Boolean)
+    .join(". ");
+  const compactText = compactRatioText(figure);
+  const fullText = `${figure.prefix}${figure.text}`;
+  // Wide slots fit eight mono characters. Keep longer values compact at both sizes.
+  const alwaysCompact = compactText !== null && fullText.length > 8;
+  return {
+    ...figure,
+    text: alwaysCompact ? compactText : figure.text,
+    compactText: alwaysCompact ? null : compactText,
+    title: [compactText ? fullText : null, basis, figure.title]
+      .filter(Boolean)
+      .join(". "),
+    accessibleLabel: `${figure.accessibleLabel}. ${basis}`,
+  };
 }
 export function quarterChartView(
   quarters: FundamentalsQuarter[],
   metric: "sales" | "eps",
+  latestQuarterNow: InstrumentFundamentals["latest_quarter_now"] = null,
 ) {
+  const ratioMetric = metric === "sales" ? "ps" : "pe";
+  const ratioName = metric === "sales" ? "P/S" : "P/E";
+  const quarterRatioLabel = `${ratioName} quarter ×4`;
+  const now = latestQuarterNow
+    ? {
+        label: "now",
+        ratioLabel: `${quarterRatioLabel}, now`,
+        ratio: quarterRatioView(
+          latestQuarterNow,
+          ratioMetric,
+          latestQuarterNow.period_end,
+          "now",
+        ),
+      }
+    : null;
   const latestCurrency = [...quarters]
     .reverse()
     .find((q) => !q.missing && q.currency)?.currency;
@@ -62,7 +161,9 @@ export function quarterChartView(
   const axis = (-low / range) * 100;
   return {
     axis,
-    slotCount: Math.max(1, quarters.length),
+    quarterRatioLabel,
+    ratioLabel: `${ratioName} · quarter ×4`,
+    slotCount: Math.max(1, quarters.length + (now ? 1 : 0)),
     bars: quarters.map((q, i): QuarterBar => {
       const value = values[i];
       const figure = companyFigureView(q[metric]);
@@ -92,12 +193,19 @@ export function quarterChartView(
             ? axis - (Math.abs(value) / range) * 100
             : axis,
         text,
+        ratioLabel: `${ratioName} for the quarter ending ${q.period_end}`,
+        ratio: quarterRatioView(
+          q.valuation,
+          ratioMetric,
+          q.period_end,
+          "quarter-end",
+        ),
       };
     }),
+    now,
   };
 }
 export function companyFiguresPanelView(data: InstrumentFundamentals) {
-  const fx = data.fx_conversion;
   return {
     figures: [
       { label: "P/E", value: companyFigureView(data.pe) },
@@ -121,17 +229,14 @@ export function companyFiguresPanelView(data: InstrumentFundamentals) {
     observedWindow: data.last_report.observed_between
       ? `Observed between ${data.last_report.observed_between.join(" and ")}`
       : null,
-    fxNote:
-      fx && fx.from !== fx.to
-        ? `Converted ${fx.from}→${fx.to} at ${formatExchangeRate(fx.rate)} (${fx.date})${fx.from_rate_date !== fx.date || fx.to_rate_date !== fx.date ? `; rates from ${fx.from_rate_date} and ${fx.to_rate_date}` : ""}`
-        : null,
+    fxNote: fxConversionNote(data.fx_conversion),
     awaiting:
       data.source.awaiting_figures ||
       (data.source.pending_update && !data.source.has_active_figures)
         ? `Awaiting figures. Figures${data.source.symbol ? ` for ${data.source.symbol}` : ""} load on the next refresh.`
         : null,
-    sales: quarterChartView(data.quarters, "sales"),
-    eps: quarterChartView(data.quarters, "eps"),
+    sales: quarterChartView(data.quarters, "sales", data.latest_quarter_now),
+    eps: quarterChartView(data.quarters, "eps", data.latest_quarter_now),
   };
 }
 const SOURCE_REASONS: Record<string, string> = {

@@ -60,7 +60,14 @@ export type FigureReasonCode =
   | "figures_disagree"
   | "estimate_passed"
   | "report_date_passed"
-  | "quarter_missing";
+  | "quarter_missing"
+  | "quarter_close_missing"
+  | "quarter_close_too_old"
+  | "split_since_close"
+  | "quarter_fx_too_old"
+  | "loss_quarter"
+  | "quarter_shares_missing"
+  | "quarter_currency_missing";
 export interface FigureReason {
   code: FigureReasonCode;
   detail?: string;
@@ -882,6 +889,25 @@ export interface FundamentalsSource {
   has_active_figures: boolean;
   pending_update: boolean;
 }
+export interface ValuationPrice {
+  date: string;
+  close: string;
+  currency: string;
+}
+export interface FxConversion {
+  from: string;
+  to: string;
+  rate: string;
+  date: string;
+  from_rate_date: string;
+  to_rate_date: string;
+}
+export interface QuarterValuation {
+  price: ValuationPrice | null;
+  fx_conversion: FxConversion | null;
+  pe: Figure;
+  ps: Figure;
+}
 export interface FundamentalsQuarter {
   period_end: string;
   missing: boolean;
@@ -890,6 +916,7 @@ export interface FundamentalsQuarter {
   currency: string | null;
   sales: Figure;
   eps: Figure;
+  valuation: QuarterValuation | null;
 }
 export interface InstrumentFundamentals {
   pe: Figure;
@@ -900,14 +927,8 @@ export interface InstrumentFundamentals {
   last_report: ReportDate;
   source: FundamentalsSource;
   quarters: FundamentalsQuarter[];
-  fx_conversion: {
-    from: string;
-    to: string;
-    rate: string;
-    date: string;
-    from_rate_date: string;
-    to_rate_date: string;
-  } | null;
+  latest_quarter_now: (QuarterValuation & { period_end: string }) | null;
+  fx_conversion: FxConversion | null;
   share_basis: {
     state: "established" | "listing_unit_mismatch" | "share_basis_unverified";
     ratio: string | null;

@@ -2937,12 +2937,20 @@ th.number-head .sort-button {
   font-size: 13px;
   color: var(--text-secondary);
 }
+.quarter-ratio-label {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-align: end;
+}
 .quarter-chart-grid {
   display: grid;
   grid-template-columns: repeat(var(--quarters), minmax(0, 1fr));
-  gap: min(var(--space-2), calc(100% / var(--quarters) / 4));
+  gap: min(var(--space-1), calc(100% / var(--quarters) / 4));
 }
 .quarter-slot {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   container: quarter-slot / inline-size;
   text-align: center;
@@ -2986,6 +2994,37 @@ th.number-head .sort-button {
 }
 .quarter-date {
   color: var(--text-secondary);
+}
+.quarter-ratio {
+  margin: auto 0 0;
+  padding-top: var(--space-1);
+}
+.quarter-ratio .company-figure {
+  max-width: 100%;
+}
+.quarter-ratio .company-figure > .number {
+  /* Six mono characters fit at this scale, including the certainty marker. */
+  font-size: min(10px, 26cqi);
+  white-space: nowrap;
+}
+.figure-number-compact {
+  display: none;
+}
+/* Leave room for eight mono characters before showing the grouped value. */
+@container quarter-slot (width < 50px) {
+  .figure-number-full {
+    display: none;
+  }
+  .figure-number-compact {
+    display: inline;
+  }
+}
+.quarter-now {
+  border-inline-start: 1px solid var(--hairline);
+}
+.quarter-now-label {
+  color: var(--text-muted);
+  font-size: 10px;
 }
 @container quarter-slot (width < 5rem) {
   .quarter-value {

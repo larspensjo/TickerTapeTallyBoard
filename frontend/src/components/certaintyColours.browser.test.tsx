@@ -212,16 +212,39 @@ describe("certainty colours", () => {
     const panel = screen.getByRole("region", {
       name: "How the company is doing",
     });
+    const headline = within(
+      within(panel).getByRole("region", { name: "Headline figures" }),
+    );
     const primary = tokenColour("--text-primary");
     const muted = tokenColour("--text-muted");
 
-    expect(colourOf(visibleValue(panel, "P/E"))).toBe(tokenColour("--warning"));
-    expect(colourOf(visibleValue(panel, "P/S"))).toBe(muted);
-    const notApplicable = visibleValue(panel, "Profit margin");
+    expect(colourOf(headline.getByText("~12.3"))).toBe(
+      tokenColour("--warning"),
+    );
+    expect(colourOf(headline.getByText("—"))).toBe(muted);
+    const notApplicable = headline.getByText("n/a");
     expect(colourOf(notApplicable)).toBe(muted);
     expect(getComputedStyle(notApplicable).fontStyle).toBe("italic");
-    expect(colourOf(visibleValue(panel, "Sales growth"))).toBe(primary);
+    expect(colourOf(headline.getByText("25.00%"))).toBe(primary);
     expect(colourOf(within(panel).getByText("2026-12-02"))).toBe(primary);
     expect(colourOf(within(panel).getByText("Nasdaq expected"))).toBe(muted);
+  });
+
+  it("uses warning and muted colours on quarterly ratios", () => {
+    inApp(
+      <article className="asset-page">
+        <CompanyFiguresPanel data={instrumentFundamentals()} />
+      </article>,
+    );
+    const sales = within(screen.getByRole("region", { name: "Sales" }));
+    const eps = within(screen.getByRole("region", { name: "EPS" }));
+    expect(colourOf(sales.getByText("~6.5"))).toBe(tokenColour("--warning"));
+    for (const periodEnd of ["2026-03-31", "2026-06-30"]) {
+      const quarterRatio = eps.getByRole("figure", {
+        name: `P/E for the quarter ending ${periodEnd}`,
+      });
+      const ratio = within(quarterRatio).getByText("—");
+      expect(colourOf(ratio)).toBe(tokenColour("--text-muted"));
+    }
   });
 });

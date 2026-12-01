@@ -52,6 +52,16 @@ export const COMPANY_FIGURE_REASON_TEXT: Record<FigureReasonCode, string> = {
   report_date_passed:
     "The announced report date has passed; figures not seen yet",
   quarter_missing: "No figures reported for this quarter",
+  quarter_close_missing: "No stored close on or before the quarter end",
+  quarter_close_too_old:
+    "The last close is more than five weekdays older than the quarter end",
+  split_since_close:
+    "The stored price does not reflect a share split after this close",
+  quarter_fx_too_old:
+    "The exchange rate is more than five weekdays older than the quarter end",
+  loss_quarter: "The quarter’s earnings are zero or negative",
+  quarter_shares_missing: "No diluted share count was reported for the quarter",
+  quarter_currency_missing: "The quarter’s figures carry no report currency",
 };
 
 export function companyFigureReason(reason: FigureReason): string {

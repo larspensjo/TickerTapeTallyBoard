@@ -4,9 +4,11 @@ import type { CompanyFigureView } from "./companyFiguresViewModel";
 export function CompanyFigureValue({
   value,
   label,
+  compactText = null,
 }: {
   value: CompanyFigureView;
   label: string;
+  compactText?: string | null;
 }) {
   return (
     <span className="company-figure" title={value.title || undefined}>
@@ -17,8 +19,23 @@ export function CompanyFigureValue({
         className={`number ${value.tone}${value.notApplicable ? " not-applicable" : ""}`}
         aria-hidden="true"
       >
-        {value.prefix}
-        {value.text}
+        {compactText ? (
+          <>
+            <span className="figure-number-full">
+              {value.prefix}
+              {value.text}
+            </span>
+            <span className="figure-number-compact">
+              {value.prefix}
+              {compactText}
+            </span>
+          </>
+        ) : (
+          <>
+            {value.prefix}
+            {value.text}
+          </>
+        )}
       </span>
       {value.tag ? (
         <span className="report-tag" aria-hidden="true">

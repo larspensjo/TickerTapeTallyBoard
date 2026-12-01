@@ -220,6 +220,23 @@ Value labels hide below a 5rem slot width and dates below 3rem; full period-end
 dates and unabridged amounts remain in every bar's accessible label and title.
 Set-aside quarters are absent from the response and charts.
 
+A ratio line under each bar shows P/S for sales and P/E for EPS. The label
+“P/S · quarter ×4” or “P/E · quarter ×4” sits below the ratio row by the final
+slot. This bar-less “now” slot has a hairline separator and values the latest
+quarter ×4 at the latest price. A currency-excluded bar still shows its ratio.
+Ratios use mono type,
+one decimal and the Holdings certainty markers. With eight quarters plus “now”
+in each chart, the ratios and their markers stay on one line side by side even
+when amount and date labels hide. Narrow slots use compact notation for longer
+ratios (for example, `~1.2K` for `~1,234.5`). Very large ratios can use scientific
+notation. The full one-decimal ratio remains in the hover and accessible text
+when compacted. Screen-reader labels start with “P/S quarter ×4” or
+“P/E quarter ×4” and add “, now” for the final slot.
+Ratio hovers and accessible labels name the quarter, the close
+or latest price and its date, the exchange rate and component rate dates when
+converted, and any certainty reasons. The historical hover and accessible label
+also explain that the close predates the quarter’s results.
+
 The Data & mapping panel is kept compact. Provider and price source share one
 "Price source" row when the only configured source is the effective one. The
 conviction dropdown sits on the Conviction heading line, and the target status

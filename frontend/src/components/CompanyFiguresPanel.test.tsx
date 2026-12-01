@@ -98,12 +98,40 @@ describe("company figures panel", () => {
       screen.getByText("Observed between 2026-10-18 and 2026-10-22"),
     ).toBeInTheDocument();
     expect(screen.getByText("quarter ending 2026-09-30")).toBeInTheDocument();
-    expect(screen.getByText(/Converted EUR→SEK/)).toBeInTheDocument();
+    expect(
+      screen.getByText("Converted EUR→SEK at 11.25 (2026-11-06)"),
+    ).toBeInTheDocument();
+  });
+  it("labels the ratios, the now slot and unavailable reasons", () => {
+    render(<CompanyFiguresPanel data={instrumentFundamentals()} />);
+    const sales = within(screen.getByRole("region", { name: "Sales" }));
+    const eps = within(screen.getByRole("region", { name: "EPS" }));
+    expect(sales.getByText("P/S · quarter ×4")).toBeInTheDocument();
+    expect(eps.getByText("P/E · quarter ×4")).toBeInTheDocument();
+    expect(
+      within(sales.getByRole("figure", { name: "now" })).getByText(
+        /^P\/S quarter ×4, now: 6\.5\. Latest quarter \(ending 2026-09-30\) ×4/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(eps.getByRole("figure", { name: "now" })).getByText(
+        /^P\/E quarter ×4, now: approximately 20\.6; The price is out of date/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      sales.getByText(/^P\/S quarter ×4: approximately 6\.5;/),
+    ).toBeInTheDocument();
+    expect(
+      eps.getByText(
+        /^P\/E quarter ×4: unavailable; The quarter’s earnings are zero or negative/,
+      ),
+    ).toBeInTheDocument();
   });
   it("shows awaiting figures without old quarters", () => {
     const data = instrumentFundamentals();
     data.source.awaiting_figures = true;
     data.quarters = [];
+    data.latest_quarter_now = null;
     render(<CompanyFiguresPanel data={data} />);
     expect(screen.getByRole("status")).toHaveTextContent(
       "Awaiting figures. Figures for OLD load on the next refresh.",

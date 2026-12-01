@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { CompanyFigureValue } from "./CompanyFigureValue";
 import type { quarterChartView } from "./companyFiguresPanelViewModel";
 
 export function QuarterBarChart({
@@ -38,9 +39,31 @@ export function QuarterBarChart({
             <span className="quarter-date number" title={bar.periodEnd}>
               {bar.dateText}
             </span>
+            <figure className="quarter-ratio" aria-label={bar.ratioLabel}>
+              <CompanyFigureValue
+                value={bar.ratio}
+                label={chart.quarterRatioLabel}
+                compactText={bar.ratio.compactText}
+              />
+            </figure>
           </div>
         ))}
+        {chart.now ? (
+          <div className="quarter-slot quarter-now">
+            <figure className="quarter-ratio" aria-label={chart.now.label}>
+              <figcaption className="quarter-now-label" aria-hidden="true">
+                {chart.now.label}
+              </figcaption>
+              <CompanyFigureValue
+                value={chart.now.ratio}
+                label={chart.now.ratioLabel}
+                compactText={chart.now.ratio.compactText}
+              />
+            </figure>
+          </div>
+        ) : null}
       </div>
+      <p className="quarter-ratio-label">{chart.ratioLabel}</p>
     </section>
   );
 }

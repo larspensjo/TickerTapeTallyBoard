@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FigureCertainty } from "../api/types";
+import { quarterValuation } from "../test/companyFiguresFixtures";
 import {
   fundamentalsQuarterHistory,
   instrumentFundamentals,
@@ -18,7 +19,7 @@ describe("company figures panel", () => {
       data.quarters = fundamentalsQuarterHistory(count);
       const view = companyFiguresPanelView(data);
       for (const chart of [view.sales, view.eps]) {
-        expect(chart.slotCount).toBe(count);
+        expect(chart.slotCount).toBe(count + 1);
         expect(chart.bars.map((bar) => bar.periodEnd)).toEqual(
           data.quarters.map((quarter) => quarter.period_end),
         );
@@ -36,6 +37,120 @@ describe("company figures panel", () => {
       );
     },
   );
+  it("formats the supplied P/S and P/E with Holdings certainty markers", () => {
+    const data = instrumentFundamentals();
+    data.quarters[1].valuation = quarterValuation("2026-06-30", {
+      pe: {
+        certainty: "not_applicable",
+        value: null,
+        reasons: [{ code: "fund_or_etf" }],
+      },
+    });
+    const { sales, eps } = companyFiguresPanelView(data);
+    expect(sales.quarterRatioLabel).toBe("P/S quarter ×4");
+    expect(eps.quarterRatioLabel).toBe("P/E quarter ×4");
+    expect(sales.bars[0].ratio).toMatchObject({
+      text: "6.5",
+      prefix: "~",
+      tone: "approximate",
+    });
+    expect(sales.bars[0].ratio.title).toContain(
+      "Reported earnings and net income disagree: 6.0%",
+    );
+    expect(eps.bars[0].ratio).toMatchObject({
+      text: "—",
+      prefix: "",
+      tone: "muted",
+    });
+    expect(eps.bars[0].ratio.title).toContain(
+      "The quarter’s earnings are zero or negative",
+    );
+    expect(eps.bars[1].ratio).toMatchObject({
+      text: "n/a",
+      prefix: "",
+      tone: "muted",
+      notApplicable: true,
+    });
+    expect(eps.bars[1].ratio.accessibleLabel).toContain(
+      "not applicable; Not applicable to a fund or ETF",
+    );
+    expect(eps.bars[2].ratio).toMatchObject({
+      text: "18.3",
+      prefix: "",
+      tone: "normal",
+    });
+  });
+  it("names the close and exchange-rate dates for historical ratios", () => {
+    const { eps } = companyFiguresPanelView(instrumentFundamentals());
+    const { ratio } = eps.bars[2];
+    for (const text of [
+      "Quarter ending 2026-09-30 ×4 at the quarter-end close of 106.7 SEK on 2026-09-30",
+      "The close predates the quarter’s results",
+      "Converted EUR→SEK at 11.25 (2026-09-30); rates from 2026-09-29 and 2026-09-28",
+    ]) {
+      expect(ratio.title).toContain(text);
+      expect(ratio.accessibleLabel).toContain(text);
+    }
+  });
+  it("rounds provider noise in the quarter close shown with the ratio", () => {
+    const quarters = fundamentalsQuarterHistory(1);
+    quarters[0].valuation = quarterValuation("2026-09-30", {
+      price: { date: "2026-09-30", close: "187.4400024414", currency: "EUR" },
+    });
+    const { ratio } = quarterChartView(quarters, "eps").bars[0];
+    expect(ratio.title).toContain("187.44 EUR on 2026-09-30");
+    expect(ratio.accessibleLabel).toContain("187.44 EUR on 2026-09-30");
+  });
+  it("keeps the full ratio in the hover and accessible text when compacted", () => {
+    const quarters = fundamentalsQuarterHistory(1);
+    quarters[0].valuation = quarterValuation("2026-09-30", {
+      pe: {
+        certainty: "approximate",
+        value: "123456789012345678.9",
+        reasons: [],
+      },
+    });
+    const { ratio } = quarterChartView(quarters, "eps").bars[0];
+    expect(ratio.text).toBe("1e17");
+    expect(ratio.prefix).toBe("~");
+    expect(ratio.title).toContain("~123,456,789,012,345,678.9");
+    expect(ratio.accessibleLabel).toContain(
+      "approximately 123,456,789,012,345,678.9",
+    );
+  });
+  it("adds a final now slot with price, exchange-rate dates and reasons", () => {
+    const data = instrumentFundamentals();
+    data.fx_conversion = data.latest_quarter_now?.fx_conversion ?? null;
+    const { sales, eps, fxNote } = companyFiguresPanelView(data);
+    const conversion =
+      "Converted EUR→SEK at 11.25 (2026-11-06); rates from 2026-11-05 and 2026-11-04";
+    expect(fxNote).toBe(conversion);
+    expect(eps.bars).toHaveLength(3);
+    expect(eps.slotCount).toBe(4);
+    expect(eps.now).toMatchObject({
+      label: "now",
+      ratioLabel: "P/E quarter ×4, now",
+      ratio: { text: "20.6", prefix: "~", tone: "approximate" },
+    });
+    expect(sales.now?.ratioLabel).toBe("P/S quarter ×4, now");
+    for (const text of [
+      "Latest quarter (ending 2026-09-30) ×4 at the latest price of 120.1 SEK on 2026-11-06",
+      conversion,
+      "The price is out of date",
+    ]) {
+      expect(eps.now?.ratio.title).toContain(text);
+      expect(eps.now?.ratio.accessibleLabel).toContain(text);
+    }
+  });
+  it("uses only historical slots when the API supplies no now entry", () => {
+    const data = instrumentFundamentals();
+    data.latest_quarter_now = null;
+    const view = companyFiguresPanelView(data);
+    for (const chart of [view.sales, view.eps]) {
+      expect(chart.now).toBeNull();
+      expect(chart.slotCount).toBe(data.quarters.length);
+    }
+  });
   it("compacts large EPS while preserving its full amount in the accessible label", () => {
     const quarters = fundamentalsQuarterHistory(1);
     quarters[0].eps.value = "12345.6789";
@@ -91,10 +206,9 @@ describe("company figures panel", () => {
   );
   it("names the backend FX rate only across currencies", () => {
     const data = instrumentFundamentals();
-    expect(companyFiguresPanelView(data).fxNote).toContain(
-      "Converted EUR→SEK at 11.25",
+    expect(companyFiguresPanelView(data).fxNote).toBe(
+      "Converted EUR→SEK at 11.25 (2026-11-06)",
     );
-    expect(companyFiguresPanelView(data).fxNote).toContain("2026-11-06");
     if (data.fx_conversion) data.fx_conversion.from = "SEK";
     expect(companyFiguresPanelView(data).fxNote).toBeNull();
     data.fx_conversion = null;
@@ -145,11 +259,17 @@ describe("company figures panel", () => {
       const data = instrumentFundamentals();
       data.quarters[0].currency = "SEK";
       data.quarters[0][metric].value = "999999999999";
+      data.quarters[0].valuation = quarterValuation("2026-03-31", {
+        price: { date: "2026-03-31", close: "106.7", currency: "SEK" },
+      });
       const chart = quarterChartView(data.quarters, metric);
       expect(chart.bars[0].label).toBe(
         "Figures excluded for the quarter ending 2026-03-31: Reporting currency SEK differs from latest report currency EUR",
       );
       expect(chart.bars[0].missing).toBe(true);
+      expect(chart.bars[0].ratio.text).toBe(
+        metric === "sales" ? "6.5" : "18.3",
+      );
       expect(chart.bars[2].height).toBe(100);
       expect(chart.axis).toBeCloseTo(0);
       expect(data.quarters[0][metric].value).toBe("999999999999");
@@ -231,6 +351,7 @@ it("shows awaiting for a newly selected source before its first figures arrive",
   data.source.has_active_figures = false;
   data.source.pending_update = true;
   data.quarters = [];
+  data.latest_quarter_now = null;
   expect(companyFiguresPanelView(data).awaiting).toContain(
     "Figures for OLD load on the next refresh",
   );

@@ -1,10 +1,30 @@
-import type { Figure, HoldingsFundamentals, ReportDate } from "../api/types";
+import type {
+  Figure,
+  FigureReasonCode,
+  HoldingsFundamentals,
+  QuarterValuation,
+  ReportDate,
+} from "../api/types";
 
-export function unavailableFigure(): Figure {
+export function unavailableFigure(
+  code: FigureReasonCode = "no_fundamentals_source",
+): Figure {
   return {
     certainty: "unavailable",
     value: null,
-    reasons: [{ code: "no_fundamentals_source" }],
+    reasons: [{ code }],
+  };
+}
+export function quarterValuation(
+  date: string,
+  overrides: Partial<QuarterValuation> = {},
+): QuarterValuation {
+  return {
+    price: { date, close: "106.7", currency: "EUR" },
+    fx_conversion: null,
+    pe: { certainty: "complete", value: "18.274", reasons: [] },
+    ps: { certainty: "complete", value: "6.456", reasons: [] },
+    ...overrides,
   };
 }
 export function reportDate(overrides: Partial<ReportDate> = {}): ReportDate {
