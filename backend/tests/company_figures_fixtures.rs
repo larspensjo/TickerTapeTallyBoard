@@ -86,6 +86,7 @@ fn recorded_company_figures_match_calibration_and_tsm_receipt_basis() {
             values: &values,
             splits: &[],
             price: Some(price),
+            quarter_closes: &[],
             evidence_price: Some(evidence_price),
             fx: &rates,
             source: &source,

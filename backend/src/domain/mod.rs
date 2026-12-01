@@ -22,6 +22,7 @@ mod price_resolution;
 mod rebalance;
 mod recent_price_change;
 mod running_average_cost;
+mod split_restatement;
 mod transaction;
 mod valuation;
 mod valuation_summary;

@@ -269,6 +269,7 @@ pub async fn load_inputs(
         values: &values,
         splits: &splits,
         price: price.as_ref(),
+        quarter_closes: &[],
         evidence_price: evidence_price.as_ref(),
         fx: &fx,
         source: &source,

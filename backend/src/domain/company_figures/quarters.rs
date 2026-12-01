@@ -1,11 +1,13 @@
-use super::{Figure, Reason, ReportedValue};
+use super::{quarter_valuation::QuarterValuation, Figure, Reason, ReportedValue};
 use crate::domain::calendar::month_end;
 use crate::domain::fundamentals::{Metric, PeriodType};
 use chrono::{Months, NaiveDate};
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug)]
+pub(super) const CARD_QUARTERS: usize = 8;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Quarter {
     pub period_end: NaiveDate,
     pub missing: bool,
@@ -16,6 +18,8 @@ pub struct Quarter {
     pub eps: Figure,
     pub net_income: Figure,
     pub shares: Option<Decimal>,
+    pub valuation: Option<QuarterValuation>,
+    pub(super) shares_split_excluded: bool,
 }
 
 fn shift(date: NaiveDate, months: i32) -> NaiveDate {
@@ -30,14 +34,29 @@ fn shift(date: NaiveDate, months: i32) -> NaiveDate {
     .expect("supported quarter month end")
 }
 pub fn quarter_grid(values: &[ReportedValue], splits: &[NaiveDate]) -> Vec<Quarter> {
-    build_grid(values, splits, false)
+    build_grid(values, splits, GridWindow::Full)
 }
 
 pub(super) fn trailing_quarters(values: &[ReportedValue], splits: &[NaiveDate]) -> Vec<Quarter> {
-    build_grid(values, splits, true)
+    build_grid(values, splits, GridWindow::Trailing)
 }
 
-fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], trailing_only: bool) -> Vec<Quarter> {
+pub(super) fn card_quarters(values: &[ReportedValue], splits: &[NaiveDate]) -> Vec<Quarter> {
+    build_grid(values, splits, GridWindow::Card)
+}
+
+pub fn card_quarter_ends(values: &[ReportedValue]) -> Vec<NaiveDate> {
+    let (_, mut dates) = grid_dates(values);
+    dates.split_off(dates.len().saturating_sub(CARD_QUARTERS))
+}
+
+enum GridWindow {
+    Full,
+    Trailing,
+    Card,
+}
+
+fn grid_dates(values: &[ReportedValue]) -> (BTreeSet<NaiveDate>, Vec<NaiveDate>) {
     let ends: BTreeSet<_> = values
         .iter()
         .filter(|v| v.input.period_type == PeriodType::Quarter)
@@ -70,19 +89,23 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], trailing_only: boo
         }
         dates.push(*end);
     }
-    let get = |date: NaiveDate, metric: Metric, period: PeriodType| {
-        values
-            .iter()
-            .find(|v| {
-                v.input.period_end == date
-                    && v.input.metric == metric
-                    && v.input.period_type == period
-            })
-            .filter(|v| {
-                !matches!(metric, Metric::DilutedEps | Metric::DilutedShares)
-                    || !splits.iter().any(|s| *s > date && *s > v.fetched_on)
-            })
+    (ends, dates)
+}
+
+fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], window: GridWindow) -> Vec<Quarter> {
+    let (ends, dates) = grid_dates(values);
+    let reported = |date: NaiveDate, metric: Metric, period: PeriodType| {
+        values.iter().find(|v| {
+            v.input.period_end == date && v.input.metric == metric && v.input.period_type == period
+        })
     };
+    let split_excludes = |v: &ReportedValue| {
+        matches!(v.input.metric, Metric::DilutedEps | Metric::DilutedShares)
+            && splits
+                .iter()
+                .any(|s| *s > v.input.period_end && *s > v.fetched_on)
+    };
+    let get = |date, metric, period| reported(date, metric, period).filter(|v| !split_excludes(v));
     let additive = |date: NaiveDate, metric: Metric| -> Option<(Decimal, Option<String>)> {
         if let Some(v) = get(date, metric, PeriodType::Quarter) {
             return Some((v.input.value, v.input.currency.clone()));
@@ -126,19 +149,25 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], trailing_only: boo
     };
     dates
         .iter()
-        .skip(if trailing_only {
-            dates.len().saturating_sub(5)
-        } else {
-            0
+        .skip(match window {
+            GridWindow::Full => 0,
+            GridWindow::Trailing => dates.len().saturating_sub(5),
+            GridWindow::Card => dates.len().saturating_sub(CARD_QUARTERS),
         })
         .map(|date| {
             let revenue = additive(*date, Metric::Revenue);
             let income = additive(*date, Metric::DilutedNetIncome)
                 .or_else(|| additive(*date, Metric::CommonNetIncome));
-            let shares =
-                get(*date, Metric::DilutedShares, PeriodType::Quarter).map(|v| v.input.value);
-            let reported_eps = get(*date, Metric::DilutedEps, PeriodType::Quarter);
-            let eps = if let Some(v) = reported_eps {
+            let raw_shares = reported(*date, Metric::DilutedShares, PeriodType::Quarter);
+            let shares_split_excluded = raw_shares.is_some_and(split_excludes);
+            let shares = raw_shares
+                .filter(|_| !shares_split_excluded)
+                .map(|v| v.input.value);
+            let raw_eps = reported(*date, Metric::DilutedEps, PeriodType::Quarter);
+            let reported_eps = raw_eps.filter(|v| !split_excludes(v));
+            let eps = if matches!(window, GridWindow::Card) && raw_eps.is_some_and(split_excludes) {
+                Figure::unavailable("split_since_report")
+            } else if let Some(v) = reported_eps {
                 Figure::available(v.input.value, vec![])
             } else if let (Some((n, _)), Some(s)) = (&income, shares.filter(|s| *s > Decimal::ZERO))
             {
@@ -146,8 +175,7 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], trailing_only: boo
             } else if values.iter().any(|v| {
                 v.input.period_end == *date
                     && v.input.period_type == PeriodType::Quarter
-                    && matches!(v.input.metric, Metric::DilutedEps | Metric::DilutedShares)
-                    && splits.iter().any(|s| *s > *date && *s > v.fetched_on)
+                    && split_excludes(v)
             }) {
                 Figure::unavailable("split_since_report")
             } else {
@@ -186,6 +214,8 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], trailing_only: boo
                 net_income: figure(income),
                 shares,
                 eps,
+                valuation: None,
+                shares_split_excluded,
             }
         })
         .collect()

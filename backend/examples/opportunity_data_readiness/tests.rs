@@ -56,6 +56,7 @@ fn loaded() -> CompanyFigureInputs {
         values: &values,
         splits: &[],
         price: None,
+        quarter_closes: &[],
         evidence_price: None,
         fx: &[],
         source: &source,

@@ -57,6 +57,7 @@ pub fn figures() -> CompanyFigures {
         values: &values(),
         splits: &[],
         price: None,
+        quarter_closes: &[],
         evidence_price: None,
         fx: &[],
         source: &source(),

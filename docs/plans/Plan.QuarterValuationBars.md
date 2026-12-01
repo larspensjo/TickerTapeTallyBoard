@@ -645,6 +645,10 @@ The checks are:
   - a Nasdaq Nordic-only close with a later split.
 - **Eight-slot cap.** With ten stored quarters, the response holds the latest eight,
   each with `valuation`.
+- **One close entry per card slot.** The Stock scope passes one `quarter_closes` entry for
+  every period end from `card_quarter_ends`, with `close: None` where no close was found,
+  and asks for card valuation explicitly. A seeded company with no stored closes at any
+  quarter end gets `quarter_close_missing` on every bar, never bars with no valuation.
 - **Holdings unchanged.**
   - The holdings row `fundamentals` still equal the stock page's `pe`, `ps` and
     `next_report` (existing assertion).

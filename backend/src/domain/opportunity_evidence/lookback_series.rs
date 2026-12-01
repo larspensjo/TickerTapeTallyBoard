@@ -2,6 +2,8 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 
 use super::{parameters::*, EvidenceReason};
+use crate::domain::split_restatement::close_needs_restatement;
+pub use crate::domain::split_restatement::split_fetch_is_stale;
 use crate::domain::{market_snapshot::trading_days_stale, ProviderCode};
 
 /// A stored close with provider identity and fetch instant already decoded by the loader.
@@ -129,17 +131,14 @@ pub fn blocked_splits(
         .copied()
         .filter(|split| {
             closes.iter().any(|close| {
-                !split_adjusted_at_fetch
-                    || split_fetch_is_stale(close.fetched_at.date_naive(), *split)
+                close_needs_restatement(
+                    split_adjusted_at_fetch,
+                    close.fetched_at.date_naive(),
+                    *split,
+                )
             })
         })
         .collect()
-}
-
-/// Fetch dates are UTC dates. A fetch on the split date is not a restatement.
-/// Kept separate so loaders can evaluate fetch dates lazily without decoding prices.
-pub fn split_fetch_is_stale(fetched_on: NaiveDate, split: NaiveDate) -> bool {
-    fetched_on <= split
 }
 
 pub fn short_history_reason(closes: usize, required: usize) -> Option<EvidenceReason> {

@@ -1,14 +1,18 @@
 //! Company figures from source-neutral reported inputs. No I/O or provider ratios.
 mod eps_consistency;
 mod price_ratios;
+mod quarter_valuation;
 mod quarters;
 pub use eps_consistency::*;
+pub use quarter_valuation::{LatestQuarterNow, LocatedClose, QuarterEndClose, QuarterValuation};
+#[cfg(test)]
+mod quarter_valuation_tests;
 #[cfg(test)]
 mod tests;
 
 use super::fundamentals::{Classification, FundamentalValue, LinkStatus, Metric};
 use chrono::NaiveDate;
-pub use quarters::{quarter_grid, Quarter};
+pub use quarters::{card_quarter_ends, quarter_grid, Quarter};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
@@ -80,7 +84,7 @@ pub struct ReportedValue {
     pub input: FundamentalValue,
     pub fetched_on: NaiveDate,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Price {
     pub date: NaiveDate,
     pub close: Decimal,
@@ -148,6 +152,7 @@ pub struct Inputs<'a> {
     pub values: &'a [ReportedValue],
     pub splits: &'a [NaiveDate],
     pub price: Option<&'a Price>,
+    pub quarter_closes: &'a [QuarterEndClose],
     pub evidence_price: Option<&'a Price>,
     pub fx: &'a [FxRate],
     pub source: &'a SourceState,
@@ -186,7 +191,7 @@ pub struct FxConversion {
     pub from_rate_date: NaiveDate,
     pub to_rate_date: NaiveDate,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CompanyFigures {
     pub pe: Figure,
     pub ps: Figure,
@@ -195,6 +200,7 @@ pub struct CompanyFigures {
     pub fx_conversion: Option<FxConversion>,
     pub share_basis: ShareBasis,
     pub quarters: Vec<Quarter>,
+    pub latest_quarter_now: Option<LatestQuarterNow>,
     pub eps_consistency: EpsConsistency,
 }
 
@@ -299,29 +305,38 @@ fn share_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
 }
 
 pub fn compute(input: &Inputs<'_>) -> CompanyFigures {
-    compute_grid(input, false)
+    compute_grid(input, ComputeScope::Headline)
+}
+
+/// Include the company card's historical ratios and latest-quarter valuation.
+pub fn compute_card(input: &Inputs<'_>) -> CompanyFigures {
+    compute_grid(input, ComputeScope::Card)
 }
 
 /// Reuse the ratio rules while assembling only the trailing calculation window.
 /// Historical chart quarters belong to the stock-page read path.
 pub fn compute_holdings(input: &Inputs<'_>) -> CompanyFigures {
-    compute_grid(input, true)
+    compute_grid(input, ComputeScope::Holdings)
 }
 
-fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
+enum ComputeScope {
+    Headline,
+    Card,
+    Holdings,
+}
+
+fn compute_grid(input: &Inputs<'_>, scope: ComputeScope) -> CompanyFigures {
     let splits: Vec<_> = input
         .splits
         .iter()
         .copied()
         .filter(|s| *s <= input.price.map_or(input.today, |p| p.date))
         .collect();
-    let grid = if trailing_only {
-        quarters::trailing_quarters(input.values, &splits)
-    } else {
-        quarter_grid(input.values, &splits)
+    let mut grid = match scope {
+        ComputeScope::Holdings => quarters::trailing_quarters(input.values, &splits),
+        ComputeScope::Headline | ComputeScope::Card => quarter_grid(input.values, &splits),
     };
     let basis = share_basis(input, &grid);
-    let window = &grid[grid.len().saturating_sub(4)..];
     let aggregation = price_ratios::Aggregation::TrailingFour;
     let blocked = if let Some(reason) = input.source.blocking_reason(!grid.is_empty()) {
         let mut figure = Figure::missing(reason);
@@ -341,6 +356,23 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
     } else {
         None
     };
+    let split_since_report = input.price.is_some_and(|price| {
+        input.splits.iter().any(|s| {
+            *s <= price.date
+                && grid.last().is_some_and(|q| *s > q.period_end)
+                && !(basis.state == ShareBasisState::Established
+                    && basis.evidence_date.is_some_and(|e| e >= *s))
+        })
+    });
+    let mut latest_quarter_now = None;
+    if matches!(scope, ComputeScope::Card) {
+        quarter_valuation::attach_bars(&mut grid, input, &basis, blocked.as_ref());
+        latest_quarter_now = grid.last().map(|quarter| {
+            quarter_valuation::now(quarter, input, &basis, split_since_report, blocked.as_ref())
+        });
+    }
+
+    let window = &grid[grid.len().saturating_sub(4)..];
     if let Some(figure) = blocked {
         let eps_consistency = aggregation.eps_consistency(window);
         return CompanyFigures {
@@ -351,18 +383,10 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
             fx_conversion: None,
             share_basis: basis,
             quarters: grid,
+            latest_quarter_now,
             eps_consistency,
         };
     }
-
-    let split_since_report = input.price.is_some_and(|price| {
-        input.splits.iter().any(|s| {
-            *s <= price.date
-                && grid.last().is_some_and(|q| *s > q.period_end)
-                && !(basis.state == ShareBasisState::Established
-                    && basis.evidence_date.is_some_and(|e| e >= *s))
-        })
-    });
     let price_ratios::PriceRatios {
         mut pe,
         mut ps,
@@ -406,7 +430,28 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
         Figure::unavailable("year_ago_quarter_missing")
     };
 
-    if input.price.is_some_and(|p| p.stale) {
+    let price_stale = input.price.is_some_and(|p| p.stale);
+    let quarter_too_old = grid
+        .last()
+        .is_some_and(|q| (input.today - q.period_end).num_days() > 200);
+    let newer_report_expected = input.next_report.is_some_and(|r| r.is_overdue(input.today));
+    let outage = input.source.outage_reason(input.today, !grid.is_empty());
+    let apply_report_freshness = |figure: &mut Figure, currency_changed: bool| {
+        if quarter_too_old {
+            *figure = Figure::unavailable("latest_quarter_too_old");
+        }
+        if currency_changed {
+            *figure = Figure::unavailable("report_currency_changed");
+        }
+        if newer_report_expected {
+            figure.warn(Reason::new("newer_report_expected"));
+        }
+        if let Some(reason) = &outage {
+            figure.warn(reason.clone());
+        }
+    };
+
+    if price_stale {
         pe.warn(Reason::new("price_stale"));
         ps.warn(Reason::new("price_stale"));
     }
@@ -417,20 +462,15 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
         .len()
         > 1;
     for f in [&mut pe, &mut ps, &mut profit_margin, &mut sales_growth] {
-        if grid
-            .last()
-            .is_some_and(|q| (input.today - q.period_end).num_days() > 200)
-        {
-            *f = Figure::unavailable("latest_quarter_too_old");
-        }
-        if currency_changed {
-            *f = Figure::unavailable("report_currency_changed");
-        }
-        if input.next_report.is_some_and(|r| r.is_overdue(input.today)) {
-            f.warn(Reason::new("newer_report_expected"));
-        }
-        if let Some(reason) = input.source.outage_reason(input.today, !grid.is_empty()) {
-            f.warn(reason);
+        apply_report_freshness(f, currency_changed);
+    }
+    if let Some(now) = &mut latest_quarter_now {
+        for f in [&mut now.valuation.pe, &mut now.valuation.ps] {
+            if price_stale {
+                f.warn(Reason::new("price_stale"));
+            }
+            // The single-quarter pipeline already checks internal currency conflicts.
+            apply_report_freshness(f, false);
         }
     }
     if pe.value.is_none() && ps.value.is_none() {
@@ -444,6 +484,7 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
         fx_conversion,
         share_basis: basis,
         quarters: grid,
+        latest_quarter_now,
         eps_consistency,
     }
 }
