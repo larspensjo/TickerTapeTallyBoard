@@ -64,6 +64,21 @@ From `docs/spikes/MarketIndexSpike.md`; none is needed for today's holdings.
 - That the STOXX Europe 600 symbol is the price index rests on its name and level, not on a
   source.
 
+## Company card: forecast bars
+
+Listed only. Not approved and not designed.
+
+- Hatched bars after the last reported quarter showing analyst consensus sales and EPS,
+  with forward P/E and P/S computed from them beside the per-quarter ratios.
+- Parked for want of a free source covering the Nordic holdings. On 2026-11-30 a trial of
+  Yahoo's quoteSummary earnings-trend data, the only free source found that covers Nordic
+  listings, was refused for every symbol tried when sent with the app's own user agent
+  (HTTP 401 or 429). It requires a browser cookie and crumb, and presenting as a browser
+  was not pursued. Nasdaq's forecast endpoint covers US listings only.
+- Needs a source decision (possibly paid), the terms re-check before a distributed
+  installer, and a decision-log entry, because every company figure today comes from
+  reported quarters.
+
 ## Review findings left as they are
 
 - One corrupt stored value among a holding's evidence inputs fails the whole Opportunities
