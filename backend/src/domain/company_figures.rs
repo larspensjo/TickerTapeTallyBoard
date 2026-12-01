@@ -1,5 +1,6 @@
 //! Company figures from source-neutral reported inputs. No I/O or provider ratios.
 mod eps_consistency;
+mod price_ratios;
 mod quarters;
 pub use eps_consistency::*;
 #[cfg(test)]
@@ -320,58 +321,73 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
         quarter_grid(input.values, &splits)
     };
     let basis = share_basis(input, &grid);
-    let eps_consistency = evaluate_eps_consistency(&grid[grid.len().saturating_sub(4)..], 3);
-    let mut result = CompanyFigures {
-        pe: Figure::unavailable("too_few_quarters"),
-        ps: Figure::unavailable("too_few_quarters"),
-        profit_margin: Figure::unavailable("too_few_quarters"),
-        sales_growth: Figure::unavailable("year_ago_quarter_missing"),
-        fx_conversion: None,
-        share_basis: basis,
-        quarters: grid,
-        eps_consistency,
-    };
-    if let Some(reason) = input.source.blocking_reason(!result.quarters.is_empty()) {
+    let window = &grid[grid.len().saturating_sub(4)..];
+    let aggregation = price_ratios::Aggregation::TrailingFour;
+    let blocked = if let Some(reason) = input.source.blocking_reason(!grid.is_empty()) {
         let mut figure = Figure::missing(reason);
         if input.source.not_applicable().is_some() {
             figure.certainty = Certainty::NotApplicable;
         } else if let Some(reason) = input.source.outage_reason(input.today, false) {
             figure.warn(reason);
         }
-        result.pe = figure.clone();
-        result.ps = figure.clone();
-        result.profit_margin = figure.clone();
-        result.sales_growth = figure;
-        return result;
-    }
-    if result.quarters.is_empty() {
-        let figure = Figure::missing(
+        Some(figure)
+    } else if grid.is_empty() {
+        Some(Figure::missing(
             input
                 .source
                 .outage_reason(input.today, false)
                 .unwrap_or_else(|| Reason::new("too_few_quarters")),
-        );
-        result.pe = figure.clone();
-        result.ps = figure.clone();
-        result.profit_margin = figure.clone();
-        result.sales_growth = figure;
-        return result;
+        ))
+    } else {
+        None
+    };
+    if let Some(figure) = blocked {
+        let eps_consistency = aggregation.eps_consistency(window);
+        return CompanyFigures {
+            pe: figure.clone(),
+            ps: figure.clone(),
+            profit_margin: figure.clone(),
+            sales_growth: figure,
+            fx_conversion: None,
+            share_basis: basis,
+            quarters: grid,
+            eps_consistency,
+        };
     }
-    let grid = &result.quarters;
-    let window = &grid[grid.len().saturating_sub(4)..];
-    let revenue = quarters::ttm(window.iter().map(|q| &q.sales));
-    let eps = quarters::ttm(window.iter().map(|q| &q.eps));
+
+    let split_since_report = input.price.is_some_and(|price| {
+        input.splits.iter().any(|s| {
+            *s <= price.date
+                && grid.last().is_some_and(|q| *s > q.period_end)
+                && !(basis.state == ShareBasisState::Established
+                    && basis.evidence_date.is_some_and(|e| e >= *s))
+        })
+    });
+    let price_ratios::PriceRatios {
+        mut pe,
+        mut ps,
+        mut fx_conversion,
+        eps_consistency,
+    } = price_ratios::compute(
+        window,
+        aggregation,
+        input.price,
+        input.fx,
+        &basis,
+        split_since_report,
+    );
+
     let paired: Vec<_> = window
         .iter()
         .filter(|q| q.sales.value.is_some() && q.net_income.value.is_some())
         .collect();
-    result.profit_margin = divide(
+    let mut profit_margin = divide(
         &quarters::ttm(paired.iter().map(|q| &q.net_income)),
         &quarters::ttm(paired.iter().map(|q| &q.sales)),
         "non_positive_revenue",
     );
-    if grid.len() >= 5 {
-        result.sales_growth = if grid[grid.len() - 5].sales.value.is_none() {
+    let mut sales_growth = if grid.len() >= 5 {
+        let mut growth = if grid[grid.len() - 5].sales.value.is_none() {
             Figure::unavailable("year_ago_quarter_missing")
         } else if grid[grid.len() - 1].currency != grid[grid.len() - 5].currency {
             Figure::unavailable("report_currency_changed")
@@ -382,108 +398,17 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
                 "non_positive_revenue",
             )
         };
-        if let Some(v) = result.sales_growth.value.as_mut() {
+        if let Some(v) = growth.value.as_mut() {
             *v -= Decimal::ONE;
         }
-    }
-    let ratio_inputs = || -> Result<(Decimal, Decimal), Reason> {
-        let price = input
-            .price
-            .filter(|p| p.close > Decimal::ZERO)
-            .ok_or_else(|| Reason::new("price_unavailable"))?;
-        if input.splits.iter().any(|s| {
-            *s <= price.date
-                && grid.last().is_some_and(|q| *s > q.period_end)
-                && !(result.share_basis.state == ShareBasisState::Established
-                    && result.share_basis.evidence_date.is_some_and(|e| e >= *s))
-        }) {
-            return Err(Reason::new("split_since_report"));
-        }
-        if result.share_basis.state != ShareBasisState::Established {
-            return Err(result.share_basis.reason());
-        }
-        let currency = window
-            .iter()
-            .find_map(|q| q.currency.as_deref())
-            .ok_or_else(|| Reason::new("too_few_quarters"))?;
-        let fx = if currency == price.currency {
-            Decimal::ONE
-        } else {
-            fx_cross(currency, &price.currency, price.date, input.fx)?.rate
-        };
-        Ok((price.close, fx))
+        growth
+    } else {
+        Figure::unavailable("year_ago_quarter_missing")
     };
-    match ratio_inputs() {
-        Err(reason) => {
-            result.pe = Figure::missing(reason.clone());
-            result.ps = Figure::missing(reason);
-        }
-        Ok((price, fx)) => {
-            result.pe = divide(&Figure::available(price, vec![]), &eps, "loss_making");
-            if let Some(v) = result.pe.value.as_mut() {
-                *v /= fx;
-            }
-            result.ps = match window
-                .iter()
-                .rev()
-                .find_map(|q| q.shares)
-                .filter(|s| *s > Decimal::ZERO)
-            {
-                Some(shares) => divide(
-                    &Figure::available(price * shares / fx, vec![]),
-                    &revenue,
-                    "non_positive_revenue",
-                ),
-                None => Figure::unavailable("share_basis_unverified"),
-            };
-            if let (Some(p), Some(c)) = (
-                input.price,
-                window.iter().find_map(|q| q.currency.as_deref()),
-            ) {
-                if c != p.currency {
-                    result.fx_conversion = fx_cross(c, &p.currency, p.date, input.fx).ok();
-                }
-            }
-        }
-    }
-    if matches!(
-        result.eps_consistency.state,
-        EpsConsistencyState::Approximate | EpsConsistencyState::Inconsistent
-    ) {
-        let severe = result.eps_consistency.state == EpsConsistencyState::Inconsistent;
-        for f in [&mut result.pe, &mut result.ps] {
-            if f.value.is_none() {
-                continue;
-            }
-            let reason = Reason::detail(
-                if severe {
-                    "figures_inconsistent"
-                } else {
-                    "figures_disagree"
-                },
-                format!(
-                    "{:.1}%",
-                    result
-                        .eps_consistency
-                        .gap_percent
-                        .expect("evaluated gap")
-                        .round_dp(1)
-                ),
-            );
-            if severe {
-                *f = Figure::missing(reason);
-            } else {
-                f.warn(reason);
-            }
-        }
-    }
-    for (f, bound) in [(&mut result.pe, dec!(1)), (&mut result.ps, dec!(0.05))] {
-        if f.value.is_some_and(|v| v < bound) {
-            *f = Figure::unavailable("implausible_ratio");
-        }
-        if input.price.is_some_and(|p| p.stale) {
-            f.warn(Reason::new("price_stale"));
-        }
+
+    if input.price.is_some_and(|p| p.stale) {
+        pe.warn(Reason::new("price_stale"));
+        ps.warn(Reason::new("price_stale"));
     }
     let currency_changed = window
         .iter()
@@ -491,12 +416,7 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
         .collect::<std::collections::BTreeSet<_>>()
         .len()
         > 1;
-    for f in [
-        &mut result.pe,
-        &mut result.ps,
-        &mut result.profit_margin,
-        &mut result.sales_growth,
-    ] {
+    for f in [&mut pe, &mut ps, &mut profit_margin, &mut sales_growth] {
         if grid
             .last()
             .is_some_and(|q| (input.today - q.period_end).num_days() > 200)
@@ -513,10 +433,19 @@ fn compute_grid(input: &Inputs<'_>, trailing_only: bool) -> CompanyFigures {
             f.warn(reason);
         }
     }
-    if result.pe.value.is_none() && result.ps.value.is_none() {
-        result.fx_conversion = None;
+    if pe.value.is_none() && ps.value.is_none() {
+        fx_conversion = None;
     }
-    result
+    CompanyFigures {
+        pe,
+        ps,
+        profit_margin,
+        sales_growth,
+        fx_conversion,
+        share_basis: basis,
+        quarters: grid,
+        eps_consistency,
+    }
 }
 
 fn divide(numerator: &Figure, denominator: &Figure, non_positive: &'static str) -> Figure {

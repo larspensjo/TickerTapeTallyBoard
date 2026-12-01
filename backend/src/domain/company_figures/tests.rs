@@ -689,3 +689,195 @@ fn report_overdue_warnings_follow_the_origin_of_the_date() {
         }
     }
 }
+
+#[test]
+fn trailing_four_ratios_match_cross_currency_approximate_headline() {
+    let mut c = Case::new();
+    c.remove("2026-03-31", None);
+    for v in &mut c.values {
+        if v.input.period_type == PeriodType::Quarter {
+            v.input.currency = Some("USD".into());
+        }
+    }
+    c.fx.push(FxRate {
+        currency: "USD".into(),
+        date: c.today,
+        sek_per_unit: dec!(10),
+    });
+
+    let headline = c.run();
+    let ratios = price_ratios::compute(
+        &headline.quarters[headline.quarters.len() - 4..],
+        price_ratios::Aggregation::TrailingFour,
+        Some(&c.price),
+        &c.fx,
+        &headline.share_basis,
+        false,
+    );
+    assert_eq!(ratios.pe, headline.pe);
+    assert_eq!(ratios.ps, headline.ps);
+    assert_eq!(ratios.fx_conversion, headline.fx_conversion);
+    assert_eq!(ratios.fx_conversion.unwrap().rate, dec!(10));
+    assert_eq!(ratios.pe.value, Some(dec!(2.5)));
+    for figure in [&ratios.pe, &ratios.ps] {
+        assert_eq!(figure.certainty, Certainty::Approximate);
+        assert!(figure.value.is_some());
+        reason(figure, "ttm_from_three_quarters");
+    }
+}
+
+#[test]
+fn non_positive_headline_close_takes_precedence_over_a_split() {
+    let mut c = Case::new();
+    c.splits.push(date("2026-10-15"));
+    let evidence_date = date("2026-10-10");
+    c.values.last_mut().unwrap().input.period_end = evidence_date;
+    c.evidence_price.as_mut().unwrap().date = evidence_date;
+
+    let headline = c.run();
+    assert_eq!(headline.share_basis.state, ShareBasisState::Established);
+    assert_eq!(headline.pe, Figure::unavailable("split_since_report"));
+    assert_eq!(headline.ps, Figure::unavailable("split_since_report"));
+
+    for close in [Decimal::ZERO, dec!(-1)] {
+        c.price.close = close;
+        let headline = c.run();
+        assert_eq!(headline.pe, Figure::unavailable("price_unavailable"));
+        assert_eq!(headline.ps, Figure::unavailable("price_unavailable"));
+    }
+}
+
+#[test]
+fn headline_split_takes_precedence_over_an_unverified_share_basis() {
+    let mut c = Case::new();
+    c.evidence_price = None;
+
+    let headline = c.run();
+    assert_eq!(headline.pe, Figure::unavailable("share_basis_unverified"));
+    assert_eq!(headline.ps, Figure::unavailable("share_basis_unverified"));
+
+    c.splits.push(date("2026-10-15"));
+    let headline = c.run();
+    assert_eq!(headline.share_basis.state, ShareBasisState::Unverified);
+    assert_eq!(headline.pe, Figure::unavailable("split_since_report"));
+    assert_eq!(headline.ps, Figure::unavailable("split_since_report"));
+}
+
+#[test]
+fn stale_price_marks_headline_ps_approximate() {
+    let mut c = Case::new();
+    c.price.stale = true;
+
+    assert_eq!(
+        c.run().ps,
+        Figure::available(dec!(2), vec![Reason::new("price_stale")])
+    );
+}
+
+#[test]
+fn headline_ratio_warnings_follow_calculation_and_freshness_order() {
+    let mut c = Case::new();
+    c.remove("2026-03-31", None);
+    for v in &mut c.values {
+        if v.input.metric == Metric::DilutedEps {
+            v.input.value = dec!(1.10);
+        }
+    }
+    c.price.stale = true;
+    c.due = Some(ReportExpectation {
+        date: c.today - Duration::days(22),
+        basis: EstimateBasis::TypicalGap,
+    });
+
+    let headline = c.run();
+    let expected_reasons = vec![
+        Reason::new("ttm_from_three_quarters"),
+        Reason::detail("figures_disagree", "9.3%"),
+        Reason::new("price_stale"),
+        Reason::new("newer_report_expected"),
+    ];
+    for figure in [headline.pe, headline.ps] {
+        assert_eq!(figure.certainty, Certainty::Approximate);
+        assert_eq!(figure.reasons, expected_reasons);
+    }
+}
+
+#[test]
+fn implausible_headline_ps_does_not_exclude_plausible_pe() {
+    let mut c = Case::new();
+    for v in &mut c.values {
+        if v.input.metric == Metric::Revenue {
+            v.input.value = dec!(62500);
+        }
+    }
+
+    let headline = c.run();
+    assert_eq!(headline.pe, Figure::available(dec!(25), vec![]));
+    assert_eq!(headline.ps, Figure::unavailable("implausible_ratio"));
+}
+
+#[test]
+fn cross_currency_headline_ratios_warn_about_eps_disagreement_before_price_staleness() {
+    let mut c = Case::new();
+    for v in &mut c.values {
+        if v.input.period_type == PeriodType::Quarter {
+            v.input.currency = Some("USD".into());
+        }
+        if v.input.metric == Metric::DilutedEps && v.input.period_end == date("2026-09-30") {
+            v.input.value = dec!(1.5);
+        }
+    }
+    c.fx.push(FxRate {
+        currency: "USD".into(),
+        date: c.today,
+        sek_per_unit: dec!(10),
+    });
+    c.price.close = dec!(90);
+    c.price.stale = true;
+
+    let headline = c.run();
+    let expected_reasons = vec![
+        Reason::detail("figures_disagree", "12.0%"),
+        Reason::new("price_stale"),
+    ];
+    assert_eq!(
+        headline.pe,
+        Figure::available(dec!(2), expected_reasons.clone())
+    );
+    assert_eq!(headline.ps, Figure::available(dec!(0.18), expected_reasons));
+    assert_eq!(headline.fx_conversion.unwrap().rate, dec!(10));
+}
+
+#[test]
+fn headline_and_holdings_ps_use_latest_reported_shares_when_latest_quarter_omits_them() {
+    let mut c = Case::new();
+    c.remove("2026-09-30", Some(Metric::DilutedShares));
+    let previous_quarter = date("2026-06-30");
+    for v in &mut c.values {
+        match (v.input.period_end, v.input.metric) {
+            (end, Metric::DilutedShares) if end == previous_quarter => {
+                v.input.value = dec!(125);
+            }
+            (end, Metric::DilutedEps) if end == previous_quarter => {
+                v.input.value = dec!(0.8);
+            }
+            (_, Metric::MarketCap) => v.input.value = dec!(12500),
+            _ => {}
+        }
+    }
+
+    let headline = c.run();
+    let holdings = compute_holdings(&Inputs {
+        today: c.today,
+        values: &c.values,
+        splits: &c.splits,
+        price: Some(&c.price),
+        evidence_price: c.evidence_price.as_ref(),
+        fx: &c.fx,
+        source: &c.source,
+        next_report: c.due,
+    });
+    let expected = Figure::available(dec!(100) * dec!(125) / dec!(5000), vec![]);
+    assert_eq!(headline.ps, expected);
+    assert_eq!(holdings.ps, expected);
+}
