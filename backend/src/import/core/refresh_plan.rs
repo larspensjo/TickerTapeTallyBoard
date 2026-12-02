@@ -313,13 +313,15 @@ fn mapped_error(row: &MappedRow, ctx: &PlanContext) -> Option<RowNote> {
 fn change_warnings(diff: &RefreshDiff) -> Vec<(&str, RowNote)> {
     let mut warnings = Vec::new();
     for (key, counts) in &diff.per_asset {
-        if counts.will_remove > 0 {
+        let count = counts.will_remove;
+        if count > 0 {
+            let noun = if count == 1 { "row" } else { "rows" };
             warnings.push((
                 key.as_str(),
                 RowNote {
                     row: None,
                     code: "will_be_removed",
-                    message: format!("Remove {} rows Avanza no longer lists.", counts.will_remove),
+                    message: format!("Remove {count} {noun} Avanza no longer lists."),
                 },
             ));
         }

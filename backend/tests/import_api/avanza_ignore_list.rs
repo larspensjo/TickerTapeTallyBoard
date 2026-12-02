@@ -214,7 +214,6 @@ async fn transactions_for(state: &AppState, symbol: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn ignored_security_is_listed_once_and_left_out_of_the_asset_tables() {
     let state = state().await;
     ignore(&state, FUND, FUND_NAME).await;
@@ -235,7 +234,6 @@ async fn ignored_security_is_listed_once_and_left_out_of_the_asset_tables() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn ignored_security_leaves_counts_warnings_and_new_instruments() {
     let state = state().await;
     ignore(&state, FUND, FUND_NAME).await;
@@ -261,7 +259,6 @@ async fn ignored_security_leaves_counts_warnings_and_new_instruments() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn asset_less_warning_stays_and_does_not_block() {
     let state = state().await;
     ignore(&state, FUND, FUND_NAME).await;
@@ -283,7 +280,6 @@ async fn asset_less_warning_stays_and_does_not_block() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn covered_period_still_includes_ignored_rows() {
     let state = state().await;
     import_stock(&state, &[STOCK_BUY]).await;
@@ -299,7 +295,6 @@ async fn covered_period_still_includes_ignored_rows() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn lower_case_export_key_is_excluded_through_an_append() {
     let state = state().await;
     ignore(&state, FUND, FUND_NAME).await;
@@ -318,7 +313,6 @@ async fn lower_case_export_key_is_excluded_through_an_append() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn first_preview_leaves_ignored_out_and_its_token_matches_a_commit_excluding_them() {
     let state = state().await;
     let csv = first_refresh_fixture(&state, false).await;
@@ -336,7 +330,6 @@ async fn first_preview_leaves_ignored_out_and_its_token_matches_a_commit_excludi
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn first_usable_preview_and_commit_agree_on_every_deselected_asset() {
     let state = state().await;
     let csv = first_refresh_fixture(&state, true).await;
@@ -359,7 +352,6 @@ async fn first_usable_preview_and_commit_agree_on_every_deselected_asset() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn unignore_restores_ordinary_eligibility() {
     let state = state().await;
     let csv = first_refresh_fixture(&state, true).await;
@@ -399,7 +391,6 @@ async fn unignore_restores_ordinary_eligibility() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn append_preview_also_leaves_ignored_securities_out() {
     let state = state().await;
     import_stock(&state, &[STOCK_BUY]).await;
@@ -418,7 +409,6 @@ async fn append_preview_also_leaves_ignored_securities_out() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn all_ignored_append_is_refused_and_writes_no_batch() {
     let state = state().await;
     let (ignore_status, entry) = put_ignore(&state, FUND, FUND_NAME).await;
@@ -439,7 +429,6 @@ async fn all_ignored_append_is_refused_and_writes_no_batch() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn commit_writes_exactly_the_requested_selection() {
     let csv = avanza_csv(&[STOCK_BUY, FUND_BUY]);
     for (exclude, fund_trades) in [(None, 1), (Some(FUND), 0)] {
@@ -459,7 +448,6 @@ async fn commit_writes_exactly_the_requested_selection() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn ignoring_a_security_with_ledger_rows_is_refused() {
     let state = state().await;
     import_stock(&state, &[STOCK_BUY]).await;
@@ -472,7 +460,6 @@ async fn ignoring_a_security_with_ledger_rows_is_refused() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn null_isin_instrument_with_rows_blocks_ignore_and_can_ignore() {
     let state = state().await;
     let instrument_id = create_instrument(&state, ETF, None).await;
@@ -486,7 +473,6 @@ async fn null_isin_instrument_with_rows_blocks_ignore_and_can_ignore() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn can_ignore_only_without_ledger_rows() {
     let state = state().await;
     import_stock(&state, &[STOCK_BUY]).await;
@@ -500,7 +486,6 @@ async fn can_ignore_only_without_ledger_rows() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn rows_dated_after_the_ignored_day_are_counted() {
     let state = state().await;
     ignore(&state, FUND, FUND_NAME).await;
@@ -516,7 +501,6 @@ async fn rows_dated_after_the_ignored_day_are_counted() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn ignored_security_that_gains_ledger_rows_is_flagged_and_left_untouched() {
     let state = state().await;
     let csv = first_refresh_fixture(&state, false).await;
@@ -537,7 +521,6 @@ async fn ignored_security_that_gains_ledger_rows_is_flagged_and_left_untouched()
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn repeat_ignore_keeps_the_first_day() {
     let state = state().await;
     let first = ignore(&state, FUND, FUND_NAME).await;
@@ -561,7 +544,6 @@ async fn repeat_ignore_keeps_the_first_day() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn invalid_isin_is_rejected() {
     let state = state().await;
     let (status, body) = put_ignore(&state, "abc", FUND_NAME).await;
@@ -570,7 +552,6 @@ async fn invalid_isin_is_rejected() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn blank_ignore_name_is_rejected() {
     let state = state().await;
     let (status, body) = put_ignore(&state, FUND, " \t ").await;
@@ -579,7 +560,6 @@ async fn blank_ignore_name_is_rejected() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn ignore_name_over_200_characters_is_rejected() {
     let state = state().await;
     let name = "x".repeat(201);
@@ -589,7 +569,6 @@ async fn ignore_name_over_200_characters_is_rejected() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn lower_case_delete_removes_the_upper_case_ignore_entry() {
     let state = state().await;
     let entry = ignore(&state, FUND, FUND_NAME).await;
@@ -602,7 +581,6 @@ async fn lower_case_delete_removes_the_upper_case_ignore_entry() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn ignored_securities_are_sorted_by_name() {
     let state = state().await;
     let etf_name = "Synthetic Zeta ETF";
@@ -617,7 +595,6 @@ async fn ignored_securities_are_sorted_by_name() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the import ignore list"]
 async fn sharesight_preview_ignores_the_list() {
     let csv = concat!(
         "Synthetic Portfolio - All Trades Report between 2026-01-01 and 2026-01-31\n",

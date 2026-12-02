@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::extract::ImportBody;
 use crate::api::instruments::ConvictionDto;
 use crate::api::ApiError;
-use crate::db::{import_batches, instruments, transactions};
+use crate::db::{import_batches, import_ignore_list, instruments, transactions};
 use crate::domain::{self, ConvictionLevel, TransactionKind};
 use crate::import::avanza::mapper::to_prepared as avanza_prepared;
 use crate::import::avanza::parser::parse_report as parse_avanza_report;
@@ -19,11 +19,14 @@ use crate::import::core::conviction_guard::{
     GuardInstrument,
 };
 use crate::import::core::covered_period::{refresh_refusal, ExportScope};
+use crate::import::core::ignore_list::{
+    can_ignore, default_exclusion_with_ignored, ignored_view, IgnoredSecurity,
+};
 use crate::import::core::outcome::{
     InstrumentKey, MappedRow, ParseError, PreparedImport, RowNote, RowOutcome,
 };
 use crate::import::core::plan::{
-    build_plan, default_exclusion, exclude_assets, known_asset_keys, AssetGroup,
+    build_plan, exclude_assets, known_asset_keys, retained_source_counts, AssetGroup,
     ExistingInstrument, ImportPlan, PlanContext,
 };
 use crate::import::core::refresh_plan::{build_refresh_plan, RefreshAssetGroup, RefreshPlan};
@@ -67,6 +70,7 @@ pub struct ImportPreview {
     pub counts: PreviewCounts,
     pub assets: Vec<AssetGroupDto>,
     pub already_imported_assets: Vec<AssetGroupDto>,
+    pub ignored: Vec<IgnoredSecurityDto>,
     pub new_instruments: Vec<NewInstrumentDto>,
     pub warnings: Vec<RowNoteDto>,
     pub errors: Vec<RowNoteDto>,
@@ -138,11 +142,39 @@ pub struct AssetGroupDto {
     pub warnings: Vec<RowNoteDto>,
     pub errors: Vec<RowNoteDto>,
     pub is_new_instrument: bool,
+    pub can_ignore: bool,
     pub will_remove: usize,
     pub redated: usize,
     pub filled: usize,
     pub kept_out_of_period: usize,
     pub has_proposed_change: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IgnoredSecurityDto {
+    isin: String,
+    name: String,
+    ignored_on: chrono::NaiveDate,
+    asset_keys: BTreeSet<String>,
+    rows_after_ignored: usize,
+    has_ledger_rows: bool,
+    default_selected: bool,
+    skipped_reason: Option<String>,
+}
+
+impl From<IgnoredSecurity> for IgnoredSecurityDto {
+    fn from(security: IgnoredSecurity) -> Self {
+        Self {
+            isin: security.isin,
+            name: security.name,
+            ignored_on: security.ignored_on,
+            asset_keys: security.asset_keys,
+            rows_after_ignored: security.rows_after_ignored,
+            has_ledger_rows: security.has_ledger_rows,
+            default_selected: security.default_selected,
+            skipped_reason: security.skipped_reason,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -357,9 +389,17 @@ async fn avanza_preview_inner(
         }
     };
 
-    let excluded = explicit_exclusion.unwrap_or_else(|| default_exclusion(&prepared));
+    let entries = import_ignore_list::list(&state.pool)
+        .await
+        .inspect_err(|error| {
+            crate::engine_error!(
+                "POST /api/import/avanza/preview could not load ignore list: {error}"
+            );
+        })?;
+    let excluded =
+        explicit_exclusion.unwrap_or_else(|| default_exclusion_with_ignored(&prepared, &entries));
 
-    let mut preview = if let Some(batch_id) = refresh_batch_id {
+    let (mut preview, ctx) = if let Some(batch_id) = refresh_batch_id {
         let mut tx = state
             .pool
             .begin()
@@ -368,7 +408,7 @@ async fn avanza_preview_inner(
         let context = load_refresh_context_in_tx(&mut tx, batch_id).await?;
         let plan = build_refresh_plan(&prepared, &context.plan, &context.inputs, &excluded);
         let closing = context.closing_positions(&plan);
-        refresh_preview(&prepared, &plan, &closing)
+        (refresh_preview(&prepared, &plan, &closing), context.plan)
     } else {
         let ctx = load_plan_context(state).await?;
         let effective = exclude_assets(&prepared, &excluded);
@@ -379,10 +419,11 @@ async fn avanza_preview_inner(
         if !excluded.is_empty() {
             preview.assets = append_assets_in_export_order(&prepared, &excluded, preview.assets);
         }
-        preview.counts.skipped = skipped_count(&prepared);
-        preview
+        (preview, ctx)
     };
 
+    let ignored = ignored_view(&entries, &prepared, &ctx);
+    apply_avanza_ignore_list(&mut preview, &prepared, &ctx, &excluded, ignored);
     preview.covered_period = prepared.header.covered_period.map(CoveredPeriodDto::from);
     preview.accounts = prepared.header.accounts.names.into_iter().collect();
     preview.duplicate_of_batch_id = duplicate_of_batch_id;
@@ -395,6 +436,36 @@ async fn avanza_preview_inner(
         }
     }
     Ok(Json(preview))
+}
+
+fn apply_avanza_ignore_list(
+    preview: &mut ImportPreview,
+    prepared: &PreparedImport,
+    ctx: &PlanContext,
+    excluded: &BTreeSet<String>,
+    ignored: Vec<IgnoredSecurity>,
+) {
+    let ignored_keys: BTreeSet<_> = ignored
+        .iter()
+        .flat_map(|security| security.asset_keys.iter().cloned())
+        .collect();
+    let hidden_ignored_keys: BTreeSet<_> = ignored_keys.intersection(excluded).cloned().collect();
+
+    for assets in [&mut preview.assets, &mut preview.already_imported_assets] {
+        assets.retain(|asset| !hidden_ignored_keys.contains(&asset.asset_key));
+        for asset in assets {
+            asset.can_ignore = can_ignore(&asset.asset_key, ctx);
+        }
+    }
+    preview.ignored = ignored.into_iter().map(Into::into).collect();
+
+    let counts = retained_source_counts(prepared, excluded);
+    preview.counts.rows = counts.rows;
+    preview.counts.buys = counts.buys;
+    preview.counts.sells = counts.sells;
+    preview.counts.splits = counts.splits;
+    preview.counts.dividends = counts.dividends;
+    preview.counts.skipped = skipped_count(prepared, excluded);
 }
 
 fn append_assets_in_export_order(
@@ -481,15 +552,10 @@ fn refresh_preview(
         mode: PreviewMode::Refresh,
         metadata: Some(preview_metadata(prepared)),
         counts: PreviewCounts {
-            rows: prepared.counts.rows,
-            buys: prepared.counts.buys,
-            sells: prepared.counts.sells,
-            splits: prepared.counts.splits,
-            dividends: prepared.counts.dividends,
-            skipped: skipped_count(prepared),
             new_instruments: new_instruments.len(),
             warnings: plan.warnings.len(),
             errors: plan.errors.len(),
+            ..Default::default()
         },
         assets: plan.assets.iter().map(refresh_asset_group_dto).collect(),
         already_imported_assets: plan
@@ -518,15 +584,15 @@ fn preview_metadata(prepared: &PreparedImport) -> PreviewMetadata {
     }
 }
 
-fn skipped_count(prepared: &PreparedImport) -> usize {
+fn skipped_count(prepared: &PreparedImport, excluded: &BTreeSet<String>) -> usize {
     prepared
         .outcomes
         .iter()
-        .filter(|outcome| {
-            matches!(
-                outcome,
-                RowOutcome::Skip { .. } | RowOutcome::Excluded { .. }
-            )
+        .filter(|outcome| match outcome {
+            RowOutcome::Skip { asset_key, .. } | RowOutcome::Excluded { asset_key, .. } => {
+                asset_key.as_ref().is_none_or(|key| !excluded.contains(key))
+            }
+            _ => false,
         })
         .count()
 }
@@ -563,7 +629,7 @@ async fn avanza_commit_replace(
 
     let mut counts = PreviewCounts {
         rows: applied.inserts.len(),
-        skipped: skipped_count(&prepared),
+        skipped: skipped_count(&prepared, &BTreeSet::new()),
         ..Default::default()
     };
     let mut new_instruments = BTreeSet::new();
@@ -596,7 +662,6 @@ async fn avanza_commit_replace(
 
 // Invariant: already-imported rows (fingerprint-matched by build_plan) are
 // excluded from new_mapped_rows and therefore never written to write_batch.
-// A CSV that is fully already-imported produces an empty write_batch call.
 async fn commit_source(
     state: &AppState,
     bytes: &[u8],
@@ -621,13 +686,10 @@ async fn commit_source(
         }
     }
 
-    if plan.new_mapped_rows.is_empty()
-        && !plan.already_imported_assets.is_empty()
-        && !(params.allow_duplicate && duplicate.is_some())
-    {
+    if plan.new_mapped_rows.is_empty() && !(params.allow_duplicate && duplicate.is_some()) {
         return Err(ApiError::bad_request(
             "nothing_to_import",
-            "All rows are already imported — nothing to write.".to_string(),
+            "No new rows to import for the selected securities.",
         ));
     }
 

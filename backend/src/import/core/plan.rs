@@ -4,7 +4,9 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
 use crate::domain::{self, LedgerTransaction, TransactionKind};
-use crate::import::core::outcome::{InstrumentKey, MappedRow, PreparedImport, RowNote, RowOutcome};
+use crate::import::core::outcome::{
+    InstrumentKey, MappedRow, PreparedImport, RowNote, RowOutcome, SourceKindCounts,
+};
 
 use super::row_identity::RowIdentity;
 
@@ -317,11 +319,33 @@ pub fn exclude_assets(prepared: &PreparedImport, exclude: &BTreeSet<String>) -> 
         .cloned()
         .collect();
 
+    let mut header = prepared.header.clone();
+    header
+        .asset_source_tallies
+        .retain(|key, _| !exclude.contains(key));
     PreparedImport {
-        header: prepared.header.clone(),
-        counts: prepared.counts,
+        header,
+        counts: retained_source_counts(prepared, exclude),
         outcomes,
     }
+}
+
+pub fn retained_source_counts(
+    prepared: &PreparedImport,
+    exclude: &BTreeSet<String>,
+) -> SourceKindCounts {
+    let mut counts = prepared.counts;
+    for tally in exclude
+        .iter()
+        .filter_map(|key| prepared.header.asset_source_tallies.get(key))
+    {
+        counts.rows = counts.rows.saturating_sub(tally.counts.rows);
+        counts.buys = counts.buys.saturating_sub(tally.counts.buys);
+        counts.sells = counts.sells.saturating_sub(tally.counts.sells);
+        counts.splits = counts.splits.saturating_sub(tally.counts.splits);
+        counts.dividends = counts.dividends.saturating_sub(tally.counts.dividends);
+    }
+    counts
 }
 
 /// Asset keys named by the import, including keys that only appear on a Skip or
@@ -995,6 +1019,7 @@ mod tests {
                 date_to: date,
                 covered_period: None,
                 accounts: Default::default(),
+                asset_source_tallies: BTreeMap::new(),
             },
             counts: SourceKindCounts {
                 rows: 1,

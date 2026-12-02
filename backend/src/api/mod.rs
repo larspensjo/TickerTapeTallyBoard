@@ -10,6 +10,7 @@ mod gains;
 mod health;
 mod holdings;
 mod import;
+mod import_ignore_list;
 mod instrument_lookup;
 mod instrument_prices;
 mod instruments;
@@ -107,6 +108,10 @@ fn api_router() -> Router<AppState> {
             post(import::avanza_commit)
                 .layer(DefaultBodyLimit::max(body_limits::IMPORT_BODY_LIMIT_BYTES)),
         )
+        .route(
+            "/import/avanza/ignore-list/{isin}",
+            put(import_ignore_list::put).delete(import_ignore_list::delete),
+        )
         .route("/import/rollback/{batch_id}", post(import::rollback))
         .route(
             "/import/sharesight/rollback/{batch_id}",
@@ -166,7 +171,13 @@ async fn demo_read_only_layer(
     next: Next,
 ) -> Result<axum::response::Response, ApiError> {
     if state.is_demo() && is_mutating_method(request.method()) {
-        return Err(ApiError::demo_read_only());
+        let error = ApiError::demo_read_only();
+        let path = request.uri().path();
+        let api_path = path.strip_prefix("/api").unwrap_or(path);
+        if let Some(isin) = api_path.strip_prefix("/import/avanza/ignore-list/") {
+            import_ignore_list::log_failure(request.method().as_str(), isin, &error);
+        }
+        return Err(error);
     }
 
     Ok(next.run(request).await)
@@ -455,7 +466,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the import ignore list"]
     async fn demo_mode_rejects_ignore_list_changes() {
         let state = crate::state::AppState::for_tests()
             .await

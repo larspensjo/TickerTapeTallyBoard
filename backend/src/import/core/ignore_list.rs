@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 
-use super::{outcome::PreparedImport, plan::PlanContext};
+use super::{
+    outcome::{InstrumentKey, PreparedImport},
+    plan::{build_plan, default_exclusion, PlanContext},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgnoreEntry {
@@ -26,43 +29,123 @@ pub struct IgnoredSecurity {
     pub skipped_reason: Option<String>,
 }
 
-pub fn normalize_isin(_raw: &str) -> Result<String, InvalidIsin> {
-    unimplemented!("import ignore list")
+pub fn normalize_isin(raw: &str) -> Result<String, InvalidIsin> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 12 || !trimmed.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(InvalidIsin);
+    }
+    Ok(trimmed.to_ascii_uppercase())
 }
 
 pub fn ignored_export_keys(
-    _prepared_unfiltered: &PreparedImport,
-    _entries: &[IgnoreEntry],
+    prepared_unfiltered: &PreparedImport,
+    entries: &[IgnoreEntry],
 ) -> BTreeMap<String, BTreeSet<String>> {
-    unimplemented!("import ignore list")
+    let stored_isins: BTreeSet<_> = entries.iter().map(|entry| entry.isin.as_str()).collect();
+    let mut matched = BTreeMap::<_, BTreeSet<_>>::new();
+    for asset_key in prepared_unfiltered.header.asset_source_tallies.keys() {
+        let isin = asset_key.to_ascii_uppercase();
+        if stored_isins.contains(isin.as_str()) {
+            matched.entry(isin).or_default().insert(asset_key.clone());
+        }
+    }
+    matched
 }
 
 pub fn default_exclusion_with_ignored(
-    _prepared_unfiltered: &PreparedImport,
-    _entries: &[IgnoreEntry],
+    prepared_unfiltered: &PreparedImport,
+    entries: &[IgnoreEntry],
 ) -> BTreeSet<String> {
-    unimplemented!("import ignore list")
+    let mut excluded = default_exclusion(prepared_unfiltered);
+    excluded.extend(
+        ignored_export_keys(prepared_unfiltered, entries)
+            .into_values()
+            .flatten(),
+    );
+    excluded
 }
 
-pub fn same_security(_asset_key: &str, _ctx: &PlanContext) -> Option<i64> {
-    unimplemented!("import ignore list")
+pub fn same_security(asset_key: &str, ctx: &PlanContext) -> Option<i64> {
+    let key = InstrumentKey {
+        exchange: "AVANZA".to_owned(),
+        symbol: asset_key.to_owned(),
+        name: String::new(),
+        currency: String::new(),
+        isin: Some(asset_key.to_owned()),
+    };
+    // As in the write guard, any matching instrument with ledger rows takes
+    // precedence over an empty one.
+    ctx.existing_instruments
+        .iter()
+        .filter(|instrument| instrument.matches(&key))
+        .min_by_key(|instrument| !ledger_has_rows(instrument.id, ctx))
+        .map(|instrument| instrument.id)
 }
 
-pub fn can_ignore(_asset_key: &str, _ctx: &PlanContext) -> bool {
-    unimplemented!("import ignore list")
+pub fn can_ignore(asset_key: &str, ctx: &PlanContext) -> bool {
+    !has_ledger_rows(asset_key, ctx)
 }
 
-pub fn has_ledger_rows(_asset_key: &str, _ctx: &PlanContext) -> bool {
-    unimplemented!("import ignore list")
+pub fn has_ledger_rows(asset_key: &str, ctx: &PlanContext) -> bool {
+    same_security(asset_key, ctx).is_some_and(|id| ledger_has_rows(id, ctx))
+}
+
+fn ledger_has_rows(instrument_id: i64, ctx: &PlanContext) -> bool {
+    ctx.existing_ledgers
+        .get(&instrument_id)
+        .is_some_and(|ledger| !ledger.is_empty())
 }
 
 pub fn ignored_view(
-    _entries: &[IgnoreEntry],
-    _prepared_unfiltered: &PreparedImport,
-    _ctx: &PlanContext,
-    _applied_exclude: &BTreeSet<String>,
+    entries: &[IgnoreEntry],
+    prepared_unfiltered: &PreparedImport,
+    ctx: &PlanContext,
 ) -> Vec<IgnoredSecurity> {
-    unimplemented!("import ignore list")
+    if entries.is_empty() {
+        return Vec::new();
+    }
+
+    // The ignored list reports ordinary eligibility for un-ignore, even when
+    // the current request explicitly selects one of its entries.
+    let mut export_keys = ignored_export_keys(prepared_unfiltered, entries);
+    let ordinary_assets: BTreeMap<_, _> = build_plan(prepared_unfiltered, &PlanContext::default())
+        .assets
+        .into_iter()
+        .map(|asset| {
+            (
+                asset.asset_key,
+                (asset.default_selected, asset.skipped_reason),
+            )
+        })
+        .collect();
+    let mut ignored = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let asset_keys = export_keys.remove(&entry.isin).unwrap_or_default();
+        let rows_after_ignored = asset_keys
+            .iter()
+            .flat_map(|key| &prepared_unfiltered.header.asset_source_tallies[key].dates)
+            .filter(|date| **date > entry.ignored_on)
+            .count();
+        let mut eligibility = asset_keys.iter().filter_map(|key| ordinary_assets.get(key));
+        let default_selected = eligibility.clone().any(|(selected, _)| *selected);
+        let skipped_reason = if default_selected {
+            None
+        } else {
+            eligibility.find_map(|(_, reason)| reason.clone())
+        };
+        ignored.push(IgnoredSecurity {
+            isin: entry.isin.clone(),
+            name: entry.name.clone(),
+            ignored_on: entry.ignored_on,
+            asset_keys,
+            rows_after_ignored,
+            has_ledger_rows: has_ledger_rows(&entry.isin, ctx),
+            default_selected,
+            skipped_reason,
+        });
+    }
+    ignored.sort_by(|left, right| left.name.cmp(&right.name));
+    ignored
 }
 
 #[cfg(test)]
@@ -96,7 +179,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the import ignore list"]
     fn normalize_isin_trims_uppercases_and_checks_form() {
         assert_eq!(normalize_isin(" \tse0000000002\n"), Ok(FUND.to_owned()));
         assert_eq!(normalize_isin("SE000000002"), Err(InvalidIsin));
@@ -106,7 +188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the import ignore list"]
     fn ignored_export_keys_are_the_exact_file_keys() {
         let lower_case_buy = FUND_BUY.replace(FUND, "se0000000002");
         let prepared = prepared(&[FUND_BUY, &lower_case_buy, STOCK_BUY]);
@@ -122,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the import ignore list"]
     fn rows_after_counts_every_row_type_strictly_after_the_day() {
         let prepared = prepared(&[
             FUND_BUY,
@@ -130,19 +210,13 @@ mod tests {
             "2026-01-12;ISK;Split värdepapper;Synthetic Index Fund;0;;;;;;EUR;SE0000000002;",
             "2026-01-13;ISK;Insättning;Synthetic Index Fund;0;;75;EUR;;;EUR;SE0000000002;",
         ]);
-        let view = ignored_view(
-            &[entry(FUND)],
-            &prepared,
-            &PlanContext::default(),
-            &BTreeSet::from([FUND.to_owned()]),
-        );
+        let view = ignored_view(&[entry(FUND)], &prepared, &PlanContext::default());
 
         assert_eq!(view.len(), 1);
         assert_eq!(view[0].rows_after_ignored, 3);
     }
 
     #[test]
-    #[ignore = "fixed by the import ignore list"]
     fn excluded_assets_leave_the_source_counts() {
         let prepared = prepared(&[
             FUND_BUY,
@@ -170,7 +244,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the import ignore list"]
     fn asset_less_error_still_blocks_after_partition() {
         let mut prepared = prepared(&[FUND_BUY, STOCK_BUY]);
         let global_error = RowNote {

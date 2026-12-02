@@ -172,8 +172,10 @@ async fn avanza_preview_counts_and_groups() {
     let (status, body) = send_bytes(&state, "/api/import/avanza/preview", AVANZA).await;
 
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["counts"]["rows"], 8);
+    assert_eq!(body["counts"]["buys"], 4);
     assert_eq!(body["counts"]["dividends"], 1);
-    assert_eq!(body["counts"]["skipped"], 1);
+    assert_eq!(body["counts"]["skipped"], 0);
     assert_eq!(body["counts"]["errors"], 0);
 
     let warnings = body["warnings"].as_array().expect("warnings");

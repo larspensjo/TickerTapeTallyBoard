@@ -132,6 +132,7 @@ fn prepared(rows: Vec<MappedRow>) -> PreparedImport {
                 blank_seen: false,
                 column_present: true,
             },
+            asset_source_tallies: BTreeMap::new(),
         },
         counts: SourceKindCounts::default(),
         outcomes: rows.into_iter().map(RowOutcome::Mapped).collect(),
@@ -230,6 +231,33 @@ fn in_window_unmatched_batch_row_is_a_not_in_export_removal() {
     assert_eq!(diff.removals[0].reason, RemovalReason::NotInExport);
     assert!(diff.requires_removal_tick());
     assert!(diff.change_token().is_some());
+}
+
+fn removal_warning_message(batch_rows: Vec<BatchRow>) -> String {
+    let prepared = prepared(vec![mapped(1, 2, Buy, 24, 8)]);
+    let inputs = inputs(batch_rows, vec![]);
+    let plan = build_refresh_plan(&prepared, &context(), &inputs, &BTreeSet::new());
+    plan.warnings
+        .into_iter()
+        .find(|note| note.code == "will_be_removed")
+        .expect("removal warning")
+        .message
+}
+
+#[test]
+fn removal_warning_uses_singular_for_one_row() {
+    assert_eq!(
+        removal_warning_message(vec![batch(1, 1, Buy, 5, 6)]),
+        "Remove 1 row Avanza no longer lists."
+    );
+}
+
+#[test]
+fn removal_warning_uses_plural_for_two_rows() {
+    assert_eq!(
+        removal_warning_message(vec![batch(1, 1, Buy, 5, 6), batch(2, 1, Buy, 6, 4)]),
+        "Remove 2 rows Avanza no longer lists."
+    );
 }
 
 #[test]

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
@@ -89,6 +91,12 @@ pub struct SourceKindCounts {
     pub dividends: usize,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetSourceTally {
+    pub dates: Vec<NaiveDate>,
+    pub counts: SourceKindCounts,
+}
+
 /// Minimal report header used by the shared planner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanHeader {
@@ -97,6 +105,7 @@ pub struct PlanHeader {
     pub date_to: NaiveDate,
     pub covered_period: Option<CoveredPeriod>,
     pub accounts: ExportAccounts,
+    pub asset_source_tallies: BTreeMap<String, AssetSourceTally>,
 }
 
 /// Everything a source adapter produces for the shared planner/writer.

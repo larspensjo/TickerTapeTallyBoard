@@ -887,6 +887,18 @@ async fn parameterless_preview_applies_and_echoes_the_default_exclusion() {
     )
     .await;
     assert_eq!(append_selected["excluded"], json!([ALPHA, FUND]));
+
+    for shown in [&defaults, &explicit, &append_defaults] {
+        assert_eq!(shown["counts"]["rows"], 2);
+        assert_eq!(shown["counts"]["buys"], 2);
+        assert_eq!(shown["counts"]["skipped"], 0);
+    }
+    assert_eq!(all_selected["counts"]["rows"], 3);
+    assert_eq!(all_selected["counts"]["buys"], 3);
+    assert_eq!(all_selected["counts"]["skipped"], 1);
+    assert_eq!(append_selected["counts"]["rows"], 1);
+    assert_eq!(append_selected["counts"]["buys"], 1);
+    assert_eq!(append_selected["counts"]["skipped"], 0);
 }
 
 #[tokio::test]

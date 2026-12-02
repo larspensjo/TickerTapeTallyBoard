@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use sqlx::SqlitePool;
+use sqlx::{Executor, Sqlite, SqlitePool};
 
 use crate::import::core::ignore_list::IgnoreEntry;
 
@@ -11,21 +11,78 @@ pub enum IgnoreOutcome {
     HasLedgerRows,
 }
 
-pub async fn list(_pool: &SqlitePool) -> Result<Vec<IgnoreEntry>, RepoError> {
-    unimplemented!("import ignore list")
+pub async fn list(pool: &SqlitePool) -> Result<Vec<IgnoreEntry>, RepoError> {
+    sqlx::query_as("SELECT isin, name, ignored_on FROM import_ignore_list ORDER BY isin")
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(decode_entry)
+        .collect()
 }
 
-pub async fn ignore_if_unused(
-    _pool: &SqlitePool,
-    _isin: &str,
-    _name: &str,
-    _today: NaiveDate,
+pub async fn find<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    isin: &str,
+) -> Result<IgnoreEntry, RepoError> {
+    let row =
+        sqlx::query_as("SELECT isin, name, ignored_on FROM import_ignore_list WHERE isin = ?")
+            .bind(isin)
+            .fetch_one(executor)
+            .await?;
+    decode_entry(row)
+}
+
+pub async fn ignore_if_unused<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    isin: &str,
+    name: &str,
+    today: NaiveDate,
 ) -> Result<IgnoreOutcome, RepoError> {
-    unimplemented!("import ignore list")
+    let result = sqlx::query(
+        "INSERT INTO import_ignore_list (isin, name, ignored_on)
+         SELECT ?1, ?2, ?3
+         WHERE NOT EXISTS (
+             SELECT 1
+             FROM instruments AS instrument
+             JOIN transactions AS ledger ON ledger.instrument_id = instrument.id
+             WHERE instrument.isin = ?1 COLLATE NOCASE
+                OR (instrument.isin IS NULL
+                    AND instrument.exchange = 'AVANZA' COLLATE NOCASE
+                    AND instrument.symbol = ?1 COLLATE NOCASE)
+         )
+         ON CONFLICT(isin) DO UPDATE SET name = excluded.name",
+    )
+    .bind(isin)
+    .bind(name)
+    .bind(today.to_string())
+    .execute(executor)
+    .await?;
+    Ok(if result.rows_affected() == 0 {
+        IgnoreOutcome::HasLedgerRows
+    } else {
+        IgnoreOutcome::Ignored
+    })
 }
 
-pub async fn unignore(_pool: &SqlitePool, _isin: &str) -> Result<bool, RepoError> {
-    unimplemented!("import ignore list")
+pub async fn unignore(pool: &SqlitePool, isin: &str) -> Result<bool, RepoError> {
+    let result = sqlx::query("DELETE FROM import_ignore_list WHERE isin = ?")
+        .bind(isin)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+fn decode_entry(
+    (isin, name, ignored_on): (String, String, String),
+) -> Result<IgnoreEntry, RepoError> {
+    let ignored_on = ignored_on
+        .parse()
+        .map_err(|error| RepoError::Decode(format!("import ignore list {isin} date: {error}")))?;
+    Ok(IgnoreEntry {
+        isin,
+        name,
+        ignored_on,
+    })
 }
 
 #[cfg(test)]
@@ -91,7 +148,50 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the import ignore list"]
+    async fn migration_0015_is_additive_and_keeps_prior_checksums_and_new_sql_lf() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let migrations = sqlx::migrate!("./migrations");
+        let previous = sqlx::migrate::Migrator {
+            migrations: migrations
+                .iter()
+                .filter(|migration| migration.version < 15)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        previous.run(&pool).await.unwrap();
+        let instrument_id = seed_instrument(&pool, "AVANZA", STOCK, Some(STOCK)).await;
+        seed_manual_buy(&pool, instrument_id).await;
+        let before: Vec<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(before.last().unwrap().0, 14);
+
+        migrations.run(&pool).await.unwrap();
+        let after: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE version < 15 ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(before, after);
+        assert!(
+            !include_bytes!("../../migrations/0015_create_import_ignore_list.sql").contains(&b'\r')
+        );
+        assert!(list(&pool).await.unwrap().is_empty());
+        assert_eq!(
+            transactions::ledger_for_instrument(&pool, instrument_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn ignore_if_unused_keeps_the_first_day_and_unignore_reports_removal() {
         let pool = memory_pool().await;
         assert_eq!(
@@ -120,7 +220,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the import ignore list"]
     async fn ignore_if_unused_sees_rows_under_importer_identity() {
         let pool = memory_pool().await;
         let stock = seed_instrument(&pool, "NASDAQ", "SYNSTK", Some("us0000000001")).await;

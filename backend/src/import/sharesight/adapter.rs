@@ -43,6 +43,7 @@ pub fn to_prepared(report: &ParsedReport) -> PreparedImport {
             date_to: report.metadata.date_to,
             covered_period: None,
             accounts: Default::default(),
+            asset_source_tallies: Default::default(),
         },
         counts,
         outcomes,

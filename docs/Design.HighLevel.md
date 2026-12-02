@@ -103,6 +103,7 @@ market_data_refresh_runs
                  fundamentals_status, fundamentals_fetched, fundamentals_skipped,
                  fundamentals_superseded, fundamentals_failed
 import_batches   id, source (SHARESIGHT|CSV|MANUAL), imported_at, raw_file_hash
+import_ignore_list  isin, name, ignored_on
 settings         key, value (base_currency, data provider keys, …)
 ```
 
@@ -188,6 +189,21 @@ issues a change token for removals, re-dates and settlement fills. The write
 transaction recomputes the token and conviction choices, then applies the
 changes only if the resulting ledgers can be derived.
 
+**Ignored securities.** A security with no ledger transactions can be marked as
+outside the portfolio in the Avanza preview. The ignore list stores its ISIN,
+name and the day it was first marked, using the application clock. Append and
+refresh previews exclude ignored securities by default using the exact asset
+keys in the export. A security that is both ignored and deselected is omitted
+from the asset lists, source counts, warnings, errors and new instruments. Its rows
+still contribute to the covered period. A valid preview lists every ignored
+security, including those absent from the export, and reports the number of
+export rows dated after it was ignored and whether it now has ledger
+transactions. Un-ignoring restores its ordinary selection eligibility. The
+commit uses the submitted selection and an ignore never changes the ledger.
+The list applies only to Avanza. An append with no new rows to write
+returns `nothing_to_import` before recording a batch or file hash, except when
+the caller explicitly allows a known duplicate.
+
 The import page offers rollback for first imports and appended batches. Refresh
 results hide it, although a direct rollback API call can still remove the whole
 batch. An erroneous removal can be recovered from the launch-time snapshot or
@@ -196,7 +212,7 @@ Avanza still lists. Changes to hand-entered transactions, instrument settings an
 imported-row edits made since the snapshot cannot be recovered from those sources.
 
 ### API surface (v1 sketch)
-REST/JSON: `GET/POST /api/transactions`, `GET /api/holdings` (derived), `GET /api/opportunities?window=7d|14d|30d` (held assets' recent share-price change over a backend-resolved window, plus evidence and a rule-based verdict for each fall), `GET /api/instruments`, `GET /api/portfolio/value-history`, `GET /api/instruments/:id/prices` (price history, plus the instrument's running average cost segments over its whole ledger and the open position's current native average), `POST /api/import/sharesight`, `POST /api/prices/refresh`.
+REST/JSON: `GET/POST /api/transactions`, `GET /api/holdings` (derived), `GET /api/opportunities?window=7d|14d|30d` (held assets' recent share-price change over a backend-resolved window, plus evidence and a rule-based verdict for each fall), `GET /api/instruments`, `GET /api/portfolio/value-history`, `GET /api/instruments/:id/prices` (price history, plus the instrument's running average cost segments over its whole ledger and the open position's current native average), `POST /api/import/sharesight`, `PUT /api/import/avanza/ignore-list/{isin}`, `DELETE /api/import/avanza/ignore-list/{isin}`, `POST /api/prices/refresh`.
 
 `GET /api/opportunities` keeps its existing `period`, ordered held `rows` and
 `data_revision` cache-token contract. Each row adds `evidence`, which is `null`

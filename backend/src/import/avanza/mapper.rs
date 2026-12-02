@@ -10,7 +10,8 @@ use crate::domain::{ProposedTransaction, TransactionKind};
 use crate::import::avanza::parser::{AvanzaKind, ParsedAvanzaReport, ParsedAvanzaRow};
 use crate::import::core::covered_period::CoveredPeriod;
 use crate::import::core::outcome::{
-    InstrumentKey, MappedRow, PlanHeader, PreparedImport, RowNote, RowOutcome, SourceKindCounts,
+    AssetSourceTally, InstrumentKey, MappedRow, PlanHeader, PreparedImport, RowNote, RowOutcome,
+    SourceKindCounts,
 };
 
 const TITLE: &str = "Avanza All Trades";
@@ -103,10 +104,8 @@ fn eligible_quantity_at(
 }
 
 pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
-    let mut counts = SourceKindCounts {
-        rows: report.rows.len(),
-        ..Default::default()
-    };
+    let mut counts = SourceKindCounts::default();
+    let mut asset_source_tallies = BTreeMap::<_, AssetSourceTally>::new();
     let mut outcomes: Vec<RowOutcome> = Vec::new();
 
     let mut instrument_by_isin: BTreeMap<String, InstrumentKey> = BTreeMap::new();
@@ -123,21 +122,23 @@ pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
     let mut split_groups: BTreeMap<(NaiveDate, String), SplitGroup> = BTreeMap::new();
 
     for row in &report.rows {
+        count_source_row(&mut counts, row.kind);
+        if let Some(key) = asset_key_of(&row.isin) {
+            let tally = asset_source_tallies.entry(key).or_default();
+            tally.dates.push(row.trade_date);
+            count_source_row(&mut tally.counts, row.kind);
+        }
         match row.kind {
             AvanzaKind::Buy => {
-                counts.buys += 1;
                 outcomes.push(map_buy_sell(row, TransactionKind::Buy));
             }
             AvanzaKind::Sell => {
-                counts.sells += 1;
                 outcomes.push(map_buy_sell(row, TransactionKind::Sell));
             }
             AvanzaKind::Dividend => {
-                counts.dividends += 1;
                 outcomes.push(map_dividend(row, &position_events, &instrument_by_isin));
             }
             AvanzaKind::Split => {
-                counts.splits += 1;
                 if row.isin.trim().is_empty() {
                     outcomes.push(RowOutcome::Skip {
                         kind_and_date: Some((TransactionKind::Split, row.trade_date)),
@@ -188,9 +189,21 @@ pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
             date_to: report.date_to.unwrap_or_else(trade_date_fallback),
             covered_period: CoveredPeriod::from_bounds(report.date_from, report.date_to),
             accounts: report.accounts.clone(),
+            asset_source_tallies,
         },
         counts,
         outcomes,
+    }
+}
+
+fn count_source_row(counts: &mut SourceKindCounts, kind: AvanzaKind) {
+    counts.rows += 1;
+    match kind {
+        AvanzaKind::Buy => counts.buys += 1,
+        AvanzaKind::Sell => counts.sells += 1,
+        AvanzaKind::Dividend => counts.dividends += 1,
+        AvanzaKind::Split => counts.splits += 1,
+        AvanzaKind::Unsupported => {}
     }
 }
 
