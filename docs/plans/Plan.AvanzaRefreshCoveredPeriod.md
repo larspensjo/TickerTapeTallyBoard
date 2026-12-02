@@ -823,7 +823,7 @@ covered-period refresh`.
 | `deselected_and_unmentioned_instruments_are_untouched` | No change for them. | Ignore the deselected set. |
 | `absent_kind_is_never_removed` (Open Question 1, option A) | An export without dividends keeps in-window batch dividends. | Remove the kind filter. |
 | `absent_kind_is_counted_for_the_notice` (Open Question 1, option A) | An export without dividends reports one absent-kind entry for dividends with the count of kept in-period batch dividends of the selected instruments; a deselected instrument's dividends are not counted, and the entry adds no removal and no tick requirement. | Count deselected instruments' rows too. |
-| `settlement_fill_keeps_id_and_note_and_never_overwrites` (Open Question 2 default) | Fill only when stored FX is absent. | Fill unconditionally. |
+| `settlement_fill_keeps_id_and_note_and_never_overwrites` (Open Question 2, settled: yes) | Fill only when stored FX is absent. | Fill unconditionally. |
 | `predicted_ledger_closes_on_redated_full_sale` | Derives to 0. | Keep the stale twin in the prediction. |
 | `token_changes_when_a_removed_row_is_edited_in_place` | Same ids, one field changed → different token. | Digest ids only. |
 | `token_covers_redate_pairs_and_fills` | Adding a re-date pair or a fill changes the token. | Digest `NotInExport` removals only. |
@@ -960,7 +960,7 @@ the spike document.
 | `refresh_result_offers_no_rollback_but_append_does` | Refresh → false. First import and append → true. | Always true. |
 | `redated_partial_sale_raises_no_closing_prompt` | Convicted holding of 10, old sell of 6 on D, export moves it to D+3: no closing prompt, no choice needed. | Use the append prediction for refresh. |
 | `convicted_full_sale_prompts_once_and_not_again_when_redated` | E1 adds the sale that closes a convicted position: one prompt, and the commit needs a keep choice. E2 moves that sale to D+3: no prompt, because the position is 0 before and after. | Drop the guard's "currently open" (`current_quantity > 0`) condition. |
-| `unsettled_row_gains_settled_fx_on_refresh` (Open Question 2 default) | Same id, FX set, note kept, and a stored FX is never overwritten. | Skip fills in the writer. |
+| `unsettled_row_gains_settled_fx_on_refresh` (Open Question 2, settled: yes) | Same id, FX set, note kept, and a stored FX is never overwritten. | Skip fills in the writer. |
 
 **Changed on purpose:**
 
