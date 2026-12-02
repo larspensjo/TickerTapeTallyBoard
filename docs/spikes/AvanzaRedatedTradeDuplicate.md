@@ -96,3 +96,19 @@ Run once on 15 launch snapshots from 2026-09-18 to 2026-12-02 and the 2026-12-02
     unreadable quantity;
   - no dividend row has a blank or zero share count;
   - rows fall on both edge days; the counts are suppressed.
+
+## Refresh dry run — aggregates (2026-12-02)
+
+The covered-period refresh diff was run read-only, with nothing deselected, against scratch
+copies of three launch snapshots from 2026-12-02 (before the repair, after the repair, and
+before the day's real refresh), using that day's export. Only aggregates that pass both
+floors (at least 5 events from at least 3 instruments) are recorded. They were the same for
+all three copies.
+
+- Batch rows kept because the export still lists them: 230, across 34 instruments.
+- Batch rows kept because they lie outside the export's covered period: 108, across 23
+  instruments.
+- Export rows that would be added: 22, across 5 instruments (securities not yet in the
+  ledger).
+- No copy was refused, and no predicted holding failed to derive.
+- Removals, re-date pairs and kept rows of absent kinds: suppressed (below the floors).
