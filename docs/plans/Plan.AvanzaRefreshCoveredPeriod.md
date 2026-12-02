@@ -474,6 +474,16 @@ fields), a newly inferred re-date, or a different selection therefore all change
   - `mode=append` builds today's append plan and append conviction prediction, with no
     refresh block.
   - Without a replace candidate, it is always append.
+  - **One deselected set (preview, token and commit agree by construction).** A preview
+    sent without `exclude` applies the default exclusion: every asset whose
+    `default_selected` is false (today the locked, all-skipped assets, such as
+    fractional-quantity funds). With `exclude`, it uses exactly that set. Either way the
+    response echoes the set it was computed without as `excluded[]` (sorted asset keys),
+    and `change_token` digests that same set. The client seeds its selection from the
+    echo and commits with the echo, so the first usable preview, the token and the commit
+    always describe the same selection. Chosen over "the client re-previews when its
+    seeded selection differs": that variant leaves a window where the displayed preview
+    and the selection differ, while here no such state exists.
   - Sharesight preview ignores `mode` and accepts `exclude` for symmetry, without changing
     its output.
 - **Refresh commit:**
@@ -510,6 +520,8 @@ fields), a newly inferred re-date, or a different selection therefore all change
       Informational only; it never sets `requires_removal_tick` or blocks the commit, and
       it is not part of `change_token` because nothing is changed.
 - `AssetGroupDto` gains `will_remove`, `redated`, `filled` and `has_proposed_change`.
+- The preview response gains `excluded[]`: the sorted asset keys the preview was computed
+  without (the explicit `exclude`, or the default exclusion). Append previews echo it too.
 - `CommitParams` gains `confirm_changes`.
 - `ImportResult` gains:
   - `rollback_available` (false for a refresh, true for a first import or an append);
@@ -527,6 +539,8 @@ fields), a newly inferred re-date, or a different selection therefore all change
   that kind are kept because the export has none (wording is a UI choice);
 - `requiresRemovalTick`;
 - `commitBlockedReason`, which also covers:
+  - a selection that differs from the shown preview's `excluded[]` (treated as stale, so
+    the component re-previews; the commit is never sent in that state);
   - an unticked removal tick;
   - a refresh refusal (blocks only the refresh action);
   - a stale or loading preview;
@@ -536,6 +550,8 @@ fields), a newly inferred re-date, or a different selection therefore all change
 
 - `toggleRemovalConfirmation`.
 - `toggleAsset` and `setAllAssets` clear the tick and mark the preview stale.
+- `previewReady` seeds the selection from the preview's `excluded[]` echo (every asset
+  ticked except the echoed keys), not from per-asset defaults.
 - `previewRefreshed` replaces the preview but keeps the selection (unlike `previewReady`,
   which seeds defaults).
 - `confirmAppend` and `cancelAppend` switch the preview mode and mark it stale.
@@ -942,6 +958,8 @@ the spike document.
 | `stale_preview_is_rejected_after_an_in_place_edit` | After the preview, edit a to-be-removed batch row via `PUT` (same id, new quantity). Commit with the old token: 409 `refresh_changes_changed`, nothing written. | Digest removal ids only. |
 | `redate_inferred_after_preview_is_rejected` | After the preview, edit a batch row's date so it now pairs with an export row. The old token is rejected. | Leave re-date pairs out of the digest. |
 | `closing_choice_is_checked_inside_the_write` | After a preview with no closing position, add a manual sell that makes the refresh close a convicted holding. Commit with a valid token and no choice: 422 `conviction_choice_required`, nothing written. | Resolve conviction choices from the pre-transaction prediction in the API layer. |
+| `parameterless_preview_applies_and_echoes_the_default_exclusion` | A refresh with an in-window removal plus a locked fractional fund (all rows skipped). Preview without `exclude`: `excluded` = [the fund], and the token equals that of a preview with `exclude=<fund>`. | Echo an empty set while excluding nothing. |
+| `first_preview_and_commit_agree_on_the_deselected_set` (**release gate**) | Same fixture. Commit with `exclude` = the parameterless preview's `excluded` and its token: 200, the removal applied, the fund untouched. | Compute the parameterless preview's token over an empty deselected set. |
 | `deselecting_one_of_two_instruments_with_removals_commits_the_other` | A and B each have an in-window removal. Preview with `exclude=A`: the token covers B only. Commit with `exclude=A` and that token: 200, B's removal applied, A untouched. The unfiltered preview's token with `exclude=A` gives 409 `refresh_changes_changed`. | Ignore `exclude` in the preview. |
 | `instrument_with_only_a_removal_or_fill_is_selectable` | An instrument whose export rows all match but which has a removal (and, separately, a fill) is in `assets` with `has_proposed_change`, not in `already_imported_assets`. | Classify by export rows only. |
 | `append_escape_hatch_uses_its_own_preview` | A two-account file: the refresh preview has a refusal, the `mode=append` preview has none, and the append commit returns 200 with a second batch. | Preview ignores `mode`. |
@@ -1005,6 +1023,9 @@ installed frontend still shows "Undo this import" and cannot send the token.
 | Test | Asserts | Planted fault |
 |---|---|---|
 | Reducer: `toggling an asset clears the tick and marks the preview stale` | Both effects on `toggleAsset` and `setAllAssets`. | Leave the tick set. |
+| Reducer: `previewReady seeds the selection from the excluded echo` | Echoed keys unticked, every other asset ticked, including one whose `default_selected` is false but which is not echoed. | Seed from `default_selected`. |
+| View-model: `commit is blocked when the selection differs from the preview's excluded set` | Blocked (stale) after a toggle until a preview echoing the new set arrives. | Compare against `default_selected`. |
+| Request builders: `commit sends the preview's excluded set` | The commit's `exclude` equals the shown preview's `excluded[]`. | Build `exclude` from the selection map's unticked keys only. |
 | Reducer: `previewRefreshed keeps the selection` | Selection is unchanged and the tick is cleared. | Reseed defaults. |
 | Reducer: `append mode switch marks the preview stale` | `confirmAppend` and `cancelAppend` set the mode and mark the preview stale. | Keep the old preview. |
 | View-model: `commit is blocked until removals are ticked` | Blocked when a tick is required and unticked. Unblocked when ticked or not required. | Ignore `requires_removal_tick`. |
@@ -1029,6 +1050,11 @@ installed frontend still shows "Undo this import" and cannot send the token.
 
 Commit: `Plan.AvanzaRefreshCoveredPeriod Phase 6: Preview shows the covered period, re-dated
 trades and removals; no undo after a refresh`.
+
+**Release gate.** Phase 5's `first_preview_and_commit_agree_on_the_deselected_set` and the
+three selection tests above must be green, and the dev-app look must include a fixture
+with a locked fractional fund and a removal, committed through the UI without
+`refresh_changes_changed`. Plan.AvanzaImportIgnoreList keeps its own gate test as a guard.
 
 **Release boundary.** After this commit, Lars's release app is rebuilt with both phases on
 the orchestrator's go. Claude checks the result screen once in that build before any real

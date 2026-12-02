@@ -139,9 +139,12 @@ to challenge):**
   consults the list.
 - **Absent entries** are listed as "not in this export".
 - **The deselected-set gap is a release gate.** The fix belongs in
-  `Plan.AvanzaRefreshCoveredPeriod` Phase 6, and the orchestrator is being told.
-  - This plan does not edit that plan.
-  - It writes the gate test in Phase 2 either way.
+  `Plan.AvanzaRefreshCoveredPeriod` Phase 6. Amended 2026-12-02 on the orchestrator's
+  go: there, a parameterless preview applies the default exclusion (every asset whose
+  `default_selected` is false), echoes the set it used as `excluded[]`, digests it in the
+  token, and the client seeds its selection and commit from that echo. This plan adds the
+  ignored keys to that same default exclusion and echo, so no second mechanism exists.
+  - It writes the gate test in Phase 2 either way, as a guard.
   - If Phase 6 has not fixed the gap when Phase 2 runs, that test is red, and this plan's
     Phase 3 carries the fix. The parameterless preview's default exclusion is then
     extended to every asset whose ordinary default is off, not only ignored ones.
