@@ -66,10 +66,16 @@ explicitly appended batch keep it.
 - The five never-imported instruments are a separate open point outside this plan (see
   **Out of scope**).
 
+**Settled by Lars (Phase 0):**
+
+- **Absent kinds are kept, with a notice** (Open Question 1; Lars chose option A,
+  2026-12-02 14:40: "Task 1: I approve, go for option A."). In-window rows of a transaction
+  kind that the whole export has no row of are kept, and the preview shows one notice per
+  such kind with the count of kept rows. The notice is informational: it neither blocks the
+  commit nor needs a tick. Lars deletes a row he knows is stale himself in Transactions.
+
 **Pending Lars (Phase 0); the plan is written with these defaults:**
 
-- **Absent kinds are protected** (Open Question 1, default yes). In-window rows of a
-  transaction kind that the whole export has no row of are kept.
 - **Settlement fill** (Open Question 2, default yes). When an identity-matched imported row
   has no stored FX and the export row has one, the refresh fills FX, source value, source
   currency and brokerage-if-absent. It keeps the id and note, and never overwrites a stored
@@ -234,7 +240,7 @@ re-date or confirmed by Lars against a token bound to exactly what he saw.
 |---|---|---|
 | Date range | Covered period = earliest to latest row date. | Rows outside it are never deleted, apart from uniquely paired, strictly matching re-date copies within 7 days of an edge. |
 | Single security | Only instruments the export mentions (a supported-kind row) can lose rows. | Every other instrument is untouched. |
-| Transaction type | No buy or sell rows → refresh refused. A kind the export has no row of is never deleted (Open Question 1, pending Lars). | A buys-only or dividends-excluded export cannot delete sells or dividends. |
+| Transaction type | No buy or sell rows → refresh refused. A kind the export has no row of is never deleted, and the preview names it with the count of kept rows (Open Question 1, settled: option A). | A buys-only or dividends-excluded export cannot delete sells or dividends. |
 | Account | `Konto` is read. The refresh is refused for more than one account, a missing column, or a blank value on any row. The preview shows the account. | A multi-account or unlabelled export cannot refresh. A *different single* account cannot be detected without stored state. It is shown, and its effect appears in the removal list. |
 | Mapper cannot read a row | Skipped supported-kind rows protect same-instrument, same-kind batch rows within 7 days. This runs before pairing. | A parsing gap is never read as an Avanza deletion or a re-date. |
 | Anything else | Every in-window removal that is not a unique recognised re-date is listed per asset (date, kind, quantity) and needs the tick. The commit refuses unless its in-transaction token equals the preview's. | No deletion is silent. A stale preview, a changed selection or an in-place edit cannot approve a different change set. |
@@ -327,7 +333,8 @@ Steps, in order:
 1. **Out of scope.** Batch rows are kept, counted per reason, for:
    - deselected instruments;
    - unmentioned instruments;
-   - kinds absent from the export (Open Question 1).
+   - kinds absent from the export (Open Question 1). These are also counted per kind,
+     over the selected instruments, for the preview notice.
 2. **Identity matching** (multiset).
    - Each export row consumes one unconsumed batch row with its identity.
    - Otherwise it consumes one `OtherRow` with its identity, and is never inserted.
@@ -497,7 +504,11 @@ fields), a newly inferred re-date, or a different selection therefore all change
     - `requires_removal_tick` (any `NotInExport` removal);
     - `change_token`;
     - `kept_out_of_period`;
-    - `kept_untouched_instruments`.
+    - `kept_untouched_instruments`;
+    - `kept_absent_kinds[]` (`kind`, `count`): one entry per transaction kind the export
+      has no row of and that has in-period batch rows among the selected instruments.
+      Informational only; it never sets `requires_removal_tick` or blocks the commit, and
+      it is not part of `change_token` because nothing is changed.
 - `AssetGroupDto` gains `will_remove`, `redated`, `filled` and `has_proposed_change`.
 - `CommitParams` gains `confirm_changes`.
 - `ImportResult` gains:
@@ -512,6 +523,8 @@ fields), a newly inferred re-date, or a different selection therefore all change
 
 - covered-period text and the account chip;
 - the refresh summary: re-dated lines, and removals grouped by asset with labels;
+- absent-kind notices, one line per `kept_absent_kinds` entry, saying how many rows of
+  that kind are kept because the export has none (wording is a UI choice);
 - `requiresRemovalTick`;
 - `commitBlockedReason`, which also covers:
   - an unticked removal tick;
@@ -612,7 +625,7 @@ npm.cmd run fmt
 
 ### Phase 0 — Decision-log approval (Lars, via the orchestrator; no code)
 
-1. Ask Lars Open Questions 1, 2 and 3 together with the entry text, because each decides
+1. Ask Lars Open Questions 1, 2 and 3 (1 is settled: option A) and the entry text, because each decides
    what is deleted or changed in stored data. Fold his answers into the brackets of the
    draft below, and into the defaults marked "pending Lars".
 2. Present the **full final entry text** through the orchestrator.
@@ -807,7 +820,8 @@ covered-period refresh`.
 | `batch_rows_match_before_other_rows` | Batch row kept, manual row kept, nothing inserted. | Match `OtherRow` first. |
 | `other_rows_are_never_removed` | No `OtherRow` id appears in removals or fills. | Feed `OtherRow`s into removal. |
 | `deselected_and_unmentioned_instruments_are_untouched` | No change for them. | Ignore the deselected set. |
-| `absent_kind_is_never_removed` (Open Question 1 default) | An export without dividends keeps in-window batch dividends. | Remove the kind filter. |
+| `absent_kind_is_never_removed` (Open Question 1, option A) | An export without dividends keeps in-window batch dividends. | Remove the kind filter. |
+| `absent_kind_is_counted_for_the_notice` (Open Question 1, option A) | An export without dividends reports one absent-kind entry for dividends with the count of kept in-period batch dividends of the selected instruments; a deselected instrument's dividends are not counted, and the entry adds no removal and no tick requirement. | Count deselected instruments' rows too. |
 | `settlement_fill_keeps_id_and_note_and_never_overwrites` (Open Question 2 default) | Fill only when stored FX is absent. | Fill unconditionally. |
 | `predicted_ledger_closes_on_redated_full_sale` | Derives to 0. | Keep the stale twin in the prediction. |
 | `token_changes_when_a_removed_row_is_edited_in_place` | Same ids, one field changed → different token. | Digest ids only. |
@@ -996,6 +1010,7 @@ installed frontend still shows "Undo this import" and cannot send the token.
 | View-model: `commit is blocked until removals are ticked` | Blocked when a tick is required and unticked. Unblocked when ticked or not required. | Ignore `requires_removal_tick`. |
 | View-model: `commit is blocked while the preview is stale or loading` | Blocked. | Ignore staleness. |
 | View-model: `refresh refusal blocks only the refresh action` | Refresh blocked, with a reason. Append available. | Block both. |
+| Component (by role/text): `preview names an absent kind and its kept count without blocking` | With a `kept_absent_kinds` entry, the notice text and count are shown, and commit stays available with no tick. | Drop the notice. |
 | View-model: `undo only when the result allows rollback` | `showUndo` follows `rollback_available`. | Always true. |
 | Request builders: `preview sends exclude and mode; commit sends confirm_changes when allowed` | Params present or absent as specified. | Drop `exclude` from the preview request. |
 | Component (by role/text): `refresh result has no Undo this import` | Absent after a refresh, present after an append. | Render the button unconditionally. |
@@ -1058,12 +1073,13 @@ new refining entry, never an edit.
 
 ## Proposed decision-log entry (requires Lars's explicit yes to this full text)
 
-Bracketed clauses carry the pending defaults of Open Questions 1, 2 and 3. Keep or remove
+Bracketed clauses carry the pending defaults of Open Questions 2 and 3; Open Question 1 is
+settled (option A) and its clauses are unbracketed. Keep or remove
 each per Lars's answer and drop the brackets. `<date>` is the approval day.
 
 ```
 ## <date> - An Avanza Refresh Is Authoritative Only For The Period Its Export Covers — refines 2026-06-23 Avanza Full-History Refresh Import and 2026-06-15 Import Batch Rollback Semantics
-Decision: An Avanza refresh shall treat the export as complete for the period from its earliest to its latest dated row, and only for the instruments [and transaction types] it contains. Inside that period, an imported Avanza transaction the export no longer lists shall be removed, and a buy or sell Avanza moved to a new date shall replace its old-dated copy, also when the old date lies up to seven days outside the period, provided nothing else could be that copy. Before anything is written, the preview shall show, for the instruments Lars has selected, the period and the account, every moved trade with both dates, and every other removal, which shall happen only after Lars confirms it[; a dividend Avanza restated shall always need that confirmation]. An imported transaction the export still lists shall keep its place and its hand edits[, and shall gain Avanza's exchange rate once the trade has settled, unless one is already stored]. An instrument Lars deselects shall be left exactly as it is. After a refresh, the import page shall not offer to undo it; undo stays for a first import and for an import added as a separate batch.
+Decision: An Avanza refresh shall treat the export as complete for the period from its earliest to its latest dated row, and only for the instruments and transaction types it contains; imported transactions of a type the export has no row of shall be kept, and the preview shall say how many were kept. Inside that period, an imported Avanza transaction the export no longer lists shall be removed, and a buy or sell Avanza moved to a new date shall replace its old-dated copy, also when the old date lies up to seven days outside the period, provided nothing else could be that copy. Before anything is written, the preview shall show, for the instruments Lars has selected, the period and the account, every moved trade with both dates, and every other removal, which shall happen only after Lars confirms it[; a dividend Avanza restated shall always need that confirmation]. An imported transaction the export still lists shall keep its place and its hand edits[, and shall gain Avanza's exchange rate once the trade has settled, unless one is already stored]. An instrument Lars deselects shall be left exactly as it is. After a refresh, the import page shall not offer to undo it; undo stays for a first import and for an import added as a separate batch.
 Never: a refresh shall never write a removal or change that its preview did not show for the selection Lars made; never remove a transaction dated outside the covered period, other than the old copy of a moved trade; never remove or change a hand-entered transaction, and never add an export row that a hand-entered transaction already records; never touch an instrument the export does not mention; never run from an export that has no dated rows, no buys or sells, or not exactly one named account on every row; and never leave a holding that cannot be computed. No backup or snapshot is added for imports.
 Context: Avanza moved a sale's date between two one-year exports and the refresh kept both copies, leaving a holding short; Lars approved this entry on <date>.
 Consequences: A removal made in error is recovered from the launch-time snapshot or by refreshing from a full-period Avanza export; neither brings back hand-entered transactions, instrument settings such as conviction, targets or notes, or edits to imported transactions made after the snapshot. A newer export no longer replaces the whole earlier import, and the 2026-06-16 Avanza CSV import entry's rollback mitigation no longer applies to a refreshed import.
@@ -1074,11 +1090,13 @@ Consequences: A removal made in error is recovered from the launch-time snapshot
 **Pending Lars (Phase 0). The plan is written with these defaults; each decides what is
 deleted or changed in stored data.**
 
-1. **Should a transaction kind the export has no row of be protected?** Default **yes**.
+1. **Settled — option A** (Lars, 2026-12-02 14:40: "Task 1: I approve, go for option A.").
+   Rows of a transaction kind the export has no row of are kept, and the preview shows a
+   notice per such kind with the count kept; it neither blocks nor needs a tick. A stale
+   row of that kind is deleted by Lars himself in Transactions.
    - The gap it closes: a buys-only export passes the "has buys or sells" check, and would
      otherwise queue every in-window sell for removal behind a single tick. Removing a sell
      raises a position, so the ledger check never fires.
-   - Cost: a stale row of an absent kind is never removed in such a year.
 2. **Should an exact match with no stored FX gain the settled values, without overwriting
    anything stored?** Default **yes**.
    - Without it, the shared identity keeps a row imported unsettled without FX forever,
