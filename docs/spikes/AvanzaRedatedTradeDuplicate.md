@@ -42,3 +42,32 @@ Sanitized record of one ledger repair. It holds counts only, no holdings, amount
 Make an Avanza export authoritative for the period it covers, so a re-dated trade
 replaces its stale twin by construction. This is being planned. Until it lands, a
 refresh will keep any such twin.
+
+## Refresh investigation — method (pre-registered 2026-12-02)
+
+Read-only, on scratch copies of the retained launch snapshots from 2026-09-01 onwards and
+a copy of the private 2026-12-02 Avanza export, opened `mode=ro&immutable=1` with Python
+`sqlite3`. Nothing is compiled. The production ledger and the backup folder are never
+opened in place. Each prepared copy is run once, and nothing is tuned afterwards.
+
+- **Q1, the known pair:** in the first snapshot that holds the earlier-dated copy, whether
+  that copy carried no FX and a native source currency. Insertion timing is recorded as
+  unknown unless independent evidence shows it, because every refresh overwrites the
+  batch's `imported_at`. The result goes to chat only.
+- **Q2, rows written unsettled:** across successive snapshot pairs, batch rows first seen
+  with no FX and a native source currency that were later replaced by a row with the same
+  instrument, kind and quantity within 7 days. Split by same versus different date.
+- **Q3, history already dropped:** across successive snapshot pairs, batch rows present
+  earlier and absent later, excluding the known hand removal. Split by whether the row was
+  more than 365 days older than the later snapshot. Also: instruments whose derived
+  quantity fell from above 0 to 0 without a sell in the later snapshot.
+- **Q4, nearness to the window edge:** in the 2026-12-02 08:01 snapshot, measured against
+  the export's first covered day. First, whether every instrument with batch rows has one
+  on or after that day. Then, how many instruments' latest batch row lies 0–30 and 31–60
+  days after it.
+- **Q5, export shape:** count of distinct accounts, rows with a blank account, kinds
+  present, supported-kind rows the mapper would skip by reason, dividend rows with a
+  share count of 0 or blank, and rows on the first and last covered day.
+- **Suppression:** every committed statistic needs at least 5 events from at least 3
+  instruments; otherwise it is recorded as "suppressed". Nothing about a single case is
+  committed. Exact small counts go to chat.
