@@ -71,3 +71,28 @@ opened in place. Each prepared copy is run once, and nothing is tuned afterwards
 - **Suppression:** every committed statistic needs at least 5 events from at least 3
   instruments; otherwise it is recorded as "suppressed". Nothing about a single case is
   committed. Exact small counts go to chat.
+
+## Refresh investigation — results (2026-12-02)
+
+Run once on 15 launch snapshots from 2026-09-18 to 2026-12-02 and the 2026-12-02 export.
+
+- **Q1:** reported in chat only.
+- **Q2, rows written unsettled and later replaced:** suppressed for both same-date and
+  different-date replacements.
+- **Q3, history already dropped by today's rule:**
+  - 8 batch rows from 3 instruments vanished between snapshots. All 8 were more than 365
+    days older than the later snapshot.
+  - Rows within 365 days: suppressed.
+  - No held position was emptied. The affected instruments were already closed.
+  - The rows vanished in refreshes from rolling one-year exports that no longer listed
+    those instruments.
+- **Q4, nearness to the window edge:** every one of the 34 instruments with batch rows has
+  one on or after the export's first covered day. For 7 instruments the latest batch row
+  lies 31–60 days after that day; none lie 0–30 days after it.
+- **Q5, export shape:**
+  - one account, and no blank account values;
+  - three kinds (buy, sell, dividend);
+  - no supported-kind row would be skipped for a missing ISIN or a fractional or
+    unreadable quantity;
+  - no dividend row has a blank or zero share count;
+  - rows fall on both edge days; the counts are suppressed.
