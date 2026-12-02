@@ -308,64 +308,6 @@ async fn avanza_refresh_preserves_manual_transaction() {
 }
 
 #[tokio::test]
-async fn avanza_refresh_rejected_when_excluded_asset_invalidates_manual_sell() {
-    let state = test_state().await;
-    let (_, first) = send_bytes(&state, "/api/import/avanza/commit", AVANZA).await;
-    let batch_id = first["batch_id"].as_i64().expect("batch id");
-
-    let apple = db::instruments::find_by_isin(&state.pool, "US0378331005")
-        .await
-        .expect("query")
-        .expect("apple");
-
-    // After import: Apple position = buy 5 - sell 2 = 3
-    // Add a manual sell of 3 that depends on the imported Apple rows
-    let (ms, _) = send_json_body(
-        &state,
-        "POST",
-        "/api/transactions",
-        serde_json::json!({
-            "instrument_id": apple.id,
-            "type": "Sell",
-            "trade_date": "2026-06-15",
-            "quantity": 3,
-            "price": "220",
-            "currency": "USD",
-            "fx_rate_to_base": "11.0"
-        }),
-    )
-    .await;
-    assert_eq!(ms, StatusCode::CREATED);
-
-    // Refresh while excluding Apple: Apple imported rows go away → manual sell becomes invalid
-    let uri = format!(
-        "/api/import/avanza/commit?mode=replace&replace_batch_id={batch_id}&exclude=US0378331005"
-    );
-    let (s, body) = send_bytes(&state, &uri, AVANZA).await;
-    assert_eq!(
-        s,
-        StatusCode::CONFLICT,
-        "refresh should be rejected: {body}"
-    );
-    assert_eq!(
-        body["error"]["code"], "refresh_would_invalidate_ledger",
-        "should report invalidation: {body}"
-    );
-
-    // Old imported rows must still be present (rollback on error)
-    let apple_tx_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE instrument_id = ?")
-            .bind(apple.id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("count");
-    assert!(
-        apple_tx_count > 1,
-        "old imported rows must be preserved on refresh failure"
-    );
-}
-
-#[tokio::test]
 async fn avanza_refresh_requires_replace_batch_id() {
     let state = test_state().await;
     let (_, first) = send_bytes(&state, "/api/import/avanza/commit", AVANZA).await;
@@ -411,44 +353,6 @@ async fn avanza_refresh_returns_conflict_when_newer_batch_appeared() {
     let (s, body) = send_bytes(&state, &uri, AVANZA).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(body["error"]["code"], "replace_candidate_changed");
-}
-
-#[tokio::test]
-async fn avanza_refresh_correctly_handles_excluded_asset() {
-    let state = test_state().await;
-    let (_, first) = send_bytes(&state, "/api/import/avanza/commit", AVANZA).await;
-    let batch_id = first["batch_id"].as_i64().expect("batch id");
-
-    let volvo = db::instruments::find_by_isin(&state.pool, "SE0000115446")
-        .await
-        .expect("query")
-        .expect("volvo");
-
-    let volvo_before: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE instrument_id = ?")
-            .bind(volvo.id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("count before");
-    assert_eq!(volvo_before, 1);
-
-    // Refresh while excluding Volvo
-    let uri = format!(
-        "/api/import/avanza/commit?mode=replace&replace_batch_id={batch_id}&exclude=SE0000115446"
-    );
-    let (s, _) = send_bytes(&state, &uri, AVANZA).await;
-    assert_eq!(s, StatusCode::OK, "refresh without Volvo should succeed");
-
-    let volvo_after: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE instrument_id = ?")
-            .bind(volvo.id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("count after");
-    assert_eq!(
-        volvo_after, 0,
-        "Volvo rows should be removed from refreshed batch"
-    );
 }
 
 #[tokio::test]

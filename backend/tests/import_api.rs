@@ -5,6 +5,8 @@ use ticker_tape_tally_board_backend::{api, db, import::raw_file_hash, state::App
 use tower::ServiceExt;
 #[path = "import_api/avanza_refresh.rs"]
 mod avanza_refresh;
+#[path = "import_api/avanza_refresh_covered_period.rs"]
+mod avanza_refresh_covered_period;
 #[path = "import_api/conviction_guard.rs"]
 mod conviction_guard;
 
