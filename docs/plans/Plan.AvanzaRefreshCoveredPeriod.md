@@ -74,12 +74,13 @@ explicitly appended batch keep it.
   such kind with the count of kept rows. The notice is informational: it neither blocks the
   commit nor needs a tick. Lars deletes a row he knows is stale himself in Transactions.
 
-**Pending Lars (Phase 0); the plan is written with these defaults:**
+- **Settlement fill** (Open Question 2; Lars, 2026-12-02 14:44: "Question 2: yes"). When an
+  identity-matched imported row has no stored FX and the export row has one, the refresh
+  fills FX, source value, source currency and brokerage-if-absent. It keeps the id and note,
+  and never overwrites a stored value.
 
-- **Settlement fill** (Open Question 2, default yes). When an identity-matched imported row
-  has no stored FX and the export row has one, the refresh fills FX, source value, source
-  currency and brokerage-if-absent. It keeps the id and note, and never overwrites a stored
-  value.
+**Pending Lars (Phase 0); the plan is written with this default:**
+
 - **A changed dividend is never auto-paired** (Open Question 3, default per the review).
   - It is shown as a removal plus an addition, and the removal needs the confirmation tick.
   - It is labelled "dividend re-stated by Avanza" when the cash amount and currency agree
@@ -625,7 +626,7 @@ npm.cmd run fmt
 
 ### Phase 0 — Decision-log approval (Lars, via the orchestrator; no code)
 
-1. Ask Lars Open Questions 1, 2 and 3 (1 is settled: option A) and the entry text, because each decides
+1. Ask Lars Open Questions 1, 2 and 3 (1 settled: option A; 2 settled: yes) and the entry text, because each decides
    what is deleted or changed in stored data. Fold his answers into the brackets of the
    draft below, and into the defaults marked "pending Lars".
 2. Present the **full final entry text** through the orchestrator.
@@ -1073,13 +1074,13 @@ new refining entry, never an edit.
 
 ## Proposed decision-log entry (requires Lars's explicit yes to this full text)
 
-Bracketed clauses carry the pending defaults of Open Questions 2 and 3; Open Question 1 is
-settled (option A) and its clauses are unbracketed. Keep or remove
+The bracketed clause carries the pending default of Open Question 3; Open Questions 1
+(option A) and 2 (yes) are settled and their clauses are unbracketed. Keep or remove
 each per Lars's answer and drop the brackets. `<date>` is the approval day.
 
 ```
 ## <date> - An Avanza Refresh Is Authoritative Only For The Period Its Export Covers — refines 2026-06-23 Avanza Full-History Refresh Import and 2026-06-15 Import Batch Rollback Semantics
-Decision: An Avanza refresh shall treat the export as complete for the period from its earliest to its latest dated row, and only for the instruments and transaction types it contains; imported transactions of a type the export has no row of shall be kept, and the preview shall say how many were kept. Inside that period, an imported Avanza transaction the export no longer lists shall be removed, and a buy or sell Avanza moved to a new date shall replace its old-dated copy, also when the old date lies up to seven days outside the period, provided nothing else could be that copy. Before anything is written, the preview shall show, for the instruments Lars has selected, the period and the account, every moved trade with both dates, and every other removal, which shall happen only after Lars confirms it[; a dividend Avanza restated shall always need that confirmation]. An imported transaction the export still lists shall keep its place and its hand edits[, and shall gain Avanza's exchange rate once the trade has settled, unless one is already stored]. An instrument Lars deselects shall be left exactly as it is. After a refresh, the import page shall not offer to undo it; undo stays for a first import and for an import added as a separate batch.
+Decision: An Avanza refresh shall treat the export as complete for the period from its earliest to its latest dated row, and only for the instruments and transaction types it contains; imported transactions of a type the export has no row of shall be kept, and the preview shall say how many were kept. Inside that period, an imported Avanza transaction the export no longer lists shall be removed, and a buy or sell Avanza moved to a new date shall replace its old-dated copy, also when the old date lies up to seven days outside the period, provided nothing else could be that copy. Before anything is written, the preview shall show, for the instruments Lars has selected, the period and the account, every moved trade with both dates, and every other removal, which shall happen only after Lars confirms it[; a dividend Avanza restated shall always need that confirmation]. An imported transaction the export still lists shall keep its place and its hand edits, and shall gain Avanza's exchange rate once the trade has settled, unless one is already stored. An instrument Lars deselects shall be left exactly as it is. After a refresh, the import page shall not offer to undo it; undo stays for a first import and for an import added as a separate batch.
 Never: a refresh shall never write a removal or change that its preview did not show for the selection Lars made; never remove a transaction dated outside the covered period, other than the old copy of a moved trade; never remove or change a hand-entered transaction, and never add an export row that a hand-entered transaction already records; never touch an instrument the export does not mention; never run from an export that has no dated rows, no buys or sells, or not exactly one named account on every row; and never leave a holding that cannot be computed. No backup or snapshot is added for imports.
 Context: Avanza moved a sale's date between two one-year exports and the refresh kept both copies, leaving a holding short; Lars approved this entry on <date>.
 Consequences: A removal made in error is recovered from the launch-time snapshot or by refreshing from a full-period Avanza export; neither brings back hand-entered transactions, instrument settings such as conviction, targets or notes, or edits to imported transactions made after the snapshot. A newer export no longer replaces the whole earlier import, and the 2026-06-16 Avanza CSV import entry's rollback mitigation no longer applies to a refreshed import.
@@ -1097,8 +1098,8 @@ deleted or changed in stored data.**
    - The gap it closes: a buys-only export passes the "has buys or sells" check, and would
      otherwise queue every in-window sell for removal behind a single tick. Removing a sell
      raises a position, so the ledger check never fires.
-2. **Should an exact match with no stored FX gain the settled values, without overwriting
-   anything stored?** Default **yes**.
+2. **Settled — yes** (Lars, 2026-12-02 14:44: "Question 2: yes"). An exact match with no
+   stored FX gains the settled values, without overwriting anything stored.
    - Without it, the shared identity keeps a row imported unsettled without FX forever,
      where today's writer would have replaced it.
    - Its SEK cost basis stays unavailable until the fill (2026-06-14 Missing-FX rule).
