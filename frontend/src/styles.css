@@ -1356,7 +1356,8 @@ tbody tr:last-child td {
 }
 
 /* Import guard: blocking keep/clear choices for closing convicted positions. */
-.conviction-close {
+.conviction-close,
+.import-change-warning {
   margin: var(--space-4) 0;
   padding: var(--space-3) var(--space-4);
   border: 1px solid rgba(244, 176, 0, 0.28);
@@ -1364,8 +1365,20 @@ tbody tr:last-child td {
   background: var(--warning-soft);
 }
 
-.conviction-close h3 {
+.conviction-close h3,
+.import-change-warning h3 {
   margin: 0 0 var(--space-1);
+}
+
+.import-change-warning h3 {
+  color: var(--warning);
+}
+
+.import-removal-confirmation {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 .conviction-close-list {
@@ -1588,6 +1601,10 @@ th.number-head .sort-button {
   padding: var(--space-5) var(--space-4);
 }
 
+.import-summary .status-chip {
+  gap: var(--space-1);
+}
+
 .asset-table th {
   height: 32px;
   padding-top: var(--space-1);
@@ -1804,6 +1821,11 @@ th.number-head .sort-button {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+.import-actions {
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 .form-error {

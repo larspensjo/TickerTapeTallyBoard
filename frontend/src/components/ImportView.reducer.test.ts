@@ -1,18 +1,20 @@
 import { describe, expect, it } from "vitest";
-import type {
-  ConvictionClosePosition,
-  ImportPreview,
-  ImportResult,
-} from "../api/types";
+import type { ConvictionClosePosition, ImportPreview } from "../api/types";
+import {
+  importAsset,
+  importPreview,
+  importResult,
+  refreshPreview,
+} from "../test/importPreview";
+import { INITIAL_STATE, importReducer } from "./ImportView";
 import {
   activeConvictionClosePositions,
   allConvictionChoicesMade,
   allSelectableSelected,
   convictionCommitParams,
-  INITIAL_STATE,
-  importReducer,
   selectedFromPreview,
-} from "./ImportView";
+  shouldRepreview,
+} from "./importPreviewViewModel";
 
 function makePreview(
   assets: Array<{
@@ -22,44 +24,13 @@ function makePreview(
   }> = [],
   convictionClosePositions: ConvictionClosePosition[] = [],
 ): ImportPreview {
-  return {
-    metadata: null,
-    counts: {
-      rows: 10,
-      buys: 5,
-      sells: 2,
-      splits: 1,
-      dividends: 1,
-      new_instruments: 0,
-      skipped: 1,
-      warnings: 0,
-      errors: 0,
-    },
-    assets: assets.map((a) => ({
-      ...a,
-      name: a.asset_key,
-      currency: "USD",
-      buys: 1,
-      sells: 0,
-      splits: 0,
-      dividends: 0,
-      already_imported_buys: 0,
-      already_imported_sells: 0,
-      already_imported_splits: 0,
-      already_imported_dividends: 0,
-      warnings: [],
-      errors: [],
-      is_new_instrument: false,
-    })),
-    already_imported_assets: [],
-    new_instruments: [],
-    warnings: [],
-    errors: [],
-    duplicate_of_batch_id: null,
-    replace_candidate_batch_id: null,
-    replace_candidate_warning: null,
+  return importPreview({
+    assets: assets.map((asset) => importAsset(asset.asset_key, asset)),
+    excluded: assets
+      .filter((asset) => !asset.default_selected)
+      .map((asset) => asset.asset_key),
     conviction_close_positions: convictionClosePositions,
-  };
+  });
 }
 
 function closePosition(assetKey: string): ConvictionClosePosition {
@@ -90,7 +61,7 @@ const ASSET_SKIP = {
 describe("selectedFromPreview", () => {
   it("maps each asset key to its default_selected value", () => {
     const preview = makePreview([ASSET_A, ASSET_B, ASSET_SKIP]);
-    expect(selectedFromPreview(preview)).toEqual({
+    expect(selectedFromPreview(preview, "sharesight")).toEqual({
       AAPL: true,
       TSLA: false,
       SKIP: false,
@@ -98,7 +69,7 @@ describe("selectedFromPreview", () => {
   });
 
   it("returns empty record for empty assets", () => {
-    expect(selectedFromPreview(makePreview())).toEqual({});
+    expect(selectedFromPreview(makePreview(), "avanza")).toEqual({});
   });
 });
 
@@ -109,10 +80,10 @@ describe("importReducer", () => {
       preview: makePreview([ASSET_A]),
       fileName: "trades.csv",
     });
-    const next = importReducer(withPreview, {
-      type: "sourceSelected",
-      source: "sharesight",
-    });
+    const next = importReducer(
+      { ...withPreview, removalConfirmed: true },
+      { type: "sourceSelected", source: "sharesight" },
+    );
     expect(next.phase).toBe("idle");
     expect(next.source).toBe("sharesight");
     expect(next.fileName).toBeNull();
@@ -121,6 +92,7 @@ describe("importReducer", () => {
     expect(next.error).toBeNull();
     expect(next.selected).toEqual({});
     expect(next.confirmingDuplicate).toBe(false);
+    expect(next.removalConfirmed).toBe(false);
   });
 
   it("moves to previewing on fileSelected", () => {
@@ -136,20 +108,168 @@ describe("importReducer", () => {
     expect(next.selected).toEqual({});
   });
 
-  it("seeds selection from the preview on previewReady", () => {
-    const preview = makePreview([ASSET_A, ASSET_B]);
-    const next = importReducer(INITIAL_STATE, {
-      type: "previewReady",
-      preview,
-      fileName: "trades.csv",
-    });
+  it("previewReady seeds the selection from the excluded echo", () => {
+    const preview = {
+      ...makePreview([ASSET_A, ASSET_B, ASSET_SKIP]),
+      excluded: [ASSET_A.asset_key, ASSET_SKIP.asset_key],
+    };
+    const next = importReducer(
+      { ...INITIAL_STATE, removalConfirmed: true },
+      { type: "previewReady", preview, fileName: "trades.csv" },
+    );
     expect(next.phase).toBe("previewReady");
     expect(next.fileName).toBe("trades.csv");
     expect(next.preview).toBe(preview);
-    expect(next.selected).toEqual(selectedFromPreview(preview));
+    expect(next.selected).toEqual({ AAPL: false, TSLA: true, SKIP: false });
     expect(next.result).toBeNull();
     expect(next.error).toBeNull();
     expect(next.confirmingDuplicate).toBe(false);
+    expect(next.removalConfirmed).toBe(false);
+  });
+
+  it("toggling an asset clears the tick and marks the preview stale", () => {
+    const ready = importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview: makePreview([ASSET_A]),
+      fileName: "trades.csv",
+    });
+    const confirmed = importReducer(ready, {
+      type: "toggleRemovalConfirmation",
+    });
+    expect(confirmed.removalConfirmed).toBe(true);
+
+    const toggled = importReducer(confirmed, {
+      type: "toggleAsset",
+      assetKey: ASSET_A.asset_key,
+    });
+    expect(toggled.removalConfirmed).toBe(false);
+    expect(toggled.previewStatus).toBe("stale");
+
+    const cleared = importReducer(confirmed, {
+      type: "setAllAssets",
+      selected: false,
+    });
+    expect(cleared.removalConfirmed).toBe(false);
+    expect(cleared.previewStatus).toBe("stale");
+  });
+
+  it("previewRefreshed keeps the selection", () => {
+    const ready = importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview: makePreview([ASSET_A, ASSET_B]),
+      fileName: "trades.csv",
+    });
+    const changed = importReducer(ready, {
+      type: "toggleAsset",
+      assetKey: ASSET_A.asset_key,
+    });
+    const confirmed = importReducer(changed, {
+      type: "toggleRemovalConfirmation",
+    });
+    const updated = {
+      ...makePreview([ASSET_A, ASSET_B]),
+      excluded: [ASSET_A.asset_key, ASSET_B.asset_key],
+    };
+    const next = importReducer(confirmed, {
+      type: "previewRefreshed",
+      preview: updated,
+    });
+    expect(next.preview).toBe(updated);
+    expect(next.selected).toEqual({ AAPL: false, TSLA: false });
+    expect(next.removalConfirmed).toBe(false);
+    expect(next.previewStatus).toBe("current");
+  });
+
+  it("previewRefreshed keeps conviction choices for positions still closing", () => {
+    const kept = closePosition("sto:keep");
+    const cleared = closePosition("sto:clear");
+    const noLongerClosing = closePosition("sto:no-longer-closing");
+    const ready = importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview: refreshPreview(
+        {},
+        { conviction_close_positions: [kept, cleared, noLongerClosing] },
+      ),
+      fileName: "trades.csv",
+    });
+    const next = importReducer(
+      {
+        ...ready,
+        convictionChoices: {
+          [kept.asset_key]: "keep",
+          [cleared.asset_key]: "other",
+          [noLongerClosing.asset_key]: "keep",
+        },
+      },
+      {
+        type: "previewRefreshed",
+        preview: refreshPreview(
+          {},
+          {
+            conviction_close_positions: [
+              kept,
+              cleared,
+              closePosition("sto:new-close"),
+            ],
+          },
+        ),
+      },
+    );
+
+    expect(next.convictionChoices).toEqual({
+      [kept.asset_key]: "keep",
+      [cleared.asset_key]: "other",
+    });
+  });
+
+  it("a refused refresh commit marks the preview stale and clears the tick", () => {
+    const ready = importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview: refreshPreview({
+        change_token: "expired-token",
+        requires_removal_tick: true,
+      }),
+      fileName: "trades.csv",
+    });
+    const confirmed = importReducer(ready, {
+      type: "toggleRemovalConfirmation",
+    });
+    const committing = importReducer(confirmed, { type: "commitStarted" });
+
+    for (const code of [
+      "refresh_changes_changed",
+      "refresh_changes_unconfirmed",
+    ]) {
+      const next = importReducer(committing, {
+        type: "failed",
+        code,
+        message: "Preview the export again.",
+      });
+
+      expect(next.previewStatus).toBe("stale");
+      expect(next.removalConfirmed).toBe(false);
+      expect(shouldRepreview(next)).toBe(true);
+      expect(next.error).toBe("Preview the export again.");
+    }
+  });
+
+  it("append mode switch marks the preview stale", () => {
+    const ready = importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview: refreshPreview(),
+      fileName: "trades.csv",
+    });
+    const appending = importReducer(ready, { type: "confirmAppend" });
+    expect(appending.mode).toBe("append");
+    expect(appending.previewStatus).toBe("stale");
+
+    const appendReady = importReducer(appending, {
+      type: "previewRefreshed",
+      preview: importPreview({ replace_candidate_batch_id: 7 }),
+    });
+    const back = importReducer(appendReady, { type: "cancelAppend" });
+    expect(back.mode).toBe("refresh");
+    expect(back.previewStatus).toBe("stale");
   });
 
   it("sets confirmingDuplicate on confirmDuplicate and clears error", () => {
@@ -269,21 +389,7 @@ describe("importReducer", () => {
   });
 
   it("stores result and moves to committed on committed", () => {
-    const result: ImportResult = {
-      batch_id: 42,
-      counts: {
-        rows: 10,
-        buys: 5,
-        sells: 2,
-        splits: 1,
-        dividends: 1,
-        new_instruments: 0,
-        skipped: 1,
-        warnings: 0,
-        errors: 0,
-      },
-      warnings: [],
-    };
+    const result = importResult(true);
     const next = importReducer(INITIAL_STATE, { type: "committed", result });
     expect(next.phase).toBe("committed");
     expect(next.result).toBe(result);
@@ -309,7 +415,10 @@ describe("importReducer", () => {
       preview: makePreview([ASSET_A]),
       fileName: "trades.csv",
     });
-    const reset = importReducer(withPreview, { type: "reset" });
+    const reset = importReducer(
+      { ...withPreview, removalConfirmed: true },
+      { type: "reset" },
+    );
     expect(reset).toEqual(INITIAL_STATE);
   });
 });

@@ -756,6 +756,8 @@ export interface ApiErrorBody {
 }
 
 export type ImportSource = "sharesight" | "avanza";
+export type ImportPreviewMode = "refresh" | "append";
+export type ImportRefreshKind = "BUY" | "SELL" | "SPLIT" | "DIVIDEND";
 
 export interface ImportRowNote {
   row: number | null;
@@ -800,6 +802,11 @@ export interface ImportAssetGroup {
   warnings: ImportRowNote[];
   errors: ImportRowNote[];
   is_new_instrument: boolean;
+  will_remove: number;
+  redated: number;
+  filled: number;
+  kept_out_of_period: number;
+  has_proposed_change: boolean;
 }
 
 export interface ConvictionClosePosition {
@@ -809,7 +816,51 @@ export interface ConvictionClosePosition {
   conviction: Conviction;
 }
 
+interface ImportRefreshRow {
+  asset_key: string;
+  name: string;
+  kind: ImportRefreshKind;
+  quantity: number;
+}
+
+export interface ImportRedatedTrade extends ImportRefreshRow {
+  old_date: string;
+  new_date: string;
+}
+
+export interface ImportRemoval extends ImportRefreshRow {
+  trade_date: string;
+  labels: string[];
+}
+
+export interface ImportSettlementFill extends ImportRefreshRow {
+  trade_date: string;
+  fx_rate_to_base: string;
+  source_value: string | null;
+  source_currency: string | null;
+  brokerage: string | null;
+  brokerage_currency: string | null;
+}
+
+export interface ImportRefreshPreview {
+  refusal: { code: string; message: string } | null;
+  redated: ImportRedatedTrade[];
+  removals: ImportRemoval[];
+  fills: ImportSettlementFill[];
+  removal_count: number;
+  requires_removal_tick: boolean;
+  change_token: string | null;
+  kept_out_of_period: number;
+  kept_untouched_instruments: number;
+  kept_absent_kinds: { kind: ImportRefreshKind; count: number }[];
+}
+
 export interface ImportPreview {
+  mode: ImportPreviewMode;
+  covered_period: { from: string; to: string } | null;
+  accounts: string[];
+  refresh: ImportRefreshPreview | null;
+  excluded: string[];
   metadata: { title: string; date_from: string; date_to: string } | null;
   counts: ImportCounts;
   assets: ImportAssetGroup[];
@@ -829,6 +880,10 @@ export interface ImportPreview {
 
 export interface ImportResult {
   batch_id: number;
+  rollback_available: boolean;
+  removed: number;
+  redated: number;
+  filled: number;
   counts: ImportCounts;
   warnings: ImportRowNote[];
 }

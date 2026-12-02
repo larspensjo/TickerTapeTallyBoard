@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { type ChangeEvent, useReducer, useState } from "react";
+import { type ChangeEvent, useEffect, useReducer, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError } from "../api/client";
 import {
@@ -10,18 +10,34 @@ import {
 } from "../api/queries";
 import type {
   ConvictionClosePosition,
-  ImportAssetGroup,
   ImportCounts,
   ImportPreview,
+  ImportPreviewMode,
   ImportResult,
   ImportRowNote,
   ImportSource,
 } from "../api/types";
+import { ImportRefreshPreview } from "./ImportRefreshPreview";
+import {
+  activeConvictionClosePositions,
+  allSelectableSelected,
+  type ConvictionChoice,
+  canChooseAppend,
+  changeConfirmation,
+  commitBlockedReason,
+  convictionCommitParams,
+  isAssetSelected,
+  previewMatchesSelection,
+  previewScope,
+  previewWarnings,
+  refreshResultSummary,
+  selectedFromPreview,
+  selectionExclusions,
+  shouldRepreview,
+  showUndo,
+} from "./importPreviewViewModel";
 import { backfillOutcome } from "./priceRefreshViewModel";
 import { formatGroupedNumber } from "./valuationDisplay";
-
-/** Per-instrument decision when an import would close a convicted position. */
-export type ConvictionChoice = "keep" | "other";
 
 export type Phase =
   | "idle"
@@ -39,6 +55,9 @@ export interface State {
   result: ImportResult | null;
   confirmingDuplicate: boolean;
   confirmingAppend: boolean;
+  mode: ImportPreviewMode;
+  previewStatus: "current" | "stale" | "failed";
+  removalConfirmed: boolean;
   error: string | null;
   selected: Record<string, boolean>;
   /** Keep/clear choice per closing-convicted asset key. */
@@ -49,6 +68,10 @@ export type Action =
   | { type: "sourceSelected"; source: ImportSource }
   | { type: "fileSelected"; fileName: string }
   | { type: "previewReady"; preview: ImportPreview; fileName: string }
+  | { type: "previewRefreshed"; preview: ImportPreview }
+  | { type: "previewRefreshFailed"; message: string }
+  | { type: "retryPreview" }
+  | { type: "toggleRemovalConfirmation" }
   | { type: "confirmDuplicate" }
   | { type: "cancelDuplicate" }
   | { type: "confirmAppend" }
@@ -58,7 +81,7 @@ export type Action =
   | { type: "setConvictionChoice"; assetKey: string; choice: ConvictionChoice }
   | { type: "commitStarted" }
   | { type: "committed"; result: ImportResult }
-  | { type: "failed"; message: string }
+  | { type: "failed"; message: string; code?: string }
   | { type: "reset" };
 
 export const INITIAL_STATE: State = {
@@ -69,49 +92,40 @@ export const INITIAL_STATE: State = {
   result: null,
   confirmingDuplicate: false,
   confirmingAppend: false,
+  mode: "append",
+  previewStatus: "current",
+  removalConfirmed: false,
   error: null,
   selected: {},
   convictionChoices: {},
 };
 
-export function selectedFromPreview(
-  preview: ImportPreview,
-): Record<string, boolean> {
-  return preview.assets.reduce<Record<string, boolean>>(
-    (accumulator, asset) => {
-      accumulator[asset.asset_key] = asset.default_selected;
-      return accumulator;
-    },
-    {},
-  );
+function stalePreview(state: State): State {
+  return {
+    ...state,
+    previewStatus: "stale",
+    removalConfirmed: false,
+    error: null,
+  };
+}
+
+function changeSelection(state: State, selected: State["selected"]): State {
+  return {
+    ...(state.source === "avanza" ? stalePreview(state) : state),
+    selected,
+  };
 }
 
 export function importReducer(state: State, action: Action): State {
   switch (action.type) {
     case "sourceSelected":
-      return {
-        ...state,
-        source: action.source,
-        phase: "idle",
-        fileName: null,
-        preview: null,
-        result: null,
-        confirmingDuplicate: false,
-        error: null,
-        selected: {},
-        convictionChoices: {},
-      };
+      return { ...INITIAL_STATE, source: action.source };
     case "fileSelected":
       return {
-        ...state,
+        ...INITIAL_STATE,
+        source: state.source,
         phase: "previewing",
         fileName: action.fileName,
-        preview: null,
-        result: null,
-        confirmingDuplicate: false,
-        error: null,
-        selected: {},
-        convictionChoices: {},
       };
     case "previewReady":
       return {
@@ -119,12 +133,47 @@ export function importReducer(state: State, action: Action): State {
         phase: "previewReady",
         fileName: action.fileName,
         preview: action.preview,
+        mode: action.preview.mode,
+        previewStatus: "current",
         result: null,
         confirmingDuplicate: false,
+        confirmingAppend: false,
+        removalConfirmed: false,
         error: null,
-        selected: selectedFromPreview(action.preview),
+        selected: selectedFromPreview(action.preview, state.source),
         convictionChoices: {},
       };
+    case "previewRefreshed": {
+      if (!state.preview) {
+        return state;
+      }
+      const closingAssetKeys = new Set(
+        action.preview.conviction_close_positions.map(
+          (position) => position.asset_key,
+        ),
+      );
+      return {
+        ...state,
+        phase: "previewReady",
+        preview: action.preview,
+        previewStatus: "current",
+        removalConfirmed: false,
+        error: null,
+        convictionChoices: Object.fromEntries(
+          Object.entries(state.convictionChoices).filter(([assetKey]) =>
+            closingAssetKeys.has(assetKey),
+          ),
+        ),
+      };
+    }
+    case "previewRefreshFailed":
+      return state.preview
+        ? { ...state, previewStatus: "failed", error: action.message }
+        : state;
+    case "retryPreview":
+      return stalePreview(state);
+    case "toggleRemovalConfirmation":
+      return { ...state, removalConfirmed: !state.removalConfirmed };
     case "confirmDuplicate":
       return {
         ...state,
@@ -136,13 +185,17 @@ export function importReducer(state: State, action: Action): State {
       return { ...state, confirmingDuplicate: false, error: null };
     case "confirmAppend":
       return {
-        ...state,
+        ...stalePreview(state),
+        mode: "append",
         confirmingAppend: true,
         confirmingDuplicate: false,
-        error: null,
       };
     case "cancelAppend":
-      return { ...state, confirmingAppend: false, error: null };
+      return {
+        ...stalePreview(state),
+        mode: "refresh",
+        confirmingAppend: false,
+      };
     case "toggleAsset": {
       if (!state.preview) {
         return state;
@@ -156,15 +209,10 @@ export function importReducer(state: State, action: Action): State {
         return state;
       }
 
-      const current = state.selected[action.assetKey] ?? asset.default_selected;
-
-      return {
-        ...state,
-        selected: {
-          ...state.selected,
-          [action.assetKey]: !current,
-        },
-      };
+      return changeSelection(state, {
+        ...state.selected,
+        [action.assetKey]: !isAssetSelected(asset, state.selected),
+      });
     }
     case "setAllAssets": {
       if (!state.preview) {
@@ -179,7 +227,7 @@ export function importReducer(state: State, action: Action): State {
         selected[asset.asset_key] = action.selected;
       }
 
-      return { ...state, selected };
+      return changeSelection(state, selected);
     }
     case "setConvictionChoice":
       return {
@@ -199,18 +247,22 @@ export function importReducer(state: State, action: Action): State {
         result: action.result,
         confirmingDuplicate: false,
         confirmingAppend: false,
+        removalConfirmed: false,
         error: null,
         selected: {},
         convictionChoices: {},
       };
-    case "failed":
+    case "failed": {
+      const refreshChangesRefused =
+        action.code === "refresh_changes_changed" ||
+        action.code === "refresh_changes_unconfirmed";
       return {
-        ...state,
+        ...(refreshChangesRefused ? stalePreview(state) : state),
         phase: "error",
         error: action.message,
         confirmingDuplicate: false,
-        confirmingAppend: false,
       };
+    }
     case "reset":
       return INITIAL_STATE;
   }
@@ -238,113 +290,6 @@ function sourceLabel(source: ImportSource) {
   return source === "avanza" ? "Avanza" : "Sharesight";
 }
 
-function isAssetSelected(
-  asset: ImportAssetGroup,
-  selected: Record<string, boolean>,
-) {
-  return selected[asset.asset_key] ?? asset.default_selected;
-}
-
-/**
- * True when every selectable (non-locked) asset in the preview is selected.
- * Returns false when there are no selectable assets, so the header checkbox
- * stays unchecked and disabled in that case.
- */
-export function allSelectableSelected(
-  preview: ImportPreview,
-  selected: Record<string, boolean>,
-): boolean {
-  const selectable = preview.assets.filter((asset) => !asset.skipped_reason);
-  if (selectable.length === 0) {
-    return false;
-  }
-
-  return selectable.every((asset) => isAssetSelected(asset, selected));
-}
-
-function noteFingerprint(note: ImportRowNote): string {
-  return `${note.row ?? "none"}:${note.code}:${note.message}`;
-}
-
-function hasBlockingErrors(
-  preview: ImportPreview | null,
-  selected: Record<string, boolean>,
-): boolean {
-  if (!preview) {
-    return false;
-  }
-
-  const selectedHasErrors = preview.assets.some(
-    (asset) => isAssetSelected(asset, selected) && asset.errors.length > 0,
-  );
-  const assetErrorKeys = new Set(
-    preview.assets.flatMap((asset) => asset.errors.map(noteFingerprint)),
-  );
-  const hasGlobalErrors = preview.errors.some(
-    (note) => !assetErrorKeys.has(noteFingerprint(note)),
-  );
-
-  return selectedHasErrors || hasGlobalErrors;
-}
-
-/**
- * The closing convicted positions that still require a keep/clear decision:
- * preview-listed positions minus any whose asset the user has deselected. A
- * deselected asset is excluded from the commit, so the backend recomputes the
- * closing set without it and never blocks on it. The UI must mirror that, or a
- * deselect could demand a meaningless choice for an asset it will not touch.
- */
-export function activeConvictionClosePositions(
-  preview: ImportPreview | null,
-  selected: Record<string, boolean>,
-): ConvictionClosePosition[] {
-  if (!preview) {
-    return [];
-  }
-  const deselectedKeys = new Set(
-    preview.assets
-      .filter((asset) => !isAssetSelected(asset, selected))
-      .map((asset) => asset.asset_key),
-  );
-  return preview.conviction_close_positions.filter(
-    (position) => !deselectedKeys.has(position.asset_key),
-  );
-}
-
-/**
- * True once every active closing position has a keep/clear choice. Empty when
- * there is nothing to decide, so commit is not blocked.
- */
-export function allConvictionChoicesMade(
-  positions: ConvictionClosePosition[],
-  choices: Record<string, ConvictionChoice>,
-): boolean {
-  return positions.every(
-    (position) => choices[position.asset_key] !== undefined,
-  );
-}
-
-/**
- * Split the resolved choices into the asset keys to keep and to clear, limited
- * to the active closing positions.
- */
-export function convictionCommitParams(
-  positions: ConvictionClosePosition[],
-  choices: Record<string, ConvictionChoice>,
-): { keep: string[]; toOther: string[] } {
-  const keep: string[] = [];
-  const toOther: string[] = [];
-  for (const position of positions) {
-    const choice = choices[position.asset_key];
-    if (choice === "keep") {
-      keep.push(position.asset_key);
-    } else if (choice === "other") {
-      toOther.push(position.asset_key);
-    }
-  }
-  return { keep, toOther };
-}
-
 export function ImportView({
   priceRefreshRunning,
 }: {
@@ -358,17 +303,60 @@ export function ImportView({
   const commitImport = useCommitImport();
   const rollbackImport = useRollbackImport();
 
-  async function previewFile(
-    source: ImportSource,
-    fileName: string,
-    bytes: ArrayBuffer,
-  ) {
-    const preview = await previewImport.mutateAsync({
-      source,
-      file: bytes.slice(0),
-    });
-    dispatch({ type: "previewReady", preview, fileName });
-  }
+  const { mutateAsync: requestPreview, isPending: previewLoading } =
+    previewImport;
+  const { mode, preview, selected, source } = state;
+  const repreview = shouldRepreview(state);
+  const blockedReason = commitBlockedReason(state, previewLoading);
+  const activeClosePositions = activeConvictionClosePositions(
+    preview,
+    selected,
+  );
+
+  useEffect(() => {
+    if (!repreview || !fileBytes) {
+      return;
+    }
+
+    let active = true;
+    const timeout = window.setTimeout(async () => {
+      try {
+        const updated = await requestPreview({
+          source,
+          file: fileBytes.slice(0),
+          exclude: selectionExclusions(selected),
+          mode,
+        });
+        if (!active) {
+          return;
+        }
+        if (
+          updated.mode !== mode ||
+          !previewMatchesSelection(updated, selected)
+        ) {
+          dispatch({
+            type: "previewRefreshFailed",
+            message:
+              "Avanza returned a preview for a different mode or selection.",
+          });
+          return;
+        }
+        dispatch({ type: "previewRefreshed", preview: updated });
+      } catch (error) {
+        if (active) {
+          dispatch({
+            type: "previewRefreshFailed",
+            message: formatError(error, "Preview failed."),
+          });
+        }
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [fileBytes, mode, repreview, requestPreview, selected, source]);
 
   async function onFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -383,7 +371,15 @@ export function ImportView({
     try {
       const bytes = await file.arrayBuffer();
       setFileBytes(bytes);
-      await previewFile(state.source, file.name, bytes);
+      const initialPreview = await requestPreview({
+        source,
+        file: bytes.slice(0),
+      });
+      dispatch({
+        type: "previewReady",
+        preview: initialPreview,
+        fileName: file.name,
+      });
     } catch (error) {
       dispatch({
         type: "failed",
@@ -392,52 +388,56 @@ export function ImportView({
     }
   }
 
-  async function onSourceChange(source: ImportSource) {
-    if (state.source === source) {
-      return;
+  function onSourceChange(nextSource: ImportSource) {
+    if (source !== nextSource) {
+      dispatch({ type: "sourceSelected", source: nextSource });
+      setFileBytes(null);
     }
-
-    dispatch({ type: "sourceSelected", source });
-    setFileBytes(null);
   }
 
-  async function onCommit(allowDuplicate: boolean, refresh = false) {
-    if (!fileBytes || !state.preview) {
+  async function onCommit(allowDuplicate: boolean) {
+    if (
+      !fileBytes ||
+      !preview ||
+      blockedReason ||
+      state.phase === "committing"
+    ) {
       return;
     }
 
     dispatch({ type: "commitStarted" });
 
-    const exclude = state.preview.assets
-      .filter((asset) => !isAssetSelected(asset, state.selected))
-      .map((asset) => asset.asset_key);
-
-    const replaceBatchId =
-      state.preview.replace_candidate_batch_id ?? undefined;
-
     const { keep: convictionKeep, toOther: convictionToOther } =
-      convictionCommitParams(
-        activeConvictionClosePositions(state.preview, state.selected),
-        state.convictionChoices,
-      );
+      convictionCommitParams(activeClosePositions, state.convictionChoices);
 
     try {
       const result = await commitImport.mutateAsync({
-        source: state.source,
+        source,
         file: fileBytes.slice(0),
         allowDuplicate,
-        exclude,
+        preview,
+        selected,
         convictionKeep,
         convictionToOther,
-        ...(refresh && replaceBatchId !== undefined
-          ? { mode: "replace" as const, replaceBatchId }
-          : {}),
+        ...(mode === "refresh"
+          ? {
+              mode: "replace" as const,
+              replaceBatchId: preview.replace_candidate_batch_id ?? undefined,
+              confirmChanges: changeConfirmation(
+                preview,
+                state.removalConfirmed,
+              ),
+            }
+          : source === "avanza"
+            ? { mode: "append" as const }
+            : {}),
       });
       dispatch({ type: "committed", result });
     } catch (error) {
       dispatch({
         type: "failed",
         message: formatError(error, "Commit failed."),
+        code: error instanceof ApiError ? error.code : undefined,
       });
     }
   }
@@ -455,34 +455,24 @@ export function ImportView({
     }
   }
 
-  const preview = state.preview;
-  const isRefreshMode =
-    state.source === "avanza" && preview?.replace_candidate_batch_id != null;
+  const isRefreshMode = mode === "refresh";
   const isDuplicate = preview?.duplicate_of_batch_id != null && !isRefreshMode;
-  const commitBlockedByErrors = hasBlockingErrors(preview, state.selected);
-  const activeClosePositions = activeConvictionClosePositions(
-    preview,
-    state.selected,
-  );
-  const convictionChoicesComplete = allConvictionChoicesMade(
-    activeClosePositions,
-    state.convictionChoices,
-  );
-  const commitBlocked = commitBlockedByErrors || !convictionChoicesComplete;
-  const noWritableAssets =
-    preview !== null &&
-    preview.assets.length === 0 &&
-    preview.already_imported_assets.length > 0;
   const hasSelectableAssets =
     preview?.assets.some((asset) => !asset.skipped_reason) ?? false;
   const allAssetsSelected =
-    preview !== null && allSelectableSelected(preview, state.selected);
+    preview !== null && allSelectableSelected(preview, selected);
   const isBusy =
     state.phase === "previewing" ||
     state.phase === "committing" ||
-    previewImport.isPending ||
     commitImport.isPending ||
     rollbackImport.isPending;
+  const scope = preview ? previewScope(preview) : null;
+  const warnings = preview ? previewWarnings(preview) : [];
+  const previewIsCurrent = !repreview && state.previewStatus === "current";
+  const refresh = isRefreshMode && previewIsCurrent ? preview?.refresh : null;
+  const refusal = refresh?.refusal?.message;
+  const resultSummary = refreshResultSummary(state);
+  const commitDisabled = blockedReason !== null || isBusy;
 
   return (
     <>
@@ -501,7 +491,7 @@ export function ImportView({
               aria-pressed={state.source === "sharesight"}
               disabled={isBusy}
               onClick={() => {
-                void onSourceChange("sharesight");
+                onSourceChange("sharesight");
               }}
             >
               Sharesight
@@ -512,7 +502,7 @@ export function ImportView({
               aria-pressed={state.source === "avanza"}
               disabled={isBusy}
               onClick={() => {
-                void onSourceChange("avanza");
+                onSourceChange("avanza");
               }}
             >
               Avanza
@@ -559,6 +549,14 @@ export function ImportView({
                 {preview.metadata ? (
                   <span className="status-chip">{preview.metadata.title}</span>
                 ) : null}
+                {scope?.coveredPeriod ? (
+                  <span className="status-chip">
+                    Covers <span className="number">{scope.coveredPeriod}</span>
+                  </span>
+                ) : null}
+                {scope?.accounts ? (
+                  <span className="status-chip">Account {scope.accounts}</span>
+                ) : null}
                 {isRefreshMode ? (
                   <span className="status-chip">
                     Will refresh Avanza batch{" "}
@@ -570,7 +568,7 @@ export function ImportView({
                     Already imported as batch {preview.duplicate_of_batch_id}
                   </span>
                 ) : null}
-                {preview.replace_candidate_warning ? (
+                {isRefreshMode && preview.replace_candidate_warning ? (
                   <span className="status-chip warning">
                     {preview.replace_candidate_warning}
                   </span>
@@ -582,7 +580,7 @@ export function ImportView({
                   <p className="eyebrow">Assets</p>
                   {isRefreshMode ? (
                     <p className="form-note muted">
-                      Unchecked assets will be removed from the refreshed batch.
+                      Unchecked assets are left as they are
                     </p>
                   ) : null}
                   <div className="table-wrap asset-table">
@@ -770,8 +768,8 @@ export function ImportView({
                 <ImportNoteSection title="Errors" notes={preview.errors} />
               ) : null}
 
-              {preview.warnings.length > 0 ? (
-                <ImportNoteSection title="Warnings" notes={preview.warnings} />
+              {warnings.length > 0 ? (
+                <ImportNoteSection title="Warnings" notes={warnings} />
               ) : null}
 
               {preview.new_instruments.length > 0 ? (
@@ -806,6 +804,26 @@ export function ImportView({
                 </>
               ) : null}
 
+              {repreview ? <p role="status">Updating preview…</p> : null}
+              {refusal ? (
+                <p
+                  className="import-change-warning"
+                  id="avanza-refresh-refusal"
+                >
+                  {refusal}
+                </p>
+              ) : null}
+              {refresh && !refusal ? (
+                <ImportRefreshPreview
+                  refresh={refresh}
+                  removalConfirmed={state.removalConfirmed}
+                  disabled={isBusy}
+                  onToggleRemoval={() =>
+                    dispatch({ type: "toggleRemovalConfirmation" })
+                  }
+                />
+              ) : null}
+
               {state.error ? <p className="form-error">{state.error}</p> : null}
 
               {isDuplicate && state.confirmingDuplicate ? (
@@ -816,15 +834,13 @@ export function ImportView({
                 </p>
               ) : null}
 
-              {isRefreshMode && state.confirmingAppend ? (
-                <p className="form-error">
-                  This will append a new Avanza batch alongside the existing
-                  batch {preview.replace_candidate_batch_id}. The existing batch
-                  will not be modified.
+              {state.confirmingAppend ? (
+                <p className="form-hint">
+                  This will create a separate Avanza batch.
                 </p>
               ) : null}
 
-              {activeClosePositions.length > 0 ? (
+              {previewIsCurrent && activeClosePositions.length > 0 ? (
                 <ConvictionCloseSection
                   positions={activeClosePositions}
                   choices={state.convictionChoices}
@@ -835,7 +851,7 @@ export function ImportView({
                 />
               ) : null}
 
-              <div className="form-actions">
+              <div className="form-actions import-actions">
                 <button
                   type="button"
                   className="button secondary"
@@ -847,65 +863,66 @@ export function ImportView({
                 >
                   Cancel
                 </button>
-                {isRefreshMode ? (
-                  state.confirmingAppend ? (
-                    <>
+                {state.previewStatus === "failed" ? (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={isBusy}
+                    onClick={() => dispatch({ type: "retryPreview" })}
+                  >
+                    Retry preview
+                  </button>
+                ) : null}
+                {state.confirmingAppend ? (
+                  <>
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={isBusy}
+                      onClick={() => dispatch({ type: "cancelAppend" })}
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      className="button outline danger"
+                      disabled={commitDisabled}
+                      onClick={() => void onCommit(isDuplicate)}
+                    >
+                      Confirm append
+                    </button>
+                  </>
+                ) : isRefreshMode ? (
+                  <>
+                    {canChooseAppend(state) ? (
                       <button
                         type="button"
                         className="button secondary"
                         disabled={isBusy}
-                        onClick={() => {
-                          dispatch({ type: "cancelAppend" });
-                        }}
-                      >
-                        Back
-                      </button>
-                      <button
-                        type="button"
-                        className="button outline danger"
-                        disabled={commitBlocked || isBusy || noWritableAssets}
-                        onClick={() => {
-                          void onCommit(
-                            preview.duplicate_of_batch_id != null,
-                            false,
-                          );
-                        }}
-                      >
-                        Confirm append
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="button secondary"
-                        disabled={commitBlocked || isBusy || noWritableAssets}
-                        onClick={() => {
-                          dispatch({ type: "confirmAppend" });
-                        }}
+                        onClick={() => dispatch({ type: "confirmAppend" })}
                       >
                         Append as new batch…
                       </button>
-                      <button
-                        type="button"
-                        className="button primary"
-                        disabled={commitBlocked || isBusy}
-                        onClick={() => {
-                          void onCommit(false, true);
-                        }}
-                      >
-                        Update Avanza import
-                      </button>
-                    </>
-                  )
+                    ) : null}
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={commitDisabled}
+                      title={blockedReason ?? undefined}
+                      aria-describedby={
+                        refusal ? "avanza-refresh-refusal" : undefined
+                      }
+                      onClick={() => void onCommit(false)}
+                    >
+                      Update Avanza import
+                    </button>
+                  </>
                 ) : isDuplicate && !state.confirmingDuplicate ? (
                   <button
                     type="button"
                     className="button outline danger"
-                    disabled={commitBlocked || isBusy}
-                    onClick={() => {
-                      dispatch({ type: "confirmDuplicate" });
-                    }}
+                    disabled={commitDisabled}
+                    onClick={() => dispatch({ type: "confirmDuplicate" })}
                   >
                     Import anyway...
                   </button>
@@ -913,15 +930,9 @@ export function ImportView({
                   <button
                     type="button"
                     className="button primary"
-                    disabled={commitBlocked || isBusy || noWritableAssets}
-                    title={
-                      noWritableAssets
-                        ? "All rows are already imported — nothing to commit"
-                        : undefined
-                    }
-                    onClick={() => {
-                      void onCommit(isDuplicate);
-                    }}
+                    disabled={commitDisabled}
+                    title={blockedReason ?? undefined}
+                    onClick={() => void onCommit(isDuplicate)}
                   >
                     {isDuplicate ? "Import anyway" : "Commit import"}
                   </button>
@@ -955,6 +966,9 @@ export function ImportView({
                   Imported batch {formatGroupedNumber(state.result.batch_id)}
                 </p>
                 <ImportCountsMetrics counts={state.result.counts} showRows />
+                {resultSummary ? (
+                  <p className="form-hint">{resultSummary}</p>
+                ) : null}
                 <div className="form-actions">
                   <button
                     type="button"
@@ -975,16 +989,18 @@ export function ImportView({
                   >
                     Import another file
                   </button>
-                  <button
-                    type="button"
-                    className="button outline danger"
-                    onClick={() => {
-                      void onRollback(state.result?.batch_id ?? 0);
-                    }}
-                    disabled={rollbackImport.isPending}
-                  >
-                    Undo this import
-                  </button>
+                  {showUndo(state.result) ? (
+                    <button
+                      type="button"
+                      className="button outline danger"
+                      onClick={() => {
+                        void onRollback(state.result?.batch_id ?? 0);
+                      }}
+                      disabled={rollbackImport.isPending}
+                    >
+                      Undo this import
+                    </button>
+                  ) : null}
                 </div>
               </div>
               {state.result.warnings.length > 0 ? (

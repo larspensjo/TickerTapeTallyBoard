@@ -19,6 +19,7 @@ import type {
   HealthResponse,
   HoldingsResponse,
   ImportPreview,
+  ImportPreviewMode,
   ImportResult,
   ImportSource,
   Instrument,
@@ -380,21 +381,92 @@ export function useRefreshPrices() {
   });
 }
 
+interface PreviewImportParams {
+  source: ImportSource;
+  exclude?: string[];
+  mode?: ImportPreviewMode;
+}
+
+export function importPreviewPath({
+  source,
+  exclude,
+  mode,
+}: PreviewImportParams): string {
+  const params = new URLSearchParams();
+  // An explicit empty set overrides the backend's default exclusions.
+  if (exclude !== undefined) {
+    params.set("exclude", exclude.join(","));
+  }
+  if (mode) {
+    params.set("mode", mode);
+  }
+  const query = params.toString();
+  return `/api/import/${source}/preview${query ? `?${query}` : ""}`;
+}
+
 export function usePreviewImport() {
   return useMutation({
     mutationFn: ({
-      source,
       file,
-    }: {
-      source: ImportSource;
-      file: ArrayBuffer;
-    }) =>
-      apiSendBytes<ImportPreview>(
-        "POST",
-        `/api/import/${source}/preview`,
-        file,
-      ),
+      ...params
+    }: PreviewImportParams & { file: ArrayBuffer }) =>
+      apiSendBytes<ImportPreview>("POST", importPreviewPath(params), file),
   });
+}
+
+interface CommitImportParams {
+  source: ImportSource;
+  allowDuplicate: boolean;
+  preview: Pick<ImportPreview, "excluded">;
+  selected: Record<string, boolean>;
+  mode?: "replace" | "append";
+  replaceBatchId?: number;
+  confirmChanges?: string;
+  convictionKeep?: string[];
+  convictionToOther?: string[];
+}
+
+export function importCommitPath({
+  source,
+  allowDuplicate,
+  preview,
+  selected,
+  mode,
+  replaceBatchId,
+  confirmChanges,
+  convictionKeep,
+  convictionToOther,
+}: CommitImportParams): string {
+  const params = new URLSearchParams();
+  // Sharesight's preview does not apply exclusions. Its commit still does.
+  const exclude =
+    source === "avanza"
+      ? preview.excluded
+      : Object.keys(selected).filter((key) => selected[key] === false);
+
+  if (allowDuplicate) {
+    params.set("allow_duplicate", "true");
+  }
+  if (exclude.length > 0) {
+    params.set("exclude", exclude.join(","));
+  }
+  if (mode) {
+    params.set("mode", mode);
+  }
+  if (replaceBatchId !== undefined) {
+    params.set("replace_batch_id", String(replaceBatchId));
+  }
+  if (confirmChanges) {
+    params.set("confirm_changes", confirmChanges);
+  }
+  if (convictionKeep?.length) {
+    params.set("conviction_keep", convictionKeep.join(","));
+  }
+  if (convictionToOther?.length) {
+    params.set("conviction_to_other", convictionToOther.join(","));
+  }
+  const query = params.toString();
+  return `/api/import/${source}/commit${query ? `?${query}` : ""}`;
 }
 
 export function useCommitImport() {
@@ -402,58 +474,10 @@ export function useCommitImport() {
 
   return useMutation({
     mutationFn: ({
-      source,
       file,
-      allowDuplicate,
-      exclude,
-      mode,
-      replaceBatchId,
-      convictionKeep,
-      convictionToOther,
-    }: {
-      source: ImportSource;
-      file: ArrayBuffer;
-      allowDuplicate: boolean;
-      exclude: string[];
-      mode?: "replace" | "append";
-      replaceBatchId?: number;
-      convictionKeep?: string[];
-      convictionToOther?: string[];
-    }) => {
-      const params = new URLSearchParams();
-
-      if (allowDuplicate) {
-        params.set("allow_duplicate", "true");
-      }
-
-      if (exclude.length > 0) {
-        params.set("exclude", exclude.join(","));
-      }
-
-      if (mode) {
-        params.set("mode", mode);
-      }
-
-      if (replaceBatchId !== undefined) {
-        params.set("replace_batch_id", String(replaceBatchId));
-      }
-
-      if (convictionKeep && convictionKeep.length > 0) {
-        params.set("conviction_keep", convictionKeep.join(","));
-      }
-
-      if (convictionToOther && convictionToOther.length > 0) {
-        params.set("conviction_to_other", convictionToOther.join(","));
-      }
-
-      const query = params.toString();
-
-      return apiSendBytes<ImportResult>(
-        "POST",
-        `/api/import/${source}/commit${query ? `?${query}` : ""}`,
-        file,
-      );
-    },
+      ...params
+    }: CommitImportParams & { file: ArrayBuffer }) =>
+      apiSendBytes<ImportResult>("POST", importCommitPath(params), file),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["data-version"] });
     },
