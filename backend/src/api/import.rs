@@ -15,24 +15,54 @@ use crate::domain::{self, ConvictionLevel, TransactionKind};
 use crate::import::avanza::mapper::to_prepared as avanza_prepared;
 use crate::import::avanza::parser::parse_report as parse_avanza_report;
 use crate::import::core::conviction_guard::{
-    closing_convicted_positions, net_quantity, predicted_quantity_append,
-    predicted_quantity_replace, ClosingConvictedPosition, GuardInstrument,
+    closing_convicted_positions, net_quantity, predicted_quantity_append, ClosingConvictedPosition,
+    GuardInstrument,
 };
+use crate::import::core::covered_period::{refresh_refusal, ExportScope};
 use crate::import::core::outcome::{
     InstrumentKey, MappedRow, ParseError, PreparedImport, RowNote, RowOutcome,
 };
 use crate::import::core::plan::{
-    build_plan, exclude_assets, known_asset_keys, AssetGroup, ExistingInstrument, ImportPlan,
-    PlanContext,
+    build_plan, default_exclusion, exclude_assets, known_asset_keys, AssetGroup,
+    ExistingInstrument, ImportPlan, PlanContext,
 };
-use crate::import::core::writer::{refresh_batch, write_batch};
+use crate::import::core::refresh_plan::{build_refresh_plan, RefreshAssetGroup, RefreshPlan};
+use crate::import::core::writer::{
+    refresh_batch, refresh_refusal_error, write_batch, RefreshRequest,
+};
 use crate::import::raw_file_hash;
+use crate::import::refresh_inputs::load_refresh_context_in_tx;
 use crate::import::sharesight::adapter::to_prepared as sharesight_prepared;
 use crate::import::sharesight::parser::parse_report;
+use crate::import::validation::{
+    parse_asset_key_set, reject_on_errors, resolve_conviction_choices, ConvictionChoices,
+};
 use crate::state::AppState;
 
-#[derive(Debug, Serialize)]
+mod refresh_preview;
+use refresh_preview::{CoveredPeriodDto, RefreshPreviewDto};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PreviewMode {
+    #[default]
+    Append,
+    Refresh,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PreviewParams {
+    exclude: Option<String>,
+    mode: Option<PreviewMode>,
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct ImportPreview {
+    mode: PreviewMode,
+    pub covered_period: Option<CoveredPeriodDto>,
+    pub accounts: Vec<String>,
+    pub refresh: Option<RefreshPreviewDto>,
+    pub excluded: Vec<String>,
     pub metadata: Option<PreviewMetadata>,
     pub counts: PreviewCounts,
     pub assets: Vec<AssetGroupDto>,
@@ -90,7 +120,7 @@ pub struct PreviewCounts {
     pub errors: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct AssetGroupDto {
     pub asset_key: String,
     pub name: String,
@@ -108,6 +138,11 @@ pub struct AssetGroupDto {
     pub warnings: Vec<RowNoteDto>,
     pub errors: Vec<RowNoteDto>,
     pub is_new_instrument: bool,
+    pub will_remove: usize,
+    pub redated: usize,
+    pub filled: usize,
+    pub kept_out_of_period: usize,
+    pub has_proposed_change: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,6 +171,7 @@ pub struct CommitParams {
     pub mode: Option<String>,
     /// Required when `mode=replace`; the batch id returned by preview.
     pub replace_batch_id: Option<i64>,
+    pub confirm_changes: Option<String>,
     /// Comma-separated asset keys whose conviction the user keeps despite the
     /// import closing the position.
     #[serde(default)]
@@ -149,6 +185,10 @@ pub struct CommitParams {
 #[derive(Debug, Serialize)]
 pub struct ImportResult {
     pub batch_id: i64,
+    pub rollback_available: bool,
+    pub removed: usize,
+    pub redated: usize,
+    pub filled: usize,
     pub counts: PreviewCounts,
     pub warnings: Vec<RowNoteDto>,
 }
@@ -178,10 +218,11 @@ pub async fn sharesight_commit(
 
 pub async fn avanza_preview(
     State(state): State<AppState>,
+    Query(params): Query<PreviewParams>,
     ImportBody(bytes): ImportBody,
 ) -> Result<Json<ImportPreview>, ApiError> {
     crate::api::reject_demo_mutation(&state)?;
-    avanza_preview_inner(&state, &bytes).await
+    avanza_preview_inner(&state, &bytes, params).await
 }
 
 pub async fn avanza_commit(
@@ -198,7 +239,19 @@ pub async fn avanza_commit(
                 "mode=replace requires replace_batch_id".to_string(),
             )
         })?;
-        avanza_commit_replace(&state, &bytes, replace_batch_id, &params).await
+        avanza_commit_replace(&state, &bytes, replace_batch_id, &params)
+            .await
+            .inspect_err(|error| {
+                let outcome = if error.status().is_client_error() {
+                    "refused"
+                } else {
+                    "failed"
+                };
+                crate::engine_warn!(
+                    "Avanza refresh batch={replace_batch_id} {outcome} code={}",
+                    error.code()
+                );
+            })
     } else {
         commit_source(&state, &bytes, "AVANZA", &params, parse_avanza).await
     }
@@ -265,100 +318,124 @@ async fn preview_source(
     let ctx = load_plan_context(state).await?;
     let plan = build_plan(&prepared, &ctx);
 
-    let closing = closing_convicted(state, &ctx, &plan.new_mapped_rows, GuardMode::Append).await?;
-
-    Ok(Json(ImportPreview {
-        metadata: Some(PreviewMetadata {
-            title: prepared.header.title.clone(),
-            date_from: prepared.header.date_from.to_string(),
-            date_to: prepared.header.date_to.to_string(),
-        }),
-        counts: counts_dto(&plan),
-        assets: plan.assets.iter().map(asset_group_dto).collect(),
-        already_imported_assets: plan
-            .already_imported_assets
-            .iter()
-            .map(asset_group_dto)
-            .collect(),
-        new_instruments: plan
-            .new_instruments
-            .iter()
-            .map(new_instrument_dto)
-            .collect(),
-        warnings: plan.warnings.iter().map(row_note_dto).collect(),
-        errors: plan.errors.iter().map(row_note_dto).collect(),
-        duplicate_of_batch_id,
-        replace_candidate_batch_id: None,
-        replace_candidate_warning: None,
-        conviction_close_positions: closing
-            .iter()
-            .map(ConvictionClosePositionDto::from_position)
-            .collect(),
-    }))
+    let closing = closing_convicted_append(state, &ctx, &plan.new_mapped_rows).await?;
+    let mut preview = append_preview(&prepared, &plan, &closing);
+    preview.duplicate_of_batch_id = duplicate_of_batch_id;
+    Ok(Json(preview))
 }
 
-/// Avanza-specific preview: enriches the standard preview with replace-candidate metadata.
 async fn avanza_preview_inner(
     state: &AppState,
     bytes: &[u8],
+    params: PreviewParams,
 ) -> Result<Json<ImportPreview>, ApiError> {
     let hash = raw_file_hash(bytes);
     let duplicate_of_batch_id = import_batches::find_by_hash(&state.pool, &hash)
         .await?
         .map(|batch| batch.id);
+    let replace_candidate_batch_id = import_batches::find_latest_by_source(&state.pool, "AVANZA")
+        .await?
+        .map(|batch| batch.id);
+    let refresh_batch_id =
+        replace_candidate_batch_id.filter(|_| params.mode != Some(PreviewMode::Append));
+    let explicit_exclusion = params
+        .exclude
+        .as_deref()
+        .map(|raw| parse_asset_key_set(Some(raw)));
 
     let prepared = match parse_avanza(bytes) {
         Ok(prepared) => prepared,
-        Err(error) => return Ok(Json(parse_error_preview(error, duplicate_of_batch_id))),
+        Err(error) => {
+            let mut preview = parse_error_preview(error, duplicate_of_batch_id);
+            preview.excluded = explicit_exclusion.unwrap_or_default().into_iter().collect();
+            if refresh_batch_id.is_some() {
+                preview.mode = PreviewMode::Refresh;
+                preview.refresh = Some(RefreshPreviewDto::default());
+                preview.replace_candidate_batch_id = refresh_batch_id;
+            }
+            return Ok(Json(preview));
+        }
     };
 
-    // Look up the latest AVANZA batch for replace-candidate metadata
-    let latest_avanza = import_batches::find_latest_by_source(&state.pool, "AVANZA").await?;
-    let replace_candidate_batch_id = latest_avanza.as_ref().map(|b| b.id);
-    let replace_candidate_warning = if replace_candidate_batch_id.is_some() {
-        let count = import_batches::count_by_source(&state.pool, "AVANZA").await?;
-        if count > 1 {
-            replace_candidate_batch_id.map(|id| {
-                format!(
-                    "Multiple Avanza imports found; refreshing batch {id}, others are left untouched"
-                )
-            })
-        } else {
-            None
-        }
+    let excluded = explicit_exclusion.unwrap_or_else(|| default_exclusion(&prepared));
+
+    let mut preview = if let Some(batch_id) = refresh_batch_id {
+        let mut tx = state
+            .pool
+            .begin()
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let context = load_refresh_context_in_tx(&mut tx, batch_id).await?;
+        let plan = build_refresh_plan(&prepared, &context.plan, &context.inputs, &excluded);
+        let closing = context.closing_positions(&plan);
+        refresh_preview(&prepared, &plan, &closing)
     } else {
-        None
-    };
-
-    let ctx = load_plan_context(state).await?;
-    let plan = build_plan(&prepared, &ctx);
-
-    // The Avanza UI defaults to refresh when a prior batch exists, so predict
-    // against that replace candidate; otherwise this first import is an append.
-    let closing = match replace_candidate_batch_id {
-        Some(batch_id) => {
-            let protected = compute_refresh_protected_instrument_ids(&ctx, &plan);
-            closing_convicted(
-                state,
-                &ctx,
-                &plan.new_mapped_rows,
-                GuardMode::Replace {
-                    replace_batch_id: batch_id,
-                    protected_ids: &protected,
-                },
-            )
-            .await?
+        let ctx = load_plan_context(state).await?;
+        let effective = exclude_assets(&prepared, &excluded);
+        let plan = build_plan(&effective, &ctx);
+        let closing = closing_convicted_append(state, &ctx, &plan.new_mapped_rows).await?;
+        let mut preview = append_preview(&prepared, &plan, &closing);
+        preview.excluded = excluded.iter().cloned().collect();
+        if !excluded.is_empty() {
+            preview.assets = append_assets_in_export_order(&prepared, &excluded, preview.assets);
         }
-        None => closing_convicted(state, &ctx, &plan.new_mapped_rows, GuardMode::Append).await?,
+        preview.counts.skipped = skipped_count(&prepared);
+        preview
     };
 
-    Ok(Json(ImportPreview {
-        metadata: Some(PreviewMetadata {
-            title: prepared.header.title.clone(),
-            date_from: prepared.header.date_from.to_string(),
-            date_to: prepared.header.date_to.to_string(),
-        }),
-        counts: counts_dto(&plan),
+    preview.covered_period = prepared.header.covered_period.map(CoveredPeriodDto::from);
+    preview.accounts = prepared.header.accounts.names.into_iter().collect();
+    preview.duplicate_of_batch_id = duplicate_of_batch_id;
+    preview.replace_candidate_batch_id = replace_candidate_batch_id;
+    if let Some(id) = replace_candidate_batch_id {
+        if import_batches::count_by_source(&state.pool, "AVANZA").await? > 1 {
+            preview.replace_candidate_warning = Some(format!(
+                "Multiple Avanza imports found; refreshing batch {id}, others are left untouched"
+            ));
+        }
+    }
+    Ok(Json(preview))
+}
+
+fn append_assets_in_export_order(
+    prepared: &PreparedImport,
+    excluded: &BTreeSet<String>,
+    selected: Vec<AssetGroupDto>,
+) -> Vec<AssetGroupDto> {
+    let mut selected: BTreeMap<_, _> = selected
+        .into_iter()
+        .map(|asset| (asset.asset_key.clone(), asset))
+        .collect();
+    build_plan(prepared, &PlanContext::default())
+        .assets
+        .into_iter()
+        .filter_map(|asset| {
+            if excluded.contains(&asset.asset_key) {
+                Some(AssetGroupDto {
+                    asset_key: asset.asset_key,
+                    name: asset.name,
+                    currency: asset.currency,
+                    default_selected: asset.default_selected,
+                    skipped_reason: asset.skipped_reason,
+                    warnings: asset.warnings.iter().map(row_note_dto).collect(),
+                    errors: asset.errors.iter().map(row_note_dto).collect(),
+                    ..Default::default()
+                })
+            } else {
+                selected.remove(&asset.asset_key)
+            }
+        })
+        .collect()
+}
+
+fn append_preview(
+    prepared: &PreparedImport,
+    plan: &ImportPlan,
+    closing: &[ClosingConvictedPosition],
+) -> ImportPreview {
+    ImportPreview {
+        metadata: Some(preview_metadata(prepared)),
+        counts: counts_dto(plan),
         assets: plan.assets.iter().map(asset_group_dto).collect(),
         already_imported_assets: plan
             .already_imported_assets
@@ -372,103 +449,147 @@ async fn avanza_preview_inner(
             .collect(),
         warnings: plan.warnings.iter().map(row_note_dto).collect(),
         errors: plan.errors.iter().map(row_note_dto).collect(),
-        duplicate_of_batch_id,
-        replace_candidate_batch_id,
-        replace_candidate_warning,
         conviction_close_positions: closing
             .iter()
             .map(ConvictionClosePositionDto::from_position)
             .collect(),
-    }))
+        ..Default::default()
+    }
 }
 
-/// Avanza-specific commit in replace/refresh mode.
+fn refresh_preview(
+    prepared: &PreparedImport,
+    plan: &RefreshPlan,
+    closing: &[ClosingConvictedPosition],
+) -> ImportPreview {
+    let new_instruments = plan.changes.as_ref().map_or_else(
+        |_| Vec::new(),
+        |diff| {
+            let mut seen = BTreeSet::new();
+            diff.inserts
+                .iter()
+                .filter(|insert| {
+                    insert.instrument_id.is_none()
+                        && insert.row.proposed.kind != TransactionKind::Split
+                        && seen.insert(&insert.asset_key)
+                })
+                .map(|insert| new_instrument_dto(&insert.row.instrument))
+                .collect()
+        },
+    );
+    ImportPreview {
+        mode: PreviewMode::Refresh,
+        metadata: Some(preview_metadata(prepared)),
+        counts: PreviewCounts {
+            rows: prepared.counts.rows,
+            buys: prepared.counts.buys,
+            sells: prepared.counts.sells,
+            splits: prepared.counts.splits,
+            dividends: prepared.counts.dividends,
+            skipped: skipped_count(prepared),
+            new_instruments: new_instruments.len(),
+            warnings: plan.warnings.len(),
+            errors: plan.errors.len(),
+        },
+        assets: plan.assets.iter().map(refresh_asset_group_dto).collect(),
+        already_imported_assets: plan
+            .already_imported_assets
+            .iter()
+            .map(refresh_asset_group_dto)
+            .collect(),
+        new_instruments,
+        warnings: plan.warnings.iter().map(row_note_dto).collect(),
+        errors: plan.errors.iter().map(row_note_dto).collect(),
+        excluded: plan.excluded().iter().cloned().collect(),
+        refresh: Some(RefreshPreviewDto::from_plan(plan)),
+        conviction_close_positions: closing
+            .iter()
+            .map(ConvictionClosePositionDto::from_position)
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn preview_metadata(prepared: &PreparedImport) -> PreviewMetadata {
+    PreviewMetadata {
+        title: prepared.header.title.clone(),
+        date_from: prepared.header.date_from.to_string(),
+        date_to: prepared.header.date_to.to_string(),
+    }
+}
+
+fn skipped_count(prepared: &PreparedImport) -> usize {
+    prepared
+        .outcomes
+        .iter()
+        .filter(|outcome| {
+            matches!(
+                outcome,
+                RowOutcome::Skip { .. } | RowOutcome::Excluded { .. }
+            )
+        })
+        .count()
+}
+
 async fn avanza_commit_replace(
     state: &AppState,
     bytes: &[u8],
-    replace_batch_id: i64,
+    batch_id: i64,
     params: &CommitParams,
 ) -> Result<Json<ImportResult>, ApiError> {
-    let hash = raw_file_hash(bytes);
     let prepared =
         parse_avanza(bytes).map_err(|error| ApiError::bad_request(error.code, error.message))?;
+    if let Some(refusal) = refresh_refusal(&ExportScope::from_prepared(&prepared)) {
+        return Err(refresh_refusal_error(refusal));
+    }
 
-    let exclude: BTreeSet<String> = params
-        .exclude
-        .as_deref()
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-        .collect();
-
-    let known = known_asset_keys(&prepared);
-    let unknown: Vec<String> = exclude.difference(&known).cloned().collect();
-
-    let effective = exclude_assets(&prepared, &exclude);
-    let ctx = load_plan_context(state).await?;
-    let plan = build_plan(&effective, &ctx);
-    reject_on_errors(&plan)?;
-
-    let mapped: Vec<MappedRow> = effective
-        .outcomes
-        .iter()
-        .filter_map(|outcome| match outcome {
-            RowOutcome::Mapped(mapped) => Some(mapped.clone()),
-            _ => None,
-        })
-        .collect();
-
-    // Instruments whose old batch rows must be preserved during refresh.
-    // This is intentionally narrower than the user's explicit exclude set:
-    // explicit exclusion removes old batch rows, while already-imported or
-    // mixed assets are protected because their new-file rows may depend on
-    // unmatched old batch rows.
-    let protected_instrument_ids = compute_refresh_protected_instrument_ids(&ctx, &plan);
-
-    let closing = closing_convicted(
+    let excluded = parse_asset_key_set(params.exclude.as_deref());
+    let conviction = conviction_choices(params);
+    let applied = refresh_batch(
         state,
-        &ctx,
-        &plan.new_mapped_rows,
-        GuardMode::Replace {
-            replace_batch_id,
-            protected_ids: &protected_instrument_ids,
+        RefreshRequest {
+            batch_id,
+            hash: &raw_file_hash(bytes),
+            prepared: &prepared,
+            excluded: &excluded,
+            confirm_changes: params
+                .confirm_changes
+                .as_deref()
+                .filter(|token| !token.is_empty()),
+            conviction: &conviction,
         },
     )
     .await?;
-    let conviction_to_other_ids = resolve_conviction_choices(&closing, params)?;
 
-    let batch_id = refresh_batch(
-        state,
-        "AVANZA",
-        replace_batch_id,
-        &hash,
-        &mapped,
-        &protected_instrument_ids,
-        &conviction_to_other_ids,
-    )
-    .await?;
-
-    let mut warnings: Vec<RowNoteDto> = unknown
-        .into_iter()
-        .map(|key| RowNoteDto {
-            row: None,
-            code: "unknown_exclude_key",
-            message: format!("exclude key {key:?} matched no asset"),
-        })
-        .collect();
-
-    // Surface any plan-level fx_warning notes
-    for note in &plan.warnings {
-        if note.code == "missing_fx" {
-            warnings.push(row_note_dto(note));
+    let mut counts = PreviewCounts {
+        rows: applied.inserts.len(),
+        skipped: skipped_count(&prepared),
+        ..Default::default()
+    };
+    let mut new_instruments = BTreeSet::new();
+    for insert in &applied.inserts {
+        match insert.row.proposed.kind {
+            TransactionKind::Buy => counts.buys += 1,
+            TransactionKind::Sell => counts.sells += 1,
+            TransactionKind::Split => counts.splits += 1,
+            TransactionKind::Dividend => counts.dividends += 1,
+        }
+        if insert.instrument_id.is_none() {
+            new_instruments.insert(&insert.asset_key);
         }
     }
+    counts.new_instruments = new_instruments.len();
 
+    let mut warnings = unknown_exclusion_warnings(&prepared, &excluded);
+    warnings.extend(applied.warnings.iter().map(row_note_dto));
+    counts.warnings = warnings.len();
     Ok(Json(ImportResult {
         batch_id,
-        counts: effective_counts(&plan, &plan.new_mapped_rows),
+        rollback_available: false,
+        removed: applied.removed,
+        redated: applied.redated,
+        filled: applied.filled,
+        counts,
         warnings,
     }))
 }
@@ -486,23 +607,12 @@ async fn commit_source(
     let hash = raw_file_hash(bytes);
     let prepared =
         parse(bytes).map_err(|error| ApiError::bad_request(error.code, error.message))?;
-    let exclude: BTreeSet<String> = params
-        .exclude
-        .as_deref()
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-        .collect();
-
-    let known = known_asset_keys(&prepared);
-    let unknown: Vec<String> = exclude.difference(&known).cloned().collect();
+    let exclude = parse_asset_key_set(params.exclude.as_deref());
 
     let effective = exclude_assets(&prepared, &exclude);
     let ctx = load_plan_context(state).await?;
     let plan = build_plan(&effective, &ctx);
-    reject_on_errors(&plan)?;
+    reject_on_errors(&plan.errors)?;
 
     let duplicate = import_batches::find_by_hash(&state.pool, &hash).await?;
     if let Some(existing) = &duplicate {
@@ -521,8 +631,9 @@ async fn commit_source(
         ));
     }
 
-    let closing = closing_convicted(state, &ctx, &plan.new_mapped_rows, GuardMode::Append).await?;
-    let conviction_to_other_ids = resolve_conviction_choices(&closing, params)?;
+    let closing = closing_convicted_append(state, &ctx, &plan.new_mapped_rows).await?;
+    let conviction_to_other_ids =
+        resolve_conviction_choices(&closing, &conviction_choices(params))?;
 
     // Use the already-filtered list from the plan so already-imported
     // rows are not written again on append.
@@ -535,20 +646,30 @@ async fn commit_source(
     )
     .await?;
 
-    let warnings = unknown
-        .into_iter()
+    Ok(Json(ImportResult {
+        batch_id,
+        rollback_available: true,
+        removed: 0,
+        redated: 0,
+        filled: 0,
+        counts: effective_counts(&plan, &plan.new_mapped_rows),
+        warnings: unknown_exclusion_warnings(&prepared, &exclude),
+    }))
+}
+
+fn unknown_exclusion_warnings(
+    prepared: &PreparedImport,
+    excluded: &BTreeSet<String>,
+) -> Vec<RowNoteDto> {
+    let known = known_asset_keys(prepared);
+    excluded
+        .difference(&known)
         .map(|key| RowNoteDto {
             row: None,
             code: "unknown_exclude_key",
             message: format!("exclude key {key:?} matched no asset"),
         })
-        .collect();
-
-    Ok(Json(ImportResult {
-        batch_id,
-        counts: effective_counts(&plan, &plan.new_mapped_rows),
-        warnings,
-    }))
+        .collect()
 }
 
 fn parse_error_preview(error: ParseError, duplicate_of_batch_id: Option<i64>) -> ImportPreview {
@@ -568,9 +689,7 @@ fn parse_error_preview(error: ParseError, duplicate_of_batch_id: Option<i64>) ->
             message: error.message,
         }],
         duplicate_of_batch_id,
-        replace_candidate_batch_id: None,
-        replace_candidate_warning: None,
-        conviction_close_positions: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -598,30 +717,6 @@ pub(crate) async fn load_plan_context(state: &AppState) -> Result<PlanContext, A
         existing_ledgers,
         max_existing_id: transactions::max_id(&state.pool).await?,
     })
-}
-
-fn reject_on_errors(plan: &ImportPlan) -> Result<(), ApiError> {
-    if plan.errors.is_empty() {
-        return Ok(());
-    }
-
-    let first = &plan.errors[0];
-    Err(ApiError::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        first.code,
-        first.message.clone(),
-    )
-    .with_details(serde_json::json!({
-        "errors": plan
-            .errors
-            .iter()
-            .map(|error| serde_json::json!({
-                "row": error.row,
-                "code": error.code,
-                "message": error.message,
-            }))
-            .collect::<Vec<_>>()
-    })))
 }
 
 fn duplicate_conflict(batch_id: i64) -> ApiError {
@@ -684,6 +779,19 @@ fn asset_group_dto(group: &AssetGroup) -> AssetGroupDto {
         warnings: group.warnings.iter().map(row_note_dto).collect(),
         errors: group.errors.iter().map(row_note_dto).collect(),
         is_new_instrument: group.is_new_instrument,
+        has_proposed_change: group.buys + group.sells + group.splits + group.dividends > 0,
+        ..Default::default()
+    }
+}
+
+fn refresh_asset_group_dto(group: &RefreshAssetGroup) -> AssetGroupDto {
+    AssetGroupDto {
+        will_remove: group.counts.will_remove,
+        redated: group.counts.redated,
+        filled: group.counts.filled,
+        kept_out_of_period: group.counts.kept_out_of_period,
+        has_proposed_change: group.has_proposed_change,
+        ..asset_group_dto(&group.asset)
     }
 }
 
@@ -697,54 +805,12 @@ fn new_instrument_dto(key: &InstrumentKey) -> NewInstrumentDto {
     }
 }
 
-fn compute_refresh_protected_instrument_ids(ctx: &PlanContext, plan: &ImportPlan) -> BTreeSet<i64> {
-    ctx.existing_instruments
-        .iter()
-        .filter(|e| {
-            let key = e.asset_key();
-            // Fully already-imported: every row fingerprint-matched the DB
-            if plan
-                .already_imported_assets
-                .iter()
-                .any(|a| a.asset_key == key)
-            {
-                return true;
-            }
-            // Mixed: has new rows AND already-imported rows. The already-imported rows in
-            // `mapped` consume their old counterparts via canonical matching, but old rows
-            // that are NOT in the new CSV (e.g. an old buy that funded an already-imported
-            // sell) would otherwise be deleted, invalidating the ledger.
-            plan.assets.iter().any(|a| {
-                a.asset_key == key
-                    && (a.already_imported_buys
-                        + a.already_imported_sells
-                        + a.already_imported_splits
-                        + a.already_imported_dividends)
-                        > 0
-            })
-        })
-        .map(|e| e.id)
-        .collect()
-}
-
 fn row_note_dto(note: &RowNote) -> RowNoteDto {
     RowNoteDto {
         row: note.row,
         code: note.code,
         message: note.message.clone(),
     }
-}
-
-/// Which commit path the guard is predicting for.
-enum GuardMode<'a> {
-    /// Append: existing ledger plus the import's new rows.
-    Append,
-    /// Avanza refresh: for non-protected instruments the batch's old rows are
-    /// replaced by the import's rows; protected instruments are left untouched.
-    Replace {
-        replace_batch_id: i64,
-        protected_ids: &'a BTreeSet<i64>,
-    },
 }
 
 /// Signed quantity a mapped row contributes to a position (0 for dividends).
@@ -759,42 +825,17 @@ fn mapped_row_quantity(row: &MappedRow) -> i64 {
     domain::validate(&row.proposed).unwrap_or(0)
 }
 
-/// Detect existing convicted open positions the pending import would close.
-///
-/// `new_rows` is always the genuinely-new (not already-imported) mapped set,
-/// `plan.new_mapped_rows`. Predicted quantity is a sum of signed non-dividend
-/// quantities, which equals the derived position because buys/sells/splits are
-/// additive. Refresh distinguishes non-excluded instruments (old batch replaced)
-/// from excluded ones (old rows kept, so only genuinely-new rows are appended);
-/// a "mixed" instrument (already-imported plus new rows) is excluded, so its new
-/// sell is still counted and can close the position.
-async fn closing_convicted(
+/// Detect existing convicted open positions the pending append would close.
+async fn closing_convicted_append(
     state: &AppState,
     ctx: &PlanContext,
     new_rows: &[MappedRow],
-    mode: GuardMode<'_>,
 ) -> Result<Vec<ClosingConvictedPosition>, ApiError> {
     let conviction_by_id: BTreeMap<i64, ConvictionLevel> = instruments::list(&state.pool)
         .await?
         .iter()
         .filter_map(|row| ConvictionLevel::from_db_str(&row.conviction).map(|c| (row.id, c)))
         .collect();
-
-    // For refresh, the batch's own non-dividend rows are the ones being replaced.
-    let batch_net_by_instrument: BTreeMap<i64, i64> = match &mode {
-        GuardMode::Replace {
-            replace_batch_id, ..
-        } => {
-            let mut net = BTreeMap::new();
-            for row in transactions::list_for_batch(&state.pool, *replace_batch_id).await? {
-                if row.kind != "DIVIDEND" {
-                    *net.entry(row.instrument_id).or_insert(0) += row.quantity;
-                }
-            }
-            net
-        }
-        GuardMode::Append => BTreeMap::new(),
-    };
 
     let mut guard_instruments = Vec::new();
     for existing in &ctx.existing_instruments {
@@ -807,22 +848,6 @@ async fn closing_convicted(
             .map(mapped_row_quantity)
             .sum();
 
-        let predicted_quantity = match &mode {
-            GuardMode::Append => predicted_quantity_append(current_quantity, new_contribution),
-            GuardMode::Replace { protected_ids, .. } => {
-                let batch_net = batch_net_by_instrument
-                    .get(&existing.id)
-                    .copied()
-                    .unwrap_or(0);
-                predicted_quantity_replace(
-                    current_quantity,
-                    batch_net,
-                    new_contribution,
-                    protected_ids.contains(&existing.id),
-                )
-            }
-        };
-
         guard_instruments.push(GuardInstrument {
             instrument_id: existing.id,
             asset_key: existing.asset_key(),
@@ -832,103 +857,29 @@ async fn closing_convicted(
                 .copied()
                 .unwrap_or(ConvictionLevel::Other),
             current_quantity,
-            predicted_quantity,
+            predicted_quantity: predicted_quantity_append(current_quantity, new_contribution),
         });
     }
 
     Ok(closing_convicted_positions(&guard_instruments))
 }
 
-fn parse_asset_key_set(raw: &Option<String>) -> BTreeSet<String> {
-    raw.as_deref()
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Validate the user's keep/clear choices against the closing set and return the
-/// instrument ids whose conviction should be cleared to `Other` at commit.
-///
-/// Every closing asset key must be covered by exactly one of keep/clear; an
-/// uncovered key, or a key marked both, rejects the commit. Extra keys that no
-/// longer close a position (e.g. after a re-preview) are ignored.
-fn resolve_conviction_choices(
-    closing: &[ClosingConvictedPosition],
-    params: &CommitParams,
-) -> Result<BTreeSet<i64>, ApiError> {
-    if closing.is_empty() {
-        return Ok(BTreeSet::new());
+fn conviction_choices(params: &CommitParams) -> ConvictionChoices {
+    ConvictionChoices {
+        keep: parse_asset_key_set(params.conviction_keep.as_deref()),
+        to_other: parse_asset_key_set(params.conviction_to_other.as_deref()),
     }
-
-    // Only choices for the currently-closing set matter; keys that no longer
-    // close a position (e.g. after a re-preview) are ignored, including for the
-    // conflict check, so a stale key cannot spuriously reject the commit.
-    let required: BTreeSet<String> = closing
-        .iter()
-        .map(|position| position.asset_key.clone())
-        .collect();
-    let keep: BTreeSet<String> = parse_asset_key_set(&params.conviction_keep)
-        .intersection(&required)
-        .cloned()
-        .collect();
-    let to_other: BTreeSet<String> = parse_asset_key_set(&params.conviction_to_other)
-        .intersection(&required)
-        .cloned()
-        .collect();
-
-    let conflicting: Vec<String> = keep.intersection(&to_other).cloned().collect();
-    if !conflicting.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "conviction_choice_conflict",
-            "an asset key was marked both keep and change-to-other".to_string(),
-        )
-        .with_details(serde_json::json!({ "asset_keys": conflicting })));
-    }
-
-    let covered: BTreeSet<String> = keep.union(&to_other).cloned().collect();
-    let missing: Vec<serde_json::Value> = closing
-        .iter()
-        .filter(|position| !covered.contains(&position.asset_key))
-        .map(|position| {
-            serde_json::json!({
-                "instrument_id": position.instrument_id,
-                "asset_key": position.asset_key,
-                "symbol": position.symbol,
-            })
-        })
-        .collect();
-    if !missing.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "conviction_choice_required",
-            "closing convicted positions require a keep or change-to-other choice".to_string(),
-        )
-        .with_details(serde_json::json!({ "closing_positions": missing })));
-    }
-
-    Ok(closing
-        .iter()
-        .filter(|position| to_other.contains(&position.asset_key))
-        .map(|position| position.instrument_id)
-        .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        compute_refresh_protected_instrument_ids, effective_counts, AssetGroup, ImportPlan,
-    };
+    use super::{effective_counts, AssetGroup, ImportPlan};
     use crate::domain::{ProposedTransaction, TransactionKind};
     use crate::import::core::outcome::InstrumentKey;
     use crate::import::core::outcome::MappedRow;
-    use crate::import::core::plan::{ExistingInstrument, PlanContext, PlanCounts};
+    use crate::import::core::plan::PlanCounts;
     use chrono::NaiveDate;
     use rust_decimal_macros::dec;
-    use std::collections::BTreeMap;
 
     fn dummy_instrument() -> InstrumentKey {
         InstrumentKey {
@@ -1004,135 +955,5 @@ mod tests {
         let counts_with_dividend = effective_counts(&plan, &mapped);
         assert_eq!(counts_with_dividend.rows, 1);
         assert_eq!(counts_with_dividend.dividends, 1);
-    }
-
-    #[test]
-    fn already_imported_assets_are_added_to_excluded_instrument_ids() {
-        let ctx = PlanContext {
-            existing_instruments: vec![ExistingInstrument {
-                id: 42,
-                exchange: "AVANZA".into(),
-                symbol: "US0231351067".into(),
-                currency: "USD".into(),
-                isin: Some("US0231351067".into()),
-            }],
-            existing_ledgers: BTreeMap::new(),
-            max_existing_id: 0,
-        };
-        let plan = ImportPlan {
-            counts: PlanCounts::default(),
-            new_instruments: Vec::new(),
-            assets: Vec::new(),
-            already_imported_assets: vec![AssetGroup {
-                asset_key: "US0231351067".into(),
-                name: "Some Stock".into(),
-                currency: "USD".into(),
-                buys: 0,
-                sells: 0,
-                splits: 0,
-                dividends: 0,
-                already_imported_buys: 0,
-                already_imported_sells: 1,
-                already_imported_splits: 0,
-                already_imported_dividends: 0,
-                default_selected: true,
-                skipped_reason: None,
-                warnings: Vec::new(),
-                errors: Vec::new(),
-                is_new_instrument: false,
-            }],
-            new_mapped_rows: Vec::new(),
-            warnings: Vec::new(),
-            errors: Vec::new(),
-        };
-
-        let excluded = compute_refresh_protected_instrument_ids(&ctx, &plan);
-        assert!(
-            excluded.contains(&42),
-            "instrument in already_imported_assets must be excluded to protect its old batch rows"
-        );
-    }
-
-    #[test]
-    fn mixed_asset_with_already_imported_rows_is_added_to_excluded_instrument_ids() {
-        // Rocket Lab scenario: old batch has buy_old + sell; new CSV shows 1 new buy + same
-        // sell (already-imported). The already-imported sell consumes the old sell via
-        // canonical matching. buy_old has no match and would be deleted, making the sell
-        // invalid. Protection must extend to mixed assets that have already-imported row counts.
-        let ctx = PlanContext {
-            existing_instruments: vec![ExistingInstrument {
-                id: 11,
-                exchange: "AVANZA".into(),
-                symbol: "US7731211089".into(),
-                currency: "USD".into(),
-                isin: Some("US7731211089".into()),
-            }],
-            existing_ledgers: BTreeMap::new(),
-            max_existing_id: 0,
-        };
-        // Mixed asset: 1 new buy, 1 already-imported sell (still in the new CSV)
-        let plan = ImportPlan {
-            counts: PlanCounts::default(),
-            new_instruments: Vec::new(),
-            assets: vec![AssetGroup {
-                asset_key: "US7731211089".into(),
-                name: "Rocket Lab".into(),
-                currency: "USD".into(),
-                buys: 1,
-                sells: 0,
-                splits: 0,
-                dividends: 0,
-                already_imported_buys: 0,
-                already_imported_sells: 1,
-                already_imported_splits: 0,
-                already_imported_dividends: 0,
-                default_selected: true,
-                skipped_reason: None,
-                warnings: Vec::new(),
-                errors: Vec::new(),
-                is_new_instrument: false,
-            }],
-            already_imported_assets: Vec::new(),
-            new_mapped_rows: Vec::new(),
-            warnings: Vec::new(),
-            errors: Vec::new(),
-        };
-
-        let excluded = compute_refresh_protected_instrument_ids(&ctx, &plan);
-        assert!(
-            excluded.contains(&11),
-            "mixed asset with already-imported rows must be excluded to protect old batch rows \
-             that the already-imported sell depends on"
-        );
-    }
-
-    #[test]
-    fn explicitly_excluded_asset_is_not_refresh_protected() {
-        let ctx = PlanContext {
-            existing_instruments: vec![ExistingInstrument {
-                id: 7,
-                exchange: "AVANZA".into(),
-                symbol: "SE0000108656".into(),
-                currency: "SEK".into(),
-                isin: Some("SE0000108656".into()),
-            }],
-            existing_ledgers: BTreeMap::new(),
-            max_existing_id: 0,
-        };
-        let plan = ImportPlan {
-            counts: PlanCounts::default(),
-            new_instruments: Vec::new(),
-            assets: Vec::new(),
-            already_imported_assets: Vec::new(),
-            new_mapped_rows: Vec::new(),
-            warnings: Vec::new(),
-            errors: Vec::new(),
-        };
-
-        let protected = compute_refresh_protected_instrument_ids(&ctx, &plan);
-        assert!(
-            !protected.contains(&7),
-            "explicitly excluded assets must be removed by refresh instead of protected"
-        );
     }
 }

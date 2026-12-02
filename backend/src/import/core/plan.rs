@@ -287,6 +287,16 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     }
 }
 
+/// Determine which export assets are deselected by default, independent of the ledger.
+pub fn default_exclusion(prepared: &PreparedImport) -> BTreeSet<String> {
+    build_plan(prepared, &PlanContext::default())
+        .assets
+        .into_iter()
+        .filter(|asset| !asset.default_selected)
+        .map(|asset| asset.asset_key)
+        .collect()
+}
+
 /// Remove every outcome for any asset whose key is in `exclude`.
 ///
 /// Mapped rows are filtered by their instrument asset key, while Skip/Error
@@ -621,14 +631,14 @@ pub(super) fn ledger_message(error: crate::domain::LedgerError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_plan, ExistingInstrument, PlanContext};
+    use super::{build_plan, default_exclusion, ExistingInstrument, PlanContext};
     use crate::domain::{LedgerTransaction, TransactionKind};
-    use crate::import::core::outcome::RowOutcome;
+    use crate::import::core::outcome::{RowNote, RowOutcome};
     use crate::import::sharesight::adapter::to_prepared;
     use crate::import::sharesight::parser::parse_report;
     use chrono::NaiveDate;
     use rust_decimal_macros::dec;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const BUY_ONLY: &str = concat!(
         "P - All Trades Report between 2025-06-12 and 2026-06-12\n",
@@ -647,6 +657,47 @@ mod tests {
         let report = parse_report(csv.as_bytes()).expect("parses");
         let prepared = to_prepared(&report);
         build_plan(&prepared, &ctx)
+    }
+
+    #[test]
+    fn default_exclusion_keeps_writable_assets_selected() {
+        let report = parse_report(BUY_ONLY.as_bytes()).expect("parses");
+        let mut prepared = to_prepared(&report);
+        prepared.outcomes.extend([
+            RowOutcome::Skip {
+                asset_key: Some("nasdaq:msft".into()),
+                kind_and_date: None,
+                note: RowNote {
+                    row: Some(3),
+                    code: "unsupported_type",
+                    message: "Unsupported transaction".into(),
+                },
+            },
+            RowOutcome::Error {
+                asset_key: Some("nasdaq:error".into()),
+                note: RowNote {
+                    row: Some(4),
+                    code: "invalid_row",
+                    message: "Invalid transaction".into(),
+                },
+            },
+            RowOutcome::Excluded {
+                asset_key: Some("nasdaq:locked".into()),
+                name: None,
+                currency: None,
+                kind_and_date: None,
+                note: RowNote {
+                    row: Some(5),
+                    code: "fractional_fund_excluded",
+                    message: "Fractional quantity".into(),
+                },
+            },
+        ]);
+
+        assert_eq!(
+            default_exclusion(&prepared),
+            BTreeSet::from(["nasdaq:error".into(), "nasdaq:locked".into()])
+        );
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<InstrumentRow>, RepoError> {
     Ok(rows)
 }
 
+pub async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<InstrumentRow>, RepoError> {
+    Ok(sqlx::query_as::<_, InstrumentRow>(LIST_SQL)
+        .fetch_all(conn)
+        .await?)
+}
+
 pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<InstrumentRow>, RepoError> {
     let row = sqlx::query_as::<_, InstrumentRow>(FIND_SQL)
         .bind(id)

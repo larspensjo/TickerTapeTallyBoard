@@ -158,7 +158,42 @@ Multi-currency rules: every transaction stores its native currency; the FX rate 
 ### Sharesight import
 Sharesight's **All Trades Report** exports to XLS/Google Sheets with trade date, type (buy/sell/adjustment), quantity, price, fees, exchange rate, and trade value. Importer parses the export (convert XLS→CSV or parse XLS directly via `calamine` crate), maps rows to ledger transactions, matches/creates instruments, and tags everything with an `import_batch_id` so a bad import can be rolled back atomically. Dividends may need a second report (Taxable Income / dividend report) or manual entry — verify during Phase 0 spike.
 
-TODO: Avanza import rows already parse and count dividends, but dividend rows are not written into the ledger yet. When dividend support lands, route them into the income/gains model instead of leaving them as import-only metadata.
+### Avanza import
+
+Avanza CSV imports write buys, sells, splits and supported dividends to the ledger. A
+refresh updates the latest Avanza batch in place. Its covered period runs from the
+earliest to the latest dated row, including skipped and deselected rows. Refresh
+requires at least one dated row, at least one buy or sell, and the same named
+account on every row.
+
+The export is authoritative inside that period for instruments and transaction
+kinds it contains. The refresh leaves deselected and unmentioned instruments
+untouched and reports in-period rows kept because their kind is absent from the
+export. Hand-entered rows are preserved, and an export row that matches one is
+treated as already recorded and not inserted. Matching imported rows keep their
+IDs and hand edits. An unsettled match can gain settlement fields that are still
+absent.
+
+A buy or sell Avanza moved by up to seven days replaces its old copy only when
+both sides have exactly one candidate. Candidates share an instrument, kind and
+quantity. Their price and source amount must agree, except that an unsettled old
+row in its native currency can pair inside the period. An old copy can be
+removed outside the period only under the strict price and amount rule. The
+preview lists both dates. All other in-period removals, including restated
+dividends, require explicit confirmation.
+
+The preview uses the selected instruments and the chosen mode. Append has its
+own validation and conviction choices. A refresh echoes the deselected set and
+issues a change token for removals, re-dates and settlement fills. The write
+transaction recomputes the token and conviction choices, then applies the
+changes only if the resulting ledgers can be derived.
+
+The import page offers rollback for first imports and appended batches. Refresh
+results hide it, although a direct rollback API call can still remove the whole
+batch. An erroneous removal can be recovered from the launch-time snapshot or
+by refreshing with a full-period export. A fresh export can restore only the rows
+Avanza still lists. Changes to hand-entered transactions, instrument settings and
+imported-row edits made since the snapshot cannot be recovered from those sources.
 
 ### API surface (v1 sketch)
 REST/JSON: `GET/POST /api/transactions`, `GET /api/holdings` (derived), `GET /api/opportunities?window=7d|14d|30d` (held assets' recent share-price change over a backend-resolved window, plus evidence and a rule-based verdict for each fall), `GET /api/instruments`, `GET /api/portfolio/value-history`, `GET /api/instruments/:id/prices` (price history, plus the instrument's running average cost segments over its whole ledger and the open position's current native average), `POST /api/import/sharesight`, `POST /api/prices/refresh`.

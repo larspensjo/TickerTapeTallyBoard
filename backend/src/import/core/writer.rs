@@ -1,92 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
 
 use crate::api::ApiError;
 use crate::db::import_batches;
 use crate::db::instruments::{self, NewInstrument};
-use crate::db::transactions::{self, NewImportTransaction, TransactionRow};
+use crate::db::transactions::{self, NewImportTransaction, SettlementFields};
 use crate::domain;
-use crate::import::core::outcome::{InstrumentKey, MappedRow};
+use crate::import::core::covered_period::RefreshRefusal;
+use crate::import::core::outcome::{InstrumentKey, MappedRow, PreparedImport, RowNote};
+use crate::import::core::refresh_diff::{KeepReason, RefreshDiff, RefreshInsert, RemovalReason};
+use crate::import::core::refresh_plan::build_refresh_plan;
 use crate::import::now_iso8601;
+use crate::import::refresh_inputs::load_refresh_context_in_tx;
+use crate::import::validation::{reject_on_errors, resolve_conviction_choices, ConvictionChoices};
 use crate::state::AppState;
-
-// ---------------------------------------------------------------------------
-// Canonical row key for multiset matching during refresh
-// ---------------------------------------------------------------------------
-
-/// All storable fields of an imported transaction, used to identify
-/// unchanged rows across full-history refresh imports.
-///
-/// Decimal fields are represented as the same string produced by `.to_string()`
-/// at insert time, ensuring round-trip consistency with SQLite text storage.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct CanonicalRow {
-    instrument_id: i64,
-    kind: String,
-    trade_date: String,
-    quantity: i64,
-    price: Option<String>,
-    dividend_per_share: Option<String>,
-    currency: Option<String>,
-    fx_rate_to_base: Option<String>,
-    brokerage: Option<String>,
-    brokerage_currency: Option<String>,
-    source_value: Option<String>,
-    source_currency: Option<String>,
-    note: Option<String>,
-}
-
-fn canonical_from_db(row: &TransactionRow) -> CanonicalRow {
-    CanonicalRow {
-        instrument_id: row.instrument_id,
-        kind: row.kind.clone(),
-        trade_date: row.trade_date.clone(),
-        quantity: row.quantity,
-        price: row.price.clone(),
-        dividend_per_share: row.dividend_per_share.clone(),
-        currency: row.currency.clone(),
-        fx_rate_to_base: row.fx_rate_to_base.clone(),
-        brokerage: row.brokerage.clone(),
-        brokerage_currency: row.brokerage_currency.clone(),
-        source_value: row.source_value.clone(),
-        source_currency: row.source_currency.clone(),
-        note: row.note.clone(),
-    }
-}
-
-fn canonical_from_mapped(
-    row: &MappedRow,
-    instrument_id: i64,
-) -> Result<CanonicalRow, domain::ValidationError> {
-    let signed = domain::validate(&row.proposed)?;
-    let quantity_to_store = if row.proposed.kind == domain::TransactionKind::Dividend {
-        row.proposed.quantity
-    } else {
-        signed
-    };
-    let brokerage_currency = row.proposed.brokerage_base.map(|_| "SEK".to_string());
-
-    Ok(CanonicalRow {
-        instrument_id,
-        kind: row.proposed.kind.as_db_str().to_string(),
-        trade_date: row.proposed.trade_date.format("%Y-%m-%d").to_string(),
-        quantity: quantity_to_store,
-        price: row.proposed.price.map(|d| d.to_string()),
-        dividend_per_share: row.proposed.dividend_per_share.map(|d| d.to_string()),
-        currency: row.proposed.currency.clone(),
-        fx_rate_to_base: row.proposed.fx_rate_to_base.map(|d| d.to_string()),
-        brokerage: row.proposed.brokerage_base.map(|d| d.to_string()),
-        brokerage_currency,
-        source_value: row.source_value.map(|d| d.to_string()),
-        source_currency: row.source_currency.clone(),
-        note: row.note.clone(),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Instrument resolution helpers
-// ---------------------------------------------------------------------------
 
 fn identity_conflict(isin: &str, symbol: &str) -> ApiError {
     ApiError::new(
@@ -108,8 +36,7 @@ async fn resolve_buy_sell_instrument(
         match (by_isin, by_symbol) {
             (Some(isin_row), Some(symbol_row)) if isin_row.id != symbol_row.id => {
                 crate::engine_error!(
-                    "import [{source}]: identity conflict isin={} symbol={}",
-                    isin,
+                    "import [{source}]: identity conflict isin={isin} symbol={}",
                     key.symbol
                 );
                 return Err(identity_conflict(isin, &key.symbol));
@@ -123,8 +50,7 @@ async fn resolve_buy_sell_instrument(
                 Some(stored) if stored.eq_ignore_ascii_case(isin) => return Ok(row.id),
                 Some(_) => {
                     crate::engine_error!(
-                        "import [{source}]: identity conflict isin={} symbol={}",
-                        isin,
+                        "import [{source}]: identity conflict isin={isin} symbol={}",
                         key.symbol
                     );
                     return Err(identity_conflict(isin, &key.symbol));
@@ -186,7 +112,7 @@ async fn resolve_split_instrument(
 async fn resolve_instruments_for_mapped_rows(
     conn: &mut sqlx::sqlite::SqliteConnection,
     source: &str,
-    mapped: &[MappedRow],
+    mapped: &[&MappedRow],
 ) -> Result<(BTreeMap<String, i64>, BTreeMap<i64, String>), ApiError> {
     let mut id_by_asset_key: BTreeMap<String, i64> = BTreeMap::new();
     let mut key_by_instrument_id: BTreeMap<i64, String> = BTreeMap::new();
@@ -269,45 +195,17 @@ pub async fn write_batch(
 
     let batch_id = import_batches::insert_in_tx(&mut tx, source, &now_iso8601(), hash).await?;
 
-    let (id_by_asset_key, mut key_by_instrument_id) =
-        resolve_instruments_for_mapped_rows(&mut tx, source, mapped).await?;
+    let mapped_refs: Vec<_> = mapped.iter().collect();
+    let (id_by_asset_key, key_by_instrument_id) =
+        resolve_instruments_for_mapped_rows(&mut tx, source, &mapped_refs).await?;
 
     let mut affected: BTreeSet<i64> = BTreeSet::new();
 
     for row in mapped {
         let instrument_id = id_by_asset_key[&row.instrument.asset_key()];
-        key_by_instrument_id
-            .entry(instrument_id)
-            .or_insert_with(|| row.instrument.asset_key());
         affected.insert(instrument_id);
 
-        let signed = domain::validate(&row.proposed).map_err(ApiError::from)?;
-        let quantity_to_store = if row.proposed.kind == domain::TransactionKind::Dividend {
-            row.proposed.quantity
-        } else {
-            signed
-        };
-        let brokerage_currency = row.proposed.brokerage_base.map(|_| "SEK".to_string());
-        transactions::insert_in_tx(
-            &mut tx,
-            &NewImportTransaction {
-                instrument_id,
-                kind: row.proposed.kind,
-                trade_date: row.proposed.trade_date,
-                quantity: quantity_to_store,
-                price: row.proposed.price,
-                dividend_per_share: row.proposed.dividend_per_share,
-                currency: row.proposed.currency.clone(),
-                fx_rate_to_base: row.proposed.fx_rate_to_base,
-                brokerage: row.proposed.brokerage_base,
-                brokerage_currency,
-                source_value: row.source_value,
-                source_currency: row.source_currency.clone(),
-                note: row.note.clone(),
-                import_batch_id: batch_id,
-            },
-        )
-        .await?;
+        insert_mapped_row(&mut tx, batch_id, instrument_id, row).await?;
     }
 
     derive_affected_ledgers(&mut tx, source, &affected, &key_by_instrument_id).await?;
@@ -332,24 +230,74 @@ async fn apply_conviction_to_other(
     Ok(())
 }
 
-/// Atomically replace the transaction set of an existing Avanza import batch
-/// in place, preserving unchanged rows by id and updating batch metadata.
-///
-/// The `expected_batch_id` must be the latest live AVANZA batch; if a newer
-/// AVANZA batch appeared between preview and commit, the call returns a
-/// `replace_candidate_changed` conflict rather than refreshing the wrong batch.
-/// Asset groups the user deselected are excluded from `mapped` but still
-/// exist in the old batch. Pass their instrument IDs here so `refresh_batch`
-/// leaves those rows untouched instead of deleting them.
-pub async fn refresh_batch(
+async fn insert_mapped_row(
+    tx: &mut sqlx::SqliteConnection,
+    batch_id: i64,
+    instrument_id: i64,
+    row: &MappedRow,
+) -> Result<(), ApiError> {
+    let signed = domain::validate(&row.proposed).map_err(ApiError::from)?;
+    let quantity_to_store = if row.proposed.kind == domain::TransactionKind::Dividend {
+        row.proposed.quantity
+    } else {
+        signed
+    };
+    let brokerage_currency = row.proposed.brokerage_base.map(|_| "SEK".to_string());
+    transactions::insert_in_tx(
+        tx,
+        &NewImportTransaction {
+            instrument_id,
+            kind: row.proposed.kind,
+            trade_date: row.proposed.trade_date,
+            quantity: quantity_to_store,
+            price: row.proposed.price,
+            dividend_per_share: row.proposed.dividend_per_share,
+            currency: row.proposed.currency.clone(),
+            fx_rate_to_base: row.proposed.fx_rate_to_base,
+            brokerage: row.proposed.brokerage_base,
+            brokerage_currency,
+            source_value: row.source_value,
+            source_currency: row.source_currency.clone(),
+            note: row.note.clone(),
+            import_batch_id: batch_id,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) struct RefreshRequest<'a> {
+    pub batch_id: i64,
+    pub hash: &'a str,
+    pub prepared: &'a PreparedImport,
+    pub excluded: &'a BTreeSet<String>,
+    pub confirm_changes: Option<&'a str>,
+    pub conviction: &'a ConvictionChoices,
+}
+
+pub(crate) struct AppliedRefresh {
+    pub inserts: Vec<RefreshInsert>,
+    pub warnings: Vec<RowNote>,
+    pub removed: usize,
+    pub redated: usize,
+    pub filled: usize,
+}
+
+pub(crate) fn refresh_refusal_error(refusal: RefreshRefusal) -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        refusal.code(),
+        refusal.message(),
+    )
+}
+
+/// Apply the previewed Avanza changes to the latest batch in a single write.
+pub(crate) async fn refresh_batch(
     state: &AppState,
-    source: &str,
-    expected_batch_id: i64,
-    hash: &str,
-    mapped: &[MappedRow],
-    excluded_instrument_ids: &BTreeSet<i64>,
-    conviction_to_other_ids: &BTreeSet<i64>,
-) -> Result<i64, ApiError> {
+    request: RefreshRequest<'_>,
+) -> Result<AppliedRefresh, ApiError> {
+    let source = "AVANZA";
+    let expected_batch_id = request.batch_id;
     // Pre-check: verify expected_batch_id is still the latest live batch for this source.
     let latest = import_batches::find_latest_by_source(&state.pool, source).await?;
     let latest_id = match latest.as_ref().map(|b| b.id) {
@@ -389,7 +337,7 @@ pub async fn refresh_batch(
 
     let mut tx = state
         .pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
 
@@ -432,129 +380,131 @@ pub async fn refresh_batch(
         })));
     }
 
-    // Snapshot old batch transactions (ordered by trade_date, id)
-    let old_rows = transactions::list_for_batch_in_tx(&mut tx, expected_batch_id).await?;
-    let old_instrument_ids: BTreeSet<i64> = old_rows.iter().map(|r| r.instrument_id).collect();
+    let context = load_refresh_context_in_tx(&mut tx, expected_batch_id).await?;
+    let plan = build_refresh_plan(
+        request.prepared,
+        &context.plan,
+        &context.inputs,
+        request.excluded,
+    );
+    let diff = plan
+        .changes
+        .as_ref()
+        .map_err(|&refusal| refresh_refusal_error(refusal))?;
+    check_change_token(diff, request.confirm_changes)?;
+    reject_on_errors(&plan.errors)?;
+    let closing = context.closing_positions(&plan);
+    let conviction_to_other = resolve_conviction_choices(&closing, request.conviction)?;
+    let diff = plan.changes.map_err(refresh_refusal_error)?;
 
-    // Resolve instruments for new mapped rows
-    let (id_by_asset_key, mut key_by_instrument_id) =
-        resolve_instruments_for_mapped_rows(&mut tx, source, mapped).await?;
+    apply_refresh_diff(&mut tx, expected_batch_id, source, &diff).await?;
+    apply_conviction_to_other(&mut tx, &conviction_to_other).await?;
+    import_batches::update_metadata_in_tx(&mut tx, expected_batch_id, &now_iso8601(), request.hash)
+        .await?;
 
-    // Record asset keys for old instrument ids that may not appear in new rows
-    for &id in &old_instrument_ids {
-        key_by_instrument_id
-            .entry(id)
-            .or_insert_with(|| id.to_string());
-    }
+    tx.commit()
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
 
-    // Build canonical-key → sorted old ids (ascending) for multiset matching
-    let mut old_by_canonical: BTreeMap<CanonicalRow, VecDeque<i64>> = BTreeMap::new();
-    for row in &old_rows {
-        let key = canonical_from_db(row);
-        old_by_canonical.entry(key).or_default().push_back(row.id);
-    }
-    for ids in old_by_canonical.values_mut() {
-        let mut v: Vec<i64> = ids.drain(..).collect();
-        v.sort_unstable();
-        *ids = v.into_iter().collect();
-    }
-
-    // Match new mapped rows against old canonical keys
-    let mut to_insert: Vec<(&MappedRow, i64)> = Vec::new();
-
-    for row in mapped {
-        let instrument_id = id_by_asset_key[&row.instrument.asset_key()];
-
-        let canonical = canonical_from_mapped(row, instrument_id).map_err(ApiError::from)?;
-
-        // Only treat the new row as preserved when an unconsumed old id remains
-        // for this canonical key. If the new file contains more identical
-        // canonical rows than the old batch, the surplus rows are inserted.
-        let preserved = old_by_canonical
-            .get_mut(&canonical)
-            .and_then(|ids| ids.pop_front())
-            .is_some();
-        if !preserved {
-            to_insert.push((row, instrument_id));
-        }
-    }
-
-    // Build the set of row IDs belonging to excluded instruments; these must
-    // be preserved even when they have no match in the new mapped rows.
-    let excluded_row_ids: BTreeSet<i64> = old_rows
+    let removed = diff.removals.len();
+    let redated = diff
+        .removals
         .iter()
-        .filter(|r| excluded_instrument_ids.contains(&r.instrument_id))
-        .map(|r| r.id)
-        .collect();
+        .filter(|removal| matches!(removal.reason, RemovalReason::Redated { .. }))
+        .count();
+    let filled = diff.fills.len();
+    let kept = diff.kept.len();
+    let inserted = diff.inserts.len();
+    let confirmed = removed - redated;
+    let kept_out_of_scope = [
+        KeepReason::Deselected,
+        KeepReason::Unmentioned,
+        KeepReason::AbsentKind,
+        KeepReason::OutOfPeriod,
+    ]
+    .iter()
+    .map(|reason| diff.kept_counts.get(reason).copied().unwrap_or_default())
+    .sum::<usize>();
+    let period = plan
+        .scope
+        .period
+        .expect("successful refresh has a covered period");
+    crate::engine_info!(
+        "Avanza refresh batch={expected_batch_id} period={}..{} kept={kept} inserted={inserted} removed={removed} redated={redated} confirmed={confirmed} filled={filled} kept_out_of_scope={kept_out_of_scope}",
+        period.first,
+        period.last,
+    );
 
-    // Delete old rows that have no match in the new import, except for rows
-    // belonging to excluded instruments (user deselected them; leave as-is).
-    let ids_to_delete: Vec<i64> = old_by_canonical
-        .values()
-        .flatten()
-        .copied()
-        .filter(|id| !excluded_row_ids.contains(id))
-        .collect();
-    for id in ids_to_delete {
-        transactions::delete_by_id_in_tx(&mut tx, id).await?;
+    Ok(AppliedRefresh {
+        inserts: diff.inserts,
+        warnings: plan.warnings,
+        removed,
+        redated,
+        filled,
+    })
+}
+
+fn check_change_token(diff: &RefreshDiff, confirmed: Option<&str>) -> Result<(), ApiError> {
+    match (diff.change_token().as_deref(), confirmed) {
+        (Some(_), None) => Err(ApiError::conflict(
+            "refresh_changes_unconfirmed",
+            "Confirm the proposed refresh changes before committing.",
+        )),
+        (expected, supplied) if expected != supplied => Err(ApiError::conflict(
+            "refresh_changes_changed",
+            "The proposed refresh changes have changed. Preview the export again.",
+        )),
+        _ => Ok(()),
     }
+}
 
-    // Insert genuinely new rows
-    for (row, instrument_id) in to_insert {
-        let signed = domain::validate(&row.proposed).map_err(ApiError::from)?;
-        let quantity_to_store = if row.proposed.kind == domain::TransactionKind::Dividend {
-            row.proposed.quantity
-        } else {
-            signed
-        };
-        let brokerage_currency = row.proposed.brokerage_base.map(|_| "SEK".to_string());
-        transactions::insert_in_tx(
-            &mut tx,
-            &NewImportTransaction {
-                instrument_id,
-                kind: row.proposed.kind,
-                trade_date: row.proposed.trade_date,
-                quantity: quantity_to_store,
-                price: row.proposed.price,
-                dividend_per_share: row.proposed.dividend_per_share,
-                currency: row.proposed.currency.clone(),
-                fx_rate_to_base: row.proposed.fx_rate_to_base,
-                brokerage: row.proposed.brokerage_base,
-                brokerage_currency,
-                source_value: row.source_value,
-                source_currency: row.source_currency.clone(),
-                note: row.note.clone(),
-                import_batch_id: expected_batch_id,
+async fn apply_refresh_diff(
+    tx: &mut sqlx::SqliteConnection,
+    batch_id: i64,
+    source: &str,
+    diff: &RefreshDiff,
+) -> Result<(), ApiError> {
+    let mapped: Vec<_> = diff.inserts.iter().map(|insert| &insert.row).collect();
+    let (id_by_asset_key, mut affected) =
+        resolve_instruments_for_mapped_rows(tx, source, &mapped).await?;
+
+    for removal in &diff.removals {
+        let row = &removal.row.0;
+        transactions::delete_batch_row_in_tx(tx, batch_id, row.ledger.id).await?;
+        affected.insert(row.instrument_id, removal.asset_key.clone());
+    }
+    for fill in &diff.fills {
+        let row = &fill.row.0;
+        transactions::fill_settlement_in_tx(
+            tx,
+            batch_id,
+            row.ledger.id,
+            SettlementFields {
+                fx_rate_to_base: fill.fx_rate_to_base,
+                source_value: fill.source_value,
+                source_currency: fill.source_currency.as_deref(),
+                brokerage: fill.brokerage,
+                brokerage_currency: fill.brokerage_currency.as_deref(),
             },
         )
         .await?;
+        affected.insert(row.instrument_id, fill.asset_key.clone());
+    }
+    for insert in &diff.inserts {
+        let instrument_id = id_by_asset_key[&insert.row.instrument.asset_key()];
+        if insert.instrument_id.is_some_and(|id| id != instrument_id) {
+            return Err(ApiError::conflict(
+                "refresh_changes_changed",
+                "The instrument for a proposed refresh row has changed. Preview the export again.",
+            ));
+        }
+        insert_mapped_row(tx, batch_id, instrument_id, &insert.row).await?;
     }
 
-    // Update batch metadata in place (hash and timestamp)
-    import_batches::update_metadata_in_tx(&mut tx, expected_batch_id, &now_iso8601(), hash).await?;
-
-    // Re-derive ledgers for all affected instruments (union of old and new),
-    // excluding instruments the user deselected — their rows were preserved
-    // untouched, so their ledger state is unchanged and needs no validation.
-    let new_instrument_ids: BTreeSet<i64> = id_by_asset_key.values().copied().collect();
-    let all_affected: BTreeSet<i64> = old_instrument_ids
-        .union(&new_instrument_ids)
-        .copied()
-        .filter(|id| !excluded_instrument_ids.contains(id))
-        .collect();
-
-    for &instrument_id in &all_affected {
-        let ledger = transactions::ledger_for_instrument_in_tx(&mut tx, instrument_id).await?;
+    for (instrument_id, asset_key) in affected {
+        let ledger = transactions::ledger_for_instrument_in_tx(tx, instrument_id).await?;
         if let Err(error) = domain::derive_position(&ledger) {
-            let asset_key = key_by_instrument_id
-                .get(&instrument_id)
-                .cloned()
-                .unwrap_or_else(|| instrument_id.to_string());
-            crate::engine_error!(
-                "import refresh_batch [{source}]: derive_position failed for asset={asset_key} error={error:?}"
-            );
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
+            return Err(ApiError::conflict(
                 "refresh_would_invalidate_ledger",
                 format!(
                     "refresh would invalidate ledger for {asset_key}: {}",
@@ -568,14 +518,5 @@ pub async fn refresh_batch(
             })));
         }
     }
-
-    // Clear conviction to OTHER for the chosen instruments in the same
-    // transaction as the refresh. Import rollback never touches conviction.
-    apply_conviction_to_other(&mut tx, conviction_to_other_ids).await?;
-
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-
-    Ok(expected_batch_id)
+    Ok(())
 }

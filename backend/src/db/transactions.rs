@@ -23,10 +23,6 @@ const ALL_FOR_HOLDINGS_SQL: &str =
     "SELECT id, instrument_id, type, trade_date, quantity, price, dividend_per_share, currency, \
     fx_rate_to_base, brokerage, brokerage_currency, source_value, source_currency, \
     note, import_batch_id FROM transactions ORDER BY instrument_id, trade_date, id";
-const LIST_FOR_BATCH_SQL: &str =
-    "SELECT id, instrument_id, type, trade_date, quantity, price, dividend_per_share, currency, \
-    fx_rate_to_base, brokerage, brokerage_currency, source_value, source_currency, \
-    note, import_batch_id FROM transactions WHERE import_batch_id = ? ORDER BY trade_date, id";
 const INSERT_SQL: &str = "INSERT INTO transactions \
              (instrument_id, type, trade_date, quantity, price, dividend_per_share, currency, fx_rate_to_base, \
         brokerage, brokerage_currency, source_value, source_currency, note, import_batch_id) \
@@ -53,7 +49,6 @@ const REPLACE_SQL: &str = "UPDATE transactions SET instrument_id = ?, type = ?, 
 const INSTRUMENT_IDS_FOR_BATCH_SQL: &str =
     "SELECT DISTINCT instrument_id FROM transactions WHERE import_batch_id = ?";
 const DELETE_BATCH_SQL: &str = "DELETE FROM transactions WHERE import_batch_id = ?";
-const DELETE_BY_ID_SQL: &str = "DELETE FROM transactions WHERE id = ?";
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct TransactionRow {
@@ -292,36 +287,56 @@ pub async fn delete_batch_in_tx(
     Ok(result.rows_affected())
 }
 
-/// All transactions belonging to one import batch, ordered `(trade_date, id)`.
-pub async fn list_for_batch_in_tx(
+/// Delete a single transaction only if it belongs to the refreshed batch.
+pub async fn delete_batch_row_in_tx(
     conn: &mut SqliteConnection,
     batch_id: i64,
-) -> Result<Vec<TransactionRow>, RepoError> {
-    let rows = sqlx::query_as::<_, TransactionRow>(LIST_FOR_BATCH_SQL)
-        .bind(batch_id)
-        .fetch_all(&mut *conn)
-        .await?;
-    Ok(rows)
-}
-
-pub async fn list_for_batch(
-    pool: &SqlitePool,
-    batch_id: i64,
-) -> Result<Vec<TransactionRow>, RepoError> {
-    let rows = sqlx::query_as::<_, TransactionRow>(LIST_FOR_BATCH_SQL)
-        .bind(batch_id)
-        .fetch_all(pool)
-        .await?;
-    Ok(rows)
-}
-
-/// Delete a single transaction by id inside a caller-managed transaction.
-/// Uses static SQL; callers loop over ids rather than building a dynamic IN clause.
-pub async fn delete_by_id_in_tx(conn: &mut SqliteConnection, id: i64) -> Result<(), RepoError> {
-    sqlx::query(DELETE_BY_ID_SQL)
+    id: i64,
+) -> Result<(), RepoError> {
+    let result = sqlx::query("DELETE FROM transactions WHERE id = ? AND import_batch_id = ?")
         .bind(id)
-        .execute(&mut *conn)
+        .bind(batch_id)
+        .execute(conn)
         .await?;
+    if result.rows_affected() == 0 {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
+    Ok(())
+}
+
+pub struct SettlementFields<'a> {
+    pub fx_rate_to_base: Decimal,
+    pub source_value: Option<Decimal>,
+    pub source_currency: Option<&'a str>,
+    pub brokerage: Option<Decimal>,
+    pub brokerage_currency: Option<&'a str>,
+}
+
+/// Fill absent settlement fields without overwriting hand edits.
+pub async fn fill_settlement_in_tx(
+    conn: &mut SqliteConnection,
+    batch_id: i64,
+    id: i64,
+    fields: SettlementFields<'_>,
+) -> Result<(), RepoError> {
+    let result = sqlx::query(
+        "UPDATE transactions SET fx_rate_to_base = ?, \
+         source_value = COALESCE(source_value, ?), source_currency = COALESCE(source_currency, ?), \
+         brokerage = COALESCE(brokerage, ?), brokerage_currency = COALESCE(brokerage_currency, ?) \
+         WHERE id = ? AND import_batch_id = ? AND fx_rate_to_base IS NULL",
+    )
+    .bind(fields.fx_rate_to_base.to_string())
+    .bind(fields.source_value.map(|value| value.to_string()))
+    .bind(fields.source_currency)
+    .bind(fields.brokerage.map(|value| value.to_string()))
+    .bind(fields.brokerage_currency)
+    .bind(id)
+    .bind(batch_id)
+    .execute(conn)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
     Ok(())
 }
 

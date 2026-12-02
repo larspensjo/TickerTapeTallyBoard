@@ -5,6 +5,7 @@ pub mod core;
 pub mod refresh_inputs;
 pub mod sharesight;
 pub mod text;
+pub(crate) mod validation;
 
 /// Lowercase hex SHA-256 of the raw file bytes, used as `raw_file_hash`.
 pub fn raw_file_hash(bytes: &[u8]) -> String {

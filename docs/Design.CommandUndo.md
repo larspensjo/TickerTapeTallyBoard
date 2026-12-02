@@ -23,6 +23,8 @@ batch only if the remaining ledger still derives. A general command system shoul
 make that pattern reusable for manual transactions, edits, deletes, future price
 refreshes, and other mutation workflows.
 
+An Avanza refresh commit is not undoable from the import page. See “An Avanza Refresh Is Authoritative Only For The Period Its Export Covers” in the [decision log](DecisionLog.md).
+
 ## 2. Current Shape
 
 Relevant existing behavior:

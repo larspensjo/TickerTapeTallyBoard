@@ -5,7 +5,7 @@
 //! commit would drive a currently-open convicted position to zero, the import
 //! flow blocks until the user chooses to keep the conviction or clear it to
 //! `Other`. This module only decides *which* instruments are in that state; the
-//! API layer computes the current/predicted quantities and applies the choice.
+//! caller supplies the current and predicted quantities.
 
 use std::collections::BTreeSet;
 
@@ -33,23 +33,6 @@ pub fn predicted_quantity_append(current: i64, new_contribution: i64) -> i64 {
 /// Predicted position after applying the refresh diff.
 pub fn predicted_quantity_from_ledger(ledger: &[LedgerTransaction]) -> i64 {
     net_quantity(ledger)
-}
-
-/// Predicted position after an Avanza refresh commit.
-///
-/// A non-excluded instrument has its old batch rows replaced, so its batch net
-/// is removed before adding the new rows. An excluded instrument keeps its old
-/// batch rows (deselected, fully-already-imported, or mixed), so refresh only
-/// appends its genuinely-new rows — the batch net is not removed. In both cases
-/// `new_contribution` is the sum of the genuinely-new rows for the instrument.
-pub fn predicted_quantity_replace(
-    current: i64,
-    batch_net: i64,
-    new_contribution: i64,
-    excluded: bool,
-) -> i64 {
-    let removed = if excluded { 0 } else { batch_net };
-    current - removed + new_contribution
 }
 
 /// One existing instrument, reduced to the inputs the guard needs.
@@ -181,19 +164,5 @@ mod tests {
     fn append_prediction_adds_new_rows() {
         assert_eq!(super::predicted_quantity_append(5, -5), 0);
         assert_eq!(super::predicted_quantity_append(5, 3), 8);
-    }
-
-    #[test]
-    fn replace_prediction_removes_batch_net_only_when_not_excluded() {
-        // Non-excluded: old batch rows are replaced by the new content.
-        // buy 5 in the batch, new content is buy 5 + sell 5 -> net 0.
-        assert_eq!(super::predicted_quantity_replace(5, 5, 0, false), 0);
-
-        // Mixed instrument is excluded (old rows kept), so refresh only appends
-        // its genuinely-new rows: buy 5 today, refresh adds a new sell 5 -> 0.
-        assert_eq!(super::predicted_quantity_replace(5, 5, -5, true), 0);
-
-        // Deselected instrument: excluded, no new rows -> unchanged.
-        assert_eq!(super::predicted_quantity_replace(5, 5, 0, true), 5);
     }
 }

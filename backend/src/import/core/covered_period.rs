@@ -109,6 +109,14 @@ impl RefreshRefusal {
             Self::AccountUnclear => "refresh_account_unclear",
         }
     }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoDatedRows => "A refresh requires an export with dated rows.",
+            Self::NoTrades => "A refresh requires an export with at least one buy or sell.",
+            Self::AccountUnclear => "Every row in a refresh export must name the same account.",
+        }
+    }
 }
 
 pub fn refresh_refusal(scope: &ExportScope) -> Option<RefreshRefusal> {
