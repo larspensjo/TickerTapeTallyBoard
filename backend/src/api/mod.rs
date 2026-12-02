@@ -455,6 +455,38 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "fixed by the import ignore list"]
+    async fn demo_mode_rejects_ignore_list_changes() {
+        let state = crate::state::AppState::for_tests()
+            .await
+            .with_mode(crate::config::Mode::Demo);
+        let uri = "/api/import/avanza/ignore-list/SE0000000002";
+
+        for (method, body) in [
+            ("PUT", json!({"name": "Synthetic Index Fund"})),
+            ("DELETE", Value::Null),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request should build");
+            let response = router(state.clone())
+                .oneshot(request)
+                .await
+                .expect("request should complete");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body should be readable");
+            let body: Value = serde_json::from_slice(&body).expect("body should be JSON");
+            assert_eq!(body["error"]["code"], "demo_read_only", "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
     async fn unmatched_api_routes_return_documented_not_found_errors() {
         let fixture = static_assets::tests::StaticFixture::new();
         let state = crate::state::AppState::for_tests().await;

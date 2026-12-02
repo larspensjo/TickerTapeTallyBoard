@@ -3,6 +3,8 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use ticker_tape_tally_board_backend::{api, db, import::raw_file_hash, state::AppState};
 use tower::ServiceExt;
+#[path = "import_api/avanza_ignore_list.rs"]
+mod avanza_ignore_list;
 #[path = "import_api/avanza_refresh.rs"]
 mod avanza_refresh;
 #[path = "import_api/avanza_refresh_covered_period.rs"]
