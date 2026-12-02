@@ -802,11 +802,30 @@ export interface ImportAssetGroup {
   warnings: ImportRowNote[];
   errors: ImportRowNote[];
   is_new_instrument: boolean;
+  can_ignore: boolean;
   will_remove: number;
   redated: number;
   filled: number;
   kept_out_of_period: number;
   has_proposed_change: boolean;
+}
+
+export interface ImportIgnoreEntry {
+  isin: string;
+  name: string;
+  ignored_on: string;
+}
+
+export interface ImportIgnoredSecurity extends ImportIgnoreEntry {
+  asset_keys: string[];
+  rows_after_ignored: number;
+  has_ledger_rows: boolean;
+  default_selected: boolean;
+  skipped_reason: string | null;
+}
+
+export interface ImportUnignoreResult {
+  removed: boolean;
 }
 
 export interface ConvictionClosePosition {
@@ -865,6 +884,7 @@ export interface ImportPreview {
   counts: ImportCounts;
   assets: ImportAssetGroup[];
   already_imported_assets: ImportAssetGroup[];
+  ignored: ImportIgnoredSecurity[];
   new_instruments: ImportNewInstrument[];
   warnings: ImportRowNote[];
   errors: ImportRowNote[];

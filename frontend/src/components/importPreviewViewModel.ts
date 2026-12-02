@@ -50,6 +50,31 @@ export function selectionExclusions(
   return Object.keys(selected).filter((key) => selected[key] === false);
 }
 
+export function excludeForRequest(
+  _preview: ImportPreview,
+  _selected: Record<string, boolean>,
+): string[] {
+  throw new Error("not implemented");
+}
+
+interface IgnoredLine {
+  count: number;
+  entries: {
+    isin: string;
+    name: string;
+    ignoredOn: string;
+    flags: { label: string; tone: "warning" | "muted" }[];
+  }[];
+}
+
+export function ignoredLine(_preview: ImportPreview): IgnoredLine {
+  throw new Error("not implemented");
+}
+
+export function canMarkIgnored(_asset: ImportAssetGroup): boolean {
+  throw new Error("not implemented");
+}
+
 export function previewMatchesSelection(
   preview: ImportPreview,
   selected: Record<string, boolean>,
@@ -161,6 +186,10 @@ export function changeConfirmation(
     return undefined;
   }
   return preview.refresh?.change_token ?? undefined;
+}
+
+export function avanzaCommitBlockedReason(_state: State): string | null {
+  throw new Error("not implemented");
 }
 
 export function commitBlockedReason(

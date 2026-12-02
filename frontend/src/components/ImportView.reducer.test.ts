@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConvictionClosePosition, ImportPreview } from "../api/types";
 import {
+  ignoredSecurity,
   importAsset,
   importPreview,
   importResult,
@@ -420,6 +421,243 @@ describe("importReducer", () => {
       { type: "reset" },
     );
     expect(reset).toEqual(INITIAL_STATE);
+  });
+});
+
+describe("Avanza ignore list reducer", () => {
+  const stockKey = "US0000000001";
+  const fundKey = "se0000000002";
+  const lockedKey = "LU0000000004";
+  const fileName = "synthetic-trades.csv";
+
+  function ready(preview: ImportPreview) {
+    return importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview,
+      fileName,
+    });
+  }
+
+  // Red until the import ignore list lands: selection seeds assets only.
+  it.fails("previewReady seeds every ignored asset key as unticked", () => {
+    // Keep ignored keys out of the echo here to exercise seeding from ignored[].
+    const state = ready(
+      importPreview({
+        assets: [
+          importAsset(stockKey),
+          importAsset(lockedKey, {
+            default_selected: false,
+            skipped_reason: "Fractional quantity",
+            has_proposed_change: false,
+          }),
+        ],
+        excluded: [lockedKey],
+        ignored: [
+          ignoredSecurity("SE0000000002", {
+            asset_keys: [fundKey, "SE0000000002"],
+          }),
+          ignoredSecurity("IE0000000003", {
+            asset_keys: [],
+            default_selected: false,
+          }),
+        ],
+      }),
+    );
+
+    expect(state.selected).toEqual({
+      [stockKey]: true,
+      [lockedKey]: false,
+      [fundKey]: false,
+      SE0000000002: false,
+    });
+  });
+
+  // Red until the import ignore list lands: setAllAssets drops ignored keys.
+  it.fails("select all leaves ignored securities unticked", () => {
+    const state = ready(
+      importPreview({
+        assets: [importAsset(stockKey)],
+        excluded: [stockKey],
+        ignored: [ignoredSecurity("SE0000000002", { asset_keys: [fundKey] })],
+      }),
+    );
+    const next = importReducer(state, { type: "setAllAssets", selected: true });
+
+    expect(next.selected).toEqual({ [stockKey]: true, [fundKey]: false });
+  });
+
+  // Red until the import ignore list lands: ignoreSaved is a no-op.
+  it.fails("ignoreSaved unticks the security and marks the preview stale", () => {
+    const state = ready(
+      refreshPreview(
+        {},
+        { assets: [importAsset(stockKey, { can_ignore: true })] },
+      ),
+    );
+    const confirmed = importReducer(state, {
+      type: "toggleRemovalConfirmation",
+    });
+    const pending = importReducer(confirmed, {
+      type: "ignoreRequested",
+      requestId: 1,
+      assetKey: stockKey,
+    });
+    const next = importReducer(pending, { type: "ignoreSaved", requestId: 1 });
+
+    expect(next.selected[stockKey]).toBe(false);
+    expect(next.previewStatus).toBe("stale");
+    expect(next.removalConfirmed).toBe(false);
+    expect(next.pending).toBeNull();
+    expect(shouldRepreview(next)).toBe(true);
+  });
+
+  // Red until the import ignore list lands: unignoreSaved is a no-op.
+  it.fails("unignoreSaved restores ordinary eligibility", () => {
+    const writable = ignoredSecurity("SE0000000002", { asset_keys: [fundKey] });
+    const locked = ignoredSecurity(lockedKey, {
+      default_selected: false,
+      skipped_reason: "Fractional quantity",
+    });
+    const state = ready(
+      importPreview({
+        ignored: [writable, locked],
+        excluded: [fundKey, lockedKey],
+      }),
+    );
+
+    for (const [requestId, entry, selected] of [
+      [1, writable, { [fundKey]: true, [lockedKey]: false }],
+      [2, locked, { [fundKey]: false, [lockedKey]: false }],
+    ] as const) {
+      const pending = importReducer(state, {
+        type: "unignoreRequested",
+        requestId,
+        isin: entry.isin,
+      });
+      const next = importReducer(pending, { type: "unignoreSaved", requestId });
+
+      expect(next.selected).toEqual(selected);
+      expect(next.previewStatus).toBe("stale");
+      expect(next.pending).toBeNull();
+      expect(shouldRepreview(next)).toBe(true);
+    }
+  });
+
+  // Red until the import ignore list lands: ignoreRequested records no pending.
+  it.fails("a second ignore request while one is pending is refused", () => {
+    const state = ready(
+      importPreview({
+        assets: [
+          importAsset(stockKey, { can_ignore: true }),
+          importAsset(fundKey, { can_ignore: true }),
+        ],
+      }),
+    );
+    const pending = importReducer(state, {
+      type: "ignoreRequested",
+      requestId: 1,
+      assetKey: stockKey,
+    });
+    expect(pending.pending).toEqual({
+      requestId: 1,
+      kind: "ignore",
+      key: stockKey,
+    });
+
+    expect(
+      importReducer(pending, {
+        type: "ignoreRequested",
+        requestId: 2,
+        assetKey: fundKey,
+      }),
+    ).toEqual(pending);
+  });
+
+  // Red until the import ignore list lands: no pending request id.
+  it.fails("a late completion after a file change is dropped", () => {
+    const preview = importPreview({
+      assets: [importAsset(stockKey, { can_ignore: true })],
+    });
+    const pending = importReducer(ready(preview), {
+      type: "ignoreRequested",
+      requestId: 1,
+      assetKey: stockKey,
+    });
+    expect(pending.pending?.requestId).toBe(1);
+
+    // A file pick is blocked while pending. Reset abandons the old request.
+    const nextFile = {
+      type: "fileSelected",
+      fileName: "next-synthetic-trades.csv",
+    } as const;
+    expect(importReducer(pending, nextFile)).toEqual(pending);
+    const reset = importReducer(pending, { type: "reset" });
+    const picked = importReducer(reset, nextFile);
+    const next = importReducer(picked, {
+      type: "previewReady",
+      preview,
+      fileName: nextFile.fileName,
+    });
+    expect(next.pending).toBeNull();
+
+    const requestedAgain = importReducer(next, {
+      type: "ignoreRequested",
+      requestId: 2,
+      assetKey: stockKey,
+    });
+    expect(requestedAgain.pending?.requestId).toBe(2);
+    const completed = importReducer(requestedAgain, {
+      type: "ignoreSaved",
+      requestId: 1,
+    });
+    expect(completed).toEqual(requestedAgain);
+    expect(completed.selected[stockKey]).toBe(true);
+  });
+
+  // Red until the import ignore list lands: no pending request.
+  it.fails("a completion for another request is dropped", () => {
+    const ignored = ignoredSecurity("SE0000000002", { asset_keys: [fundKey] });
+    const state = ready(
+      importPreview({ ignored: [ignored], excluded: [fundKey] }),
+    );
+    const pending = importReducer(state, {
+      type: "unignoreRequested",
+      requestId: 1,
+      isin: ignored.isin,
+    });
+    expect(pending.pending).toEqual({
+      requestId: 1,
+      kind: "unignore",
+      key: ignored.isin,
+    });
+
+    expect(
+      importReducer(pending, { type: "unignoreSaved", requestId: 2 }),
+    ).toEqual(pending);
+  });
+
+  // Red until the import ignore list lands: ignoreFailed sets no message.
+  it.fails("ignoreFailed keeps the preview and shows the message", () => {
+    const preview = importPreview({
+      assets: [importAsset(stockKey, { can_ignore: true })],
+    });
+    const state = ready(preview);
+    const pending = importReducer(state, {
+      type: "ignoreRequested",
+      requestId: 1,
+      assetKey: stockKey,
+    });
+    const message = "This security has ledger transactions.";
+    const next = importReducer(pending, {
+      type: "ignoreFailed",
+      requestId: 1,
+      message,
+    });
+
+    expect(next.preview).toBe(preview);
+    expect(next.selected).toEqual(state.selected);
+    expect(next.error).toBe(message);
+    expect(next.pending).toBeNull();
   });
 });
 

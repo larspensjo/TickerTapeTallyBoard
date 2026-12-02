@@ -1,13 +1,55 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { changeConfirmation } from "../components/importPreviewViewModel";
 import { refreshPreview } from "../test/importPreview";
-import { importCommitPath, importPreviewPath } from "./queries";
+import {
+  ignoreSecurity,
+  importCommitPath,
+  importPreviewPath,
+  unignoreSecurity,
+} from "./queries";
 
 function query(path: string) {
   return new URL(path, "http://localhost").searchParams;
 }
 
 describe("import request builders", () => {
+  // Red until the import ignore list lands: request builders throw not implemented.
+  it.fails("ignore uses PUT with name; un-ignore uses DELETE; ISIN encoded", async () => {
+    // Delimiters exercise URI encoding before the server validates the ISIN.
+    const isin = "US0000000001 /?";
+    const name = "Birch Index Fund";
+    const saved = { isin: "US0000000001", name, ignored_on: "2026-10-10" };
+    const fetchImport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(saved))
+      .mockResolvedValueOnce(Response.json({ removed: true }));
+    vi.stubGlobal("fetch", fetchImport);
+
+    try {
+      expect(await ignoreSecurity({ isin, name })).toEqual(saved);
+      expect(await unignoreSecurity(isin)).toEqual({ removed: true });
+      const path = "/api/import/avanza/ignore-list/US0000000001%20%2F%3F";
+      expect(fetchImport).toHaveBeenNthCalledWith(
+        1,
+        path,
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({ name }),
+        }),
+      );
+      expect(fetchImport).toHaveBeenNthCalledWith(
+        2,
+        path,
+        expect.objectContaining({
+          method: "DELETE",
+          body: undefined,
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("commit sends the preview's excluded set", () => {
     const path = importCommitPath({
       source: "avanza",

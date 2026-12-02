@@ -47,6 +47,12 @@ export type Phase =
   | "committed"
   | "error";
 
+interface PendingIgnoreChange {
+  requestId: number;
+  kind: "ignore" | "unignore";
+  key: string;
+}
+
 export interface State {
   phase: Phase;
   source: ImportSource;
@@ -59,6 +65,7 @@ export interface State {
   previewStatus: "current" | "stale" | "failed";
   removalConfirmed: boolean;
   error: string | null;
+  pending: PendingIgnoreChange | null;
   selected: Record<string, boolean>;
   /** Keep/clear choice per closing-convicted asset key. */
   convictionChoices: Record<string, ConvictionChoice>;
@@ -78,6 +85,11 @@ export type Action =
   | { type: "cancelAppend" }
   | { type: "toggleAsset"; assetKey: string }
   | { type: "setAllAssets"; selected: boolean }
+  | { type: "ignoreRequested"; requestId: number; assetKey: string }
+  | { type: "unignoreRequested"; requestId: number; isin: string }
+  | { type: "ignoreSaved"; requestId: number }
+  | { type: "unignoreSaved"; requestId: number }
+  | { type: "ignoreFailed"; requestId: number; message: string }
   | { type: "setConvictionChoice"; assetKey: string; choice: ConvictionChoice }
   | { type: "commitStarted" }
   | { type: "committed"; result: ImportResult }
@@ -96,6 +108,7 @@ export const INITIAL_STATE: State = {
   previewStatus: "current",
   removalConfirmed: false,
   error: null,
+  pending: null,
   selected: {},
   convictionChoices: {},
 };
@@ -229,6 +242,12 @@ export function importReducer(state: State, action: Action): State {
 
       return changeSelection(state, selected);
     }
+    case "ignoreRequested":
+    case "unignoreRequested":
+    case "ignoreSaved":
+    case "unignoreSaved":
+    case "ignoreFailed":
+      return state;
     case "setConvictionChoice":
       return {
         ...state,

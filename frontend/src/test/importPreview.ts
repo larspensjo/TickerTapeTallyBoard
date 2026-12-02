@@ -1,6 +1,7 @@
 import type {
   ImportAssetGroup,
   ImportCounts,
+  ImportIgnoredSecurity,
   ImportPreview,
   ImportRefreshPreview,
   ImportResult,
@@ -39,11 +40,29 @@ export function importAsset(
     warnings: [],
     errors: [],
     is_new_instrument: false,
+    can_ignore: false,
     will_remove: 0,
     redated: 0,
     filled: 0,
     kept_out_of_period: 0,
     has_proposed_change: true,
+    ...overrides,
+  };
+}
+
+export function ignoredSecurity(
+  isin: string,
+  overrides: Partial<ImportIgnoredSecurity> = {},
+): ImportIgnoredSecurity {
+  return {
+    isin,
+    name: "Example Fund",
+    ignored_on: "2026-10-10",
+    asset_keys: [isin],
+    rows_after_ignored: 0,
+    has_ledger_rows: false,
+    default_selected: true,
+    skipped_reason: null,
     ...overrides,
   };
 }
@@ -61,6 +80,7 @@ export function importPreview(
     counts,
     assets: [],
     already_imported_assets: [],
+    ignored: [],
     new_instruments: [],
     warnings: [],
     errors: [],

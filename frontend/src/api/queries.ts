@@ -18,10 +18,12 @@ import type {
   GainsResponse,
   HealthResponse,
   HoldingsResponse,
+  ImportIgnoreEntry,
   ImportPreview,
   ImportPreviewMode,
   ImportResult,
   ImportSource,
+  ImportUnignoreResult,
   Instrument,
   InstrumentFundamentals,
   InstrumentLookupResponse,
@@ -412,6 +414,34 @@ export function usePreviewImport() {
     }: PreviewImportParams & { file: ArrayBuffer }) =>
       apiSendBytes<ImportPreview>("POST", importPreviewPath(params), file),
   });
+}
+
+function importIgnoreListPath(_encodedIsin: string): string {
+  throw new Error("not implemented");
+}
+
+export function ignoreSecurity({ isin, name }: { isin: string; name: string }) {
+  return apiSend<ImportIgnoreEntry>(
+    "PUT",
+    importIgnoreListPath(encodeURIComponent(isin)),
+    { name },
+  );
+}
+
+export function unignoreSecurity(isin: string) {
+  return apiSend<ImportUnignoreResult>(
+    "DELETE",
+    importIgnoreListPath(encodeURIComponent(isin)),
+    undefined,
+  );
+}
+
+export function useIgnoreSecurity() {
+  return useMutation({ mutationFn: ignoreSecurity });
+}
+
+export function useUnignoreSecurity() {
+  return useMutation({ mutationFn: unignoreSecurity });
 }
 
 interface CommitImportParams {

@@ -2,6 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,6 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportPreview, ImportResult } from "../api/types";
 import {
+  ignoredSecurity,
   importAsset,
   importPreview,
   importResult,
@@ -280,5 +282,163 @@ describe("Avanza import preview", () => {
     await screen.findByRole("button", undo);
     expect(requestQuery(2).get("mode")).toBe("append");
     expect(requestQuery(2).has("confirm_changes")).toBe(false);
+  });
+});
+
+describe("Avanza ignore list controls", () => {
+  const stock = importAsset("US0000000001", {
+    name: "Alder Systems",
+    can_ignore: true,
+  });
+  const fundKey = "se0000000002";
+  const fund = ignoredSecurity("SE0000000002", {
+    name: "Birch Index Fund",
+    asset_keys: [fundKey],
+    rows_after_ignored: 3,
+    has_ledger_rows: true,
+  });
+  const absent = ignoredSecurity("IE0000000003", {
+    name: "Cedar ETF",
+    ignored_on: "2026-10-11",
+    asset_keys: [],
+    default_selected: false,
+  });
+
+  // Red until the import ignore list lands: no ignored line is rendered.
+  it.fails("ignored line is collapsed with its count and un-ignore calls the endpoint", async () => {
+    const locked = importAsset("LU0000000004", {
+      name: "Dogwood Fractional Fund",
+      default_selected: false,
+      skipped_reason: "Fractional quantity",
+      has_proposed_change: false,
+    });
+    respondWith(
+      importPreview({
+        assets: [stock, locked],
+        excluded: [fundKey, locked.asset_key],
+        ignored: [fund, absent],
+      }),
+    );
+    fetchImport.mockResolvedValueOnce(Response.json({ removed: true }));
+    respondWith(
+      importPreview({
+        assets: [stock, locked, importAsset(fundKey, { name: fund.name })],
+        excluded: [locked.asset_key],
+        ignored: [absent],
+      }),
+    );
+    renderImport();
+    chooseFile();
+
+    expect(await screen.findByText("2 ignored securities")).toBeVisible();
+    for (const entry of [fund, absent]) {
+      const name = screen.queryByText(entry.name);
+      if (name) {
+        expect(name).not.toBeVisible();
+      }
+    }
+    expect(screen.queryByRole("button", { name: /^Un-ignore\b/ })).toBeNull();
+    expect(requestQuery(0).has("exclude")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    for (const entry of [fund, absent]) {
+      expect(screen.getByText(entry.name)).toBeVisible();
+      expect(screen.getByText(entry.isin)).toBeVisible();
+      expect(screen.getByText(entry.ignored_on)).toBeVisible();
+    }
+    expect(screen.getByText("3 rows dated after you ignored it")).toBeVisible();
+    expect(screen.getByText("has ledger rows")).toBeVisible();
+    expect(screen.getByText("not in this export")).toBeVisible();
+    fireEvent.click(screen.getAllByRole("button", { name: /^Un-ignore\b/ })[0]);
+
+    await waitFor(() =>
+      expect(fetchImport).toHaveBeenNthCalledWith(
+        2,
+        "/api/import/avanza/ignore-list/SE0000000002",
+        expect.objectContaining({ method: "DELETE" }),
+      ),
+    );
+    expect(
+      await screen.findByRole("checkbox", { name: `Include ${fund.name}` }),
+    ).toBeChecked();
+    expect(requestQuery(2).get("exclude")).toBe(locked.asset_key);
+  });
+
+  // Red until the import ignore list lands: no Show button or ignore controls rendered.
+  it.fails("ignore controls and file change are disabled while a change is pending or the preview is stale", async () => {
+    respondWith(
+      importPreview({ assets: [stock], excluded: [fundKey], ignored: [fund] }),
+    );
+    const respond: ((response: Response) => void)[] = [];
+    const deferResponse = () =>
+      new Promise<Response>((resolve) => {
+        respond.push(resolve);
+      });
+    fetchImport
+      .mockImplementationOnce(deferResponse)
+      .mockImplementationOnce(deferResponse);
+    renderImport();
+    chooseFile();
+
+    const mark = { name: "Not part of this portfolio" };
+    fireEvent.click(await screen.findByRole("button", { name: "Show" }));
+    const controls = () => [
+      screen.getByRole("button", mark),
+      screen.getByRole("button", { name: /^Un-ignore\b/ }),
+      screen.getByRole("checkbox", { name: "Select all assets" }),
+      screen.getByRole("checkbox", { name: `Include ${stock.name}` }),
+      screen.getByLabelText("CSV file"),
+    ];
+    for (const control of controls()) {
+      expect(control).toBeEnabled();
+    }
+
+    fireEvent.click(screen.getByRole("button", mark));
+    await waitFor(() =>
+      expect(fetchImport).toHaveBeenNthCalledWith(
+        2,
+        "/api/import/avanza/ignore-list/US0000000001",
+        expect.objectContaining({ method: "PUT" }),
+      ),
+    );
+    for (const control of controls()) {
+      expect(control).toBeDisabled();
+    }
+
+    await act(async () => {
+      respond[0](
+        Response.json({
+          isin: stock.asset_key,
+          name: stock.name,
+          ignored_on: fund.ignored_on,
+        }),
+      );
+    });
+    await waitFor(() => expect(fetchImport).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("status")).toHaveTextContent("Updating preview…");
+    expect(requestQuery(2).get("exclude")?.split(",").sort()).toEqual([
+      stock.asset_key,
+      fundKey,
+    ]);
+    for (const control of controls()) {
+      expect(control).toBeDisabled();
+    }
+
+    await act(async () => {
+      respond[1](
+        Response.json(
+          importPreview({
+            excluded: [stock.asset_key, fundKey],
+            ignored: [
+              ignoredSecurity(stock.asset_key, { name: stock.name }),
+              fund,
+            ],
+          }),
+        ),
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText("CSV file")).toBeEnabled(),
+    );
   });
 });
