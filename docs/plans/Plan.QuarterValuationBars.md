@@ -18,7 +18,10 @@ numbers. Commit headlines follow `Plan.QuarterValuationBars Phase N: <what chang
   hand (quarter-end close ÷ (quarter EPS × 4)). He did not say whether he did the hand
   calculation, so it is not recorded as done.
 - Plan names and phase numbers do not appear in code or durable docs (checked by grep). The
-  full final check set was not re-run at close-out; Phase 6's checks are the latest run.
+  full final check set ran on the final tree (cc0a152 plus plan-only commits) on 2026-12-02:
+  backend build, tests, workspace clippy `-D warnings` and `cargo fmt --check` clean;
+  frontend `npm test` (965 tests), `npm run check` (types, Biome lint and format) and
+  `npm run test:browser` (10 tests) all passed.
 - Forecast bars stay parked in `docs/TODO.md`.
 - This plan is ephemeral and can be deleted after external review.
 
