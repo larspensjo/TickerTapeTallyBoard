@@ -9,6 +9,19 @@ This plan is ephemeral. Durable documents and code name the behaviour ("quarter
 valuation", "quarter-end close", "the card's now entry") and never this plan or its phase
 numbers. Commit headlines follow `Plan.QuarterValuationBars Phase N: <what changed>`.
 
+## Status: finished (2026-12-02)
+
+- Phases 1–6 are built and reviewed. The decision-log entry was appended in commit 914a51b.
+- Phase 7, Lars's check of real holdings by eye, is approved. His own words, 2026-12-02 15:00:
+  "The P/E and P/S look good, this is approved." He was asked to look at the per-quarter
+  P/E and P/S and the now entry for a few holdings he knows well, and to work out one P/E by
+  hand (quarter-end close ÷ (quarter EPS × 4)). He did not say whether he did the hand
+  calculation, so it is not recorded as done.
+- Plan names and phase numbers do not appear in code or durable docs (checked by grep). The
+  full final check set was not re-run at close-out; Phase 6's checks are the latest run.
+- Forecast bars stay parked in `docs/TODO.md`.
+- This plan is ephemeral and can be deleted after external review.
+
 ## Goal and done
 
 Opening any asset view shows:
