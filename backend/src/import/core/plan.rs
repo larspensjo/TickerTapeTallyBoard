@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
-use crate::domain::{self, LedgerTransaction, ProposedTransaction, TransactionKind};
+use crate::domain::{self, LedgerTransaction, TransactionKind};
 use crate::import::core::outcome::{InstrumentKey, MappedRow, PreparedImport, RowNote, RowOutcome};
+
+use super::row_identity::RowIdentity;
 
 const RECONCILIATION_FLOOR_SEK: Decimal = dec!(300);
 const RECONCILIATION_RATE: Decimal = dec!(0.01);
@@ -95,50 +97,6 @@ pub struct AssetGroup {
     pub is_new_instrument: bool,
 }
 
-/// Stable identity tuple used to detect rows already present in the DB.
-/// Quantity is in its signed ledger form: Buy > 0, Sell < 0, Split = signed delta,
-/// Dividend = raw share count (mirrors the writer, which stores proposed.quantity for dividends).
-///
-/// The fingerprint intentionally omits FX rate, brokerage, note, source value, and currency.
-/// This is fuzzy-duplicate detection: same date/kind/qty/price rows are treated as already
-/// imported even if ancillary fields differ. The tradeoff is that a genuine correction
-/// (e.g. corrected FX rate on an existing row) would be suppressed. This is an acceptable
-/// default; exact identity matching can be added later if needed.
-type TxFingerprint = (
-    chrono::NaiveDate,
-    &'static str,
-    i64,
-    Option<Decimal>,
-    Option<Decimal>,
-);
-
-fn ledger_fingerprint(tx: &LedgerTransaction) -> TxFingerprint {
-    (
-        tx.trade_date,
-        tx.kind.as_db_str(),
-        tx.quantity,
-        tx.price,
-        tx.dividend_per_share,
-    )
-}
-
-fn proposed_fingerprint(proposed: &ProposedTransaction) -> TxFingerprint {
-    // Mirror the writer's quantity convention: Buy/Dividend/Split store positive quantity;
-    // Sell stores negated quantity. Dividend uses proposed.quantity (eligible share count),
-    // which is what the writer stores — NOT 0.
-    let signed = match proposed.kind {
-        TransactionKind::Sell => -proposed.quantity,
-        _ => proposed.quantity,
-    };
-    (
-        proposed.trade_date,
-        proposed.kind.as_db_str(),
-        signed,
-        proposed.price,
-        proposed.dividend_per_share,
-    )
-}
-
 pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     let mut warnings: Vec<RowNote> = Vec::new();
     let mut errors: Vec<RowNote> = Vec::new();
@@ -155,19 +113,15 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     let mut seeded: BTreeSet<String> = BTreeSet::new();
     let mut skipped = 0usize;
 
-    // Build per-instrument fingerprint bags from the existing DB ledger.
-    // Each entry is a multiset: fingerprint → remaining count available to match.
-    let mut fingerprint_bags: BTreeMap<i64, BTreeMap<TxFingerprint, usize>> = ctx
+    // Count how many existing rows can match each instrument-scoped identity.
+    let mut available_matches: BTreeMap<RowIdentity, usize> = ctx
         .existing_ledgers
         .iter()
-        .map(|(&id, txs)| {
-            let mut bag: BTreeMap<TxFingerprint, usize> = BTreeMap::new();
-            for tx in txs {
-                *bag.entry(ledger_fingerprint(tx)).or_insert(0) += 1;
-            }
-            (id, bag)
-        })
-        .collect();
+        .flat_map(|(&id, txs)| txs.iter().map(move |tx| RowIdentity::from_ledger(id, tx)))
+        .fold(BTreeMap::new(), |mut bag, identity| {
+            *bag.entry(identity).or_insert(0) += 1;
+            bag
+        });
 
     for (index, outcome) in prepared.outcomes.iter().enumerate() {
         match outcome {
@@ -176,29 +130,25 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                 // sees the full source set even when one of a pair is already imported.
                 all_mapped_rows.push(mapped.clone());
 
-                // Detect rows already present in the DB by fingerprint match.
+                // Detect rows already present in the DB by identity.
                 let existing_id = ctx
                     .existing_instruments
                     .iter()
                     .find(|e| e.matches(&mapped.instrument))
                     .map(|e| e.id);
 
-                let already_imported = if let Some(id) = existing_id {
-                    if let Some(bag) = fingerprint_bags.get_mut(&id) {
-                        let fp = proposed_fingerprint(&mapped.proposed);
-                        let count = bag.entry(fp).or_insert(0);
-                        if *count > 0 {
-                            *count -= 1;
-                            true
-                        } else {
-                            false
-                        }
+                let already_imported = existing_id.is_some_and(|id| {
+                    let identity = RowIdentity::from_proposed(id, &mapped.proposed);
+                    if let Some(count) = available_matches
+                        .get_mut(&identity)
+                        .filter(|count| **count > 0)
+                    {
+                        *count -= 1;
+                        true
                     } else {
                         false
                     }
-                } else {
-                    false
-                };
+                });
 
                 if already_imported {
                     // Track the row so the asset group is created with correct name/currency,
@@ -234,7 +184,9 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                     &mut assets,
                 );
             }
-            RowOutcome::Skip { asset_key, note } => {
+            RowOutcome::Skip {
+                asset_key, note, ..
+            } => {
                 skipped += 1;
                 warnings.push(note.clone());
                 if let Some(key) = asset_key {
@@ -247,6 +199,7 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                 name,
                 currency,
                 note,
+                ..
             } => {
                 skipped += 1;
                 if let Some(key) = asset_key {
@@ -377,7 +330,7 @@ pub fn known_asset_keys(prepared: &PreparedImport) -> BTreeSet<String> {
         .collect()
 }
 
-fn asset_group_mut<'a>(
+pub(super) fn asset_group_mut<'a>(
     assets: &'a mut BTreeMap<String, AssetGroup>,
     asset_order: &mut Vec<String>,
     key: &str,
@@ -518,7 +471,7 @@ fn process_mapped(
     }
 }
 
-fn reconciliation_warning(signed: i64, mapped: &MappedRow, warnings: &mut Vec<RowNote>) {
+pub(super) fn reconciliation_warning(signed: i64, mapped: &MappedRow, warnings: &mut Vec<RowNote>) {
     if !matches!(
         mapped.proposed.kind,
         TransactionKind::Buy | TransactionKind::Sell
@@ -556,7 +509,7 @@ fn reconciliation_threshold(source_value: Decimal) -> Decimal {
     proportional.max(RECONCILIATION_FLOOR_SEK)
 }
 
-fn duplicate_row_warnings(mapped: &[MappedRow], warnings: &mut Vec<RowNote>) {
+pub(super) fn duplicate_row_warnings(mapped: &[MappedRow], warnings: &mut Vec<RowNote>) {
     type DuplicateKey = (
         String,
         &'static str,
@@ -648,7 +601,7 @@ fn attach_asset_notes(
     }
 }
 
-fn ledger_message(error: crate::domain::LedgerError) -> String {
+pub(super) fn ledger_message(error: crate::domain::LedgerError) -> String {
     use crate::domain::LedgerError::*;
 
     match error {
@@ -989,6 +942,8 @@ mod tests {
                 title: "Avanza All Trades".into(),
                 date_from: date,
                 date_to: date,
+                covered_period: None,
+                accounts: Default::default(),
             },
             counts: SourceKindCounts {
                 rows: 1,

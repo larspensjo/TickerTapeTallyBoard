@@ -30,6 +30,11 @@ pub fn predicted_quantity_append(current: i64, new_contribution: i64) -> i64 {
     current + new_contribution
 }
 
+/// Predicted position after applying the refresh diff.
+pub fn predicted_quantity_from_ledger(ledger: &[LedgerTransaction]) -> i64 {
+    net_quantity(ledger)
+}
+
 /// Predicted position after an Avanza refresh commit.
 ///
 /// A non-excluded instrument has its old batch rows replaced, so its batch net

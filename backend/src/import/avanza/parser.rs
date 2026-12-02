@@ -3,6 +3,7 @@ use csv::{ReaderBuilder, StringRecord};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
+use crate::import::core::covered_period::ExportAccounts;
 use crate::import::core::outcome::ParseError;
 use crate::import::text::normalize_decimal;
 
@@ -13,6 +14,7 @@ pub struct ParsedAvanzaReport {
     pub rows: Vec<ParsedAvanzaRow>,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
+    pub accounts: ExportAccounts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub enum AvanzaKind {
 pub struct ParsedAvanzaRow {
     pub source_row_number: usize,
     pub trade_date: NaiveDate,
+    pub account: Option<String>,
     pub raw_kind: String,
     pub kind: AvanzaKind,
     pub name: String,
@@ -45,6 +48,7 @@ pub struct ParsedAvanzaRow {
 #[derive(Debug)]
 struct Header {
     datum: usize,
+    account: Option<usize>,
     kind: usize,
     name: usize,
     quantity: usize,
@@ -72,6 +76,10 @@ pub fn parse_report(bytes: &[u8]) -> Result<ParsedAvanzaReport, ParseError> {
     let mut rows = Vec::new();
     let mut min_date: Option<NaiveDate> = None;
     let mut max_date: Option<NaiveDate> = None;
+    let mut accounts = ExportAccounts {
+        column_present: header.account.is_some(),
+        ..ExportAccounts::default()
+    };
 
     for (zero_based, record) in reader.records().enumerate() {
         let row_number = zero_based + 2;
@@ -82,6 +90,13 @@ pub fn parse_report(bytes: &[u8]) -> Result<ParsedAvanzaReport, ParseError> {
         }
 
         let row = parse_row(row_number, &record, &header)?;
+        if let Some(account) = &row.account {
+            if account.is_empty() {
+                accounts.blank_seen = true;
+            } else {
+                accounts.names.insert(account.clone());
+            }
+        }
         min_date = Some(match min_date {
             Some(current) => current.min(row.trade_date),
             None => row.trade_date,
@@ -97,6 +112,7 @@ pub fn parse_report(bytes: &[u8]) -> Result<ParsedAvanzaReport, ParseError> {
         rows,
         date_from: min_date,
         date_to: max_date,
+        accounts,
     })
 }
 
@@ -107,15 +123,19 @@ fn parse_header(record: &StringRecord) -> Result<Header, ParseError> {
         ));
     }
 
-    let required = |name: &str| {
+    let column = |name: &str| {
         record
             .iter()
             .position(|field| trim_bom(field).trim() == name)
+    };
+    let required = |name: &str| {
+        column(name)
             .ok_or_else(|| ParseError::header(format!("required column {name:?} not found")))
     };
 
     Ok(Header {
         datum: required("Datum")?,
+        account: column("Konto"),
         kind: required("Typ av transaktion")?,
         name: required("Värdepapper/beskrivning")?,
         quantity: required("Antal")?,
@@ -143,6 +163,9 @@ fn parse_row(
     Ok(ParsedAvanzaRow {
         source_row_number: row_number,
         trade_date,
+        account: header
+            .account
+            .map(|index| record.get(index).unwrap_or_default().trim().to_string()),
         raw_kind: raw_kind.clone(),
         kind: classify(&raw_kind),
         name: field(record, header.name, "Värdepapper/beskrivning", row_number)?.to_string(),
@@ -255,8 +278,60 @@ fn trim_bom(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{parse_report, AvanzaKind};
     use rust_decimal_macros::dec;
+
+    const HEADER_WITHOUT_KONTO: &str =
+        "Datum;Typ av transaktion;Värdepapper/beskrivning;Antal;Kurs;Belopp;Transaktionsvaluta;Courtage;Valutakurs;Instrumentvaluta;ISIN";
+    const BUY: &str = "2026-04-04;Köp;Example Security;3;12;-36;USD;;;USD;US0000000001";
+
+    #[test]
+    fn konto_column_is_read_into_the_account_set() {
+        let csv = format!("{HEADER_WITHOUT_KONTO};Konto\n{BUY};Example Account\n");
+        let report = parse_report(csv.as_bytes()).unwrap();
+
+        assert!(report.accounts.column_present);
+        assert_eq!(
+            report.accounts.names,
+            BTreeSet::from(["Example Account".into()])
+        );
+        assert_eq!(report.rows[0].account.as_deref(), Some("Example Account"));
+        assert!(!report.accounts.blank_seen);
+    }
+
+    #[test]
+    fn missing_konto_column_still_parses_without_accounts() {
+        let csv = format!("{HEADER_WITHOUT_KONTO}\n{BUY}\n");
+        let report = parse_report(csv.as_bytes()).unwrap();
+
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].account, None);
+        assert!(!report.accounts.column_present);
+        assert!(report.accounts.names.is_empty());
+    }
+
+    #[test]
+    fn two_accounts_are_both_collected() {
+        let csv = format!("{HEADER_WITHOUT_KONTO};Konto\n{BUY};Account A\n{BUY};Account B\n");
+        let report = parse_report(csv.as_bytes()).unwrap();
+
+        assert_eq!(
+            report.accounts.names,
+            BTreeSet::from(["Account A".into(), "Account B".into()])
+        );
+    }
+
+    #[test]
+    fn blank_konto_value_is_recorded() {
+        let csv = format!("{HEADER_WITHOUT_KONTO};Konto\n{BUY};Account A\n{BUY};  \n");
+        let report = parse_report(csv.as_bytes()).unwrap();
+
+        assert!(report.accounts.blank_seen);
+        assert_eq!(report.accounts.names, BTreeSet::from(["Account A".into()]));
+        assert_eq!(report.rows[1].account.as_deref(), Some(""));
+    }
 
     const SAMPLE: &str = concat!(
         "Datum;Konto;Typ av transaktion;Värdepapper/beskrivning;Antal;Kurs;Belopp;Transaktionsvaluta;Courtage;Valutakurs;Instrumentvaluta;ISIN;Resultat\n",

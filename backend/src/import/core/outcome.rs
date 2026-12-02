@@ -1,7 +1,9 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use crate::domain::ProposedTransaction;
+use crate::domain::{ProposedTransaction, TransactionKind};
+
+use super::covered_period::{CoveredPeriod, ExportAccounts};
 
 /// Instrument identity + display fields from one row.
 ///
@@ -61,12 +63,14 @@ pub enum RowOutcome {
     Mapped(MappedRow),
     Skip {
         asset_key: Option<String>,
+        kind_and_date: Option<(TransactionKind, NaiveDate)>,
         note: RowNote,
     },
     Excluded {
         asset_key: Option<String>,
         name: Option<String>,
         currency: Option<String>,
+        kind_and_date: Option<(TransactionKind, NaiveDate)>,
         note: RowNote,
     },
     Error {
@@ -91,6 +95,8 @@ pub struct PlanHeader {
     pub title: String,
     pub date_from: NaiveDate,
     pub date_to: NaiveDate,
+    pub covered_period: Option<CoveredPeriod>,
+    pub accounts: ExportAccounts,
 }
 
 /// Everything a source adapter produces for the shared planner/writer.

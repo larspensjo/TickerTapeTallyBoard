@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 
 use crate::domain::{ProposedTransaction, TransactionKind};
 use crate::import::avanza::parser::{AvanzaKind, ParsedAvanzaReport, ParsedAvanzaRow};
+use crate::import::core::covered_period::CoveredPeriod;
 use crate::import::core::outcome::{
     InstrumentKey, MappedRow, PlanHeader, PreparedImport, RowNote, RowOutcome, SourceKindCounts,
 };
@@ -139,6 +140,7 @@ pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
                 counts.splits += 1;
                 if row.isin.trim().is_empty() {
                     outcomes.push(RowOutcome::Skip {
+                        kind_and_date: Some((TransactionKind::Split, row.trade_date)),
                         asset_key: None,
                         note: RowNote {
                             row: Some(row.source_row_number),
@@ -156,6 +158,7 @@ pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
             }
             AvanzaKind::Unsupported => {
                 outcomes.push(RowOutcome::Skip {
+                    kind_and_date: None,
                     asset_key: asset_key_of(&row.isin),
                     note: RowNote {
                         row: Some(row.source_row_number),
@@ -183,6 +186,8 @@ pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
             title: TITLE.to_string(),
             date_from: report.date_from.unwrap_or_else(trade_date_fallback),
             date_to: report.date_to.unwrap_or_else(trade_date_fallback),
+            covered_period: CoveredPeriod::from_bounds(report.date_from, report.date_to),
+            accounts: report.accounts.clone(),
         },
         counts,
         outcomes,
@@ -211,6 +216,7 @@ fn asset_key_of(isin: &str) -> Option<String> {
 fn map_buy_sell(row: &ParsedAvanzaRow, kind: TransactionKind) -> RowOutcome {
     if !row.quantity.fract().is_zero() {
         return RowOutcome::Excluded {
+            kind_and_date: Some((kind, row.trade_date)),
             asset_key: asset_key_of(&row.isin),
             name: Some(row.name.clone()),
             currency: Some(row.instrument_currency.clone()),
@@ -227,6 +233,7 @@ fn map_buy_sell(row: &ParsedAvanzaRow, kind: TransactionKind) -> RowOutcome {
 
     let Some(magnitude) = row.quantity.abs().to_i64() else {
         return RowOutcome::Skip {
+            kind_and_date: Some((kind, row.trade_date)),
             asset_key: asset_key_of(&row.isin),
             note: RowNote {
                 row: Some(row.source_row_number),
@@ -274,6 +281,7 @@ fn map_dividend(
 ) -> RowOutcome {
     if row.isin.trim().is_empty() {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
             asset_key: None,
             note: RowNote {
                 row: Some(row.source_row_number),
@@ -285,6 +293,7 @@ fn map_dividend(
 
     let Some(cash_amount) = row.amount else {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
             asset_key: asset_key_of(&row.isin),
             note: RowNote {
                 row: Some(row.source_row_number),
@@ -296,6 +305,7 @@ fn map_dividend(
 
     if row.instrument_currency.trim().is_empty() {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
             asset_key: asset_key_of(&row.isin),
             note: RowNote {
                 row: Some(row.source_row_number),
@@ -315,6 +325,7 @@ fn map_dividend(
         ),
         Err(note) => {
             return RowOutcome::Skip {
+                kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
                 asset_key: asset_key_of(&row.isin),
                 note,
             };
@@ -323,6 +334,7 @@ fn map_dividend(
 
     if eligible_qty <= 0 {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
             asset_key: asset_key_of(&row.isin),
             note: RowNote {
                 row: Some(row.source_row_number),
@@ -342,6 +354,7 @@ fn map_dividend(
             Ok(per_share) => per_share,
             Err(note) => {
                 return RowOutcome::Skip {
+                    kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
                     asset_key: asset_key_of(&row.isin),
                     note,
                 };
@@ -463,6 +476,7 @@ fn derive_dividend_per_share(
 
 fn missing_dividend_fx(row: &ParsedAvanzaRow) -> RowOutcome {
     RowOutcome::Skip {
+        kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
         asset_key: asset_key_of(&row.isin),
         note: RowNote {
             row: Some(row.source_row_number),
@@ -485,6 +499,7 @@ fn map_split(
 ) -> RowOutcome {
     if net.is_zero() {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Split, trade_date)),
             asset_key: asset_key_of(isin),
             note: RowNote {
                 row: Some(row),
@@ -496,6 +511,7 @@ fn map_split(
 
     if !net.fract().is_zero() {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Split, trade_date)),
             asset_key: asset_key_of(isin),
             note: RowNote {
                 row: Some(row),
@@ -507,6 +523,7 @@ fn map_split(
 
     let Some(delta) = net.to_i64() else {
         return RowOutcome::Skip {
+            kind_and_date: Some((TransactionKind::Split, trade_date)),
             asset_key: asset_key_of(isin),
             note: RowNote {
                 row: Some(row),

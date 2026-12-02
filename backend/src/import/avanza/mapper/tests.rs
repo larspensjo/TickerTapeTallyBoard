@@ -25,6 +25,7 @@ struct RowSpec<'a> {
 
 fn row(spec: RowSpec<'_>) -> ParsedAvanzaRow {
     ParsedAvanzaRow {
+        account: None,
         source_row_number: spec.source_row_number,
         trade_date: spec.trade_date,
         raw_kind: spec.raw_kind.to_string(),
@@ -49,6 +50,7 @@ fn row(spec: RowSpec<'_>) -> ParsedAvanzaRow {
 
 fn report(rows: Vec<ParsedAvanzaRow>) -> ParsedAvanzaReport {
     ParsedAvanzaReport {
+        accounts: Default::default(),
         rows,
         date_from: Some(date(2026, 5, 1)),
         date_to: Some(date(2026, 6, 2)),
@@ -383,7 +385,8 @@ fn dividend_without_prior_buys_is_skipped() {
         prepared.outcomes[0],
         RowOutcome::Skip {
             ref note,
-            asset_key: Some(_)
+            asset_key: Some(_),
+            ..
         } if note.code == "non_positive_eligible_quantity"
     ));
 }
@@ -493,7 +496,8 @@ fn unsupported_rows_are_skipped() {
         prepared.outcomes[0],
         RowOutcome::Skip {
             ref note,
-            asset_key: None
+            asset_key: None,
+            ..
         } if note.code == "unsupported_type"
     ));
 }
@@ -638,7 +642,8 @@ fn split_without_isin_is_skipped_without_creating_blank_identity() {
         prepared.outcomes[0],
         RowOutcome::Skip {
             ref note,
-            asset_key: None
+            asset_key: None,
+            ..
         } if note.code == "missing_isin"
     ));
 }

@@ -41,6 +41,8 @@ pub fn to_prepared(report: &ParsedReport) -> PreparedImport {
             title: report.metadata.title.clone(),
             date_from: report.metadata.date_from,
             date_to: report.metadata.date_to,
+            covered_period: None,
+            accounts: Default::default(),
         },
         counts,
         outcomes,

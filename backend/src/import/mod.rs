@@ -2,6 +2,7 @@ use sha2::{Digest, Sha256};
 
 pub mod avanza;
 pub mod core;
+pub mod refresh_inputs;
 pub mod sharesight;
 pub mod text;
 
