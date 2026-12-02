@@ -1074,6 +1074,8 @@ new refining entry, never an edit.
 ## Approved decision-log entry
 
 Approved by the user on 2026-12-02 and appended to `docs/DecisionLog.md` word for word.
+The user approved the final wording, including the restored "Avanza", at 14:56: "I approve
+of the wording."
 
 ```
 ## 2026-12-02 - An Avanza Refresh Is Authoritative Only For The Period Its Export Covers — refines 2026-06-23 Avanza Full-History Refresh Import and 2026-06-15 Import Batch Rollback Semantics
