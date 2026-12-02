@@ -14,6 +14,8 @@ vi.mock("../api/queries", () => ({
   usePreviewImport: () => ({ isPending: false }),
   useCommitImport: () => ({ isPending: false }),
   useRollbackImport: () => ({ isPending: false }),
+  useIgnoreSecurity: () => ({ mutateAsync: vi.fn() }),
+  useUnignoreSecurity: () => ({ mutateAsync: vi.fn() }),
   useRefreshPrices: (...args: unknown[]) => useRefreshPrices(...args),
 }));
 

@@ -304,8 +304,7 @@ describe("Avanza ignore list controls", () => {
     default_selected: false,
   });
 
-  // Red until the import ignore list lands: no ignored line is rendered.
-  it.fails("ignored line is collapsed with its count and un-ignore calls the endpoint", async () => {
+  it("ignored line is collapsed with its count and un-ignore calls the endpoint", async () => {
     const locked = importAsset("LU0000000004", {
       name: "Dogwood Fractional Fund",
       default_selected: false,
@@ -364,8 +363,7 @@ describe("Avanza ignore list controls", () => {
     expect(requestQuery(2).get("exclude")).toBe(locked.asset_key);
   });
 
-  // Red until the import ignore list lands: no Show button or ignore controls rendered.
-  it.fails("ignore controls and file change are disabled while a change is pending or the preview is stale", async () => {
+  it("ignore controls and file change are disabled while a change is pending or the preview is stale", async () => {
     respondWith(
       importPreview({ assets: [stock], excluded: [fundKey], ignored: [fund] }),
     );
@@ -393,7 +391,9 @@ describe("Avanza ignore list controls", () => {
       expect(control).toBeEnabled();
     }
 
-    fireEvent.click(screen.getByRole("button", mark));
+    const markButton = screen.getByRole("button", mark);
+    expect(markButton).toHaveAccessibleDescription(stock.name);
+    fireEvent.click(markButton);
     await waitFor(() =>
       expect(fetchImport).toHaveBeenNthCalledWith(
         2,

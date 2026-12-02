@@ -1,15 +1,25 @@
 import { RefreshCw } from "lucide-react";
-import { type ChangeEvent, useEffect, useReducer, useState } from "react";
+import {
+  type ChangeEvent,
+  useEffect,
+  useId,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError } from "../api/client";
 import {
   useCommitImport,
+  useIgnoreSecurity,
   usePreviewImport,
   useRefreshPrices,
   useRollbackImport,
+  useUnignoreSecurity,
 } from "../api/queries";
 import type {
   ConvictionClosePosition,
+  ImportAssetGroup,
   ImportCounts,
   ImportPreview,
   ImportPreviewMode,
@@ -17,22 +27,25 @@ import type {
   ImportRowNote,
   ImportSource,
 } from "../api/types";
+import { ImportIgnoredSecurities } from "./ImportIgnoredSecurities";
 import { ImportRefreshPreview } from "./ImportRefreshPreview";
 import {
   activeConvictionClosePositions,
   allSelectableSelected,
   type ConvictionChoice,
   canChooseAppend,
+  canMarkIgnored,
   changeConfirmation,
   commitBlockedReason,
   convictionCommitParams,
+  excludeForRequest,
+  ignoredLine,
   isAssetSelected,
   previewMatchesSelection,
   previewScope,
   previewWarnings,
   refreshResultSummary,
   selectedFromPreview,
-  selectionExclusions,
   shouldRepreview,
   showUndo,
 } from "./importPreviewViewModel";
@@ -132,8 +145,14 @@ function changeSelection(state: State, selected: State["selected"]): State {
 export function importReducer(state: State, action: Action): State {
   switch (action.type) {
     case "sourceSelected":
+      if (state.pending) {
+        return state;
+      }
       return { ...INITIAL_STATE, source: action.source };
     case "fileSelected":
+      if (state.pending) {
+        return state;
+      }
       return {
         ...INITIAL_STATE,
         source: state.source,
@@ -210,7 +229,7 @@ export function importReducer(state: State, action: Action): State {
         confirmingAppend: false,
       };
     case "toggleAsset": {
-      if (!state.preview) {
+      if (!state.preview || state.pending) {
         return state;
       }
 
@@ -228,7 +247,7 @@ export function importReducer(state: State, action: Action): State {
       });
     }
     case "setAllAssets": {
-      if (!state.preview) {
+      if (!state.preview || state.pending) {
         return state;
       }
 
@@ -243,11 +262,52 @@ export function importReducer(state: State, action: Action): State {
       return changeSelection(state, selected);
     }
     case "ignoreRequested":
-    case "unignoreRequested":
-    case "ignoreSaved":
-    case "unignoreSaved":
+    case "unignoreRequested": {
+      if (state.pending) {
+        return state;
+      }
+      const { requestId } = action;
+      const pending: PendingIgnoreChange =
+        action.type === "ignoreRequested"
+          ? { requestId, kind: "ignore", key: action.assetKey }
+          : { requestId, kind: "unignore", key: action.isin };
+      return { ...state, pending, error: null };
+    }
+    case "ignoreSaved": {
+      if (state.pending?.requestId !== action.requestId) {
+        return state;
+      }
+      const { key } = state.pending;
+      const selected = { ...state.selected, [key]: false };
+      const isin = key.toUpperCase();
+      for (const assetKey of Object.keys(selected)) {
+        if (assetKey.toUpperCase() === isin) {
+          selected[assetKey] = false;
+        }
+      }
+      return { ...stalePreview(state), pending: null, selected };
+    }
+    case "unignoreSaved": {
+      if (state.pending?.requestId !== action.requestId) {
+        return state;
+      }
+      const isin = state.pending.key;
+      const entry = state.preview?.ignored.find(
+        (candidate) => candidate.isin === isin,
+      );
+      const selected = { ...state.selected };
+      if (entry) {
+        for (const assetKey of entry.asset_keys) {
+          selected[assetKey] = entry.default_selected;
+        }
+      }
+      return { ...stalePreview(state), pending: null, selected };
+    }
     case "ignoreFailed":
-      return state;
+      if (state.pending?.requestId !== action.requestId) {
+        return state;
+      }
+      return { ...state, pending: null, error: action.message };
     case "setConvictionChoice":
       return {
         ...state,
@@ -315,12 +375,16 @@ export function ImportView({
   priceRefreshRunning: boolean;
 }) {
   const navigate = useNavigate();
+  const assetNameIdPrefix = useId();
   const [state, dispatch] = useReducer(importReducer, INITIAL_STATE);
   const [fileBytes, setFileBytes] = useState<ArrayBuffer | null>(null);
   const [showAlreadyImported, setShowAlreadyImported] = useState(false);
+  const nextIgnoreRequestId = useRef(0);
   const previewImport = usePreviewImport();
   const commitImport = useCommitImport();
   const rollbackImport = useRollbackImport();
+  const ignoreMutation = useIgnoreSecurity();
+  const unignoreMutation = useUnignoreSecurity();
 
   const { mutateAsync: requestPreview, isPending: previewLoading } =
     previewImport;
@@ -333,7 +397,7 @@ export function ImportView({
   );
 
   useEffect(() => {
-    if (!repreview || !fileBytes) {
+    if (!repreview || !fileBytes || !preview) {
       return;
     }
 
@@ -343,7 +407,7 @@ export function ImportView({
         const updated = await requestPreview({
           source,
           file: fileBytes.slice(0),
-          exclude: selectionExclusions(selected),
+          exclude: excludeForRequest(preview, selected),
           mode,
         });
         if (!active) {
@@ -375,13 +439,13 @@ export function ImportView({
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [fileBytes, mode, repreview, requestPreview, selected, source]);
+  }, [fileBytes, mode, preview, repreview, requestPreview, selected, source]);
 
   async function onFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
 
-    if (!file) {
+    if (!file || fileControlsDisabled) {
       return;
     }
 
@@ -408,9 +472,48 @@ export function ImportView({
   }
 
   function onSourceChange(nextSource: ImportSource) {
-    if (source !== nextSource) {
+    if (!fileControlsDisabled && source !== nextSource) {
       dispatch({ type: "sourceSelected", source: nextSource });
       setFileBytes(null);
+    }
+  }
+
+  async function onIgnoreSecurity(asset: ImportAssetGroup) {
+    if (ignoreControlsDisabled || !canMarkIgnored(asset)) {
+      return;
+    }
+    nextIgnoreRequestId.current += 1;
+    const requestId = nextIgnoreRequestId.current;
+    const assetKey = asset.asset_key;
+    dispatch({ type: "ignoreRequested", requestId, assetKey });
+    try {
+      await ignoreMutation.mutateAsync({ isin: assetKey, name: asset.name });
+      dispatch({ type: "ignoreSaved", requestId });
+    } catch (error) {
+      dispatch({
+        type: "ignoreFailed",
+        requestId,
+        message: formatError(error, "Could not ignore this security."),
+      });
+    }
+  }
+
+  async function onUnignoreSecurity(isin: string) {
+    if (ignoreControlsDisabled) {
+      return;
+    }
+    nextIgnoreRequestId.current += 1;
+    const requestId = nextIgnoreRequestId.current;
+    dispatch({ type: "unignoreRequested", requestId, isin });
+    try {
+      await unignoreMutation.mutateAsync(isin);
+      dispatch({ type: "unignoreSaved", requestId });
+    } catch (error) {
+      dispatch({
+        type: "ignoreFailed",
+        requestId,
+        message: formatError(error, "Could not un-ignore this security."),
+      });
     }
   }
 
@@ -488,6 +591,10 @@ export function ImportView({
   const scope = preview ? previewScope(preview) : null;
   const warnings = preview ? previewWarnings(preview) : [];
   const previewIsCurrent = !repreview && state.previewStatus === "current";
+  const ignoreControlsDisabled =
+    isBusy || state.pending !== null || !previewIsCurrent;
+  const fileControlsDisabled = isBusy || state.pending !== null || repreview;
+  const ignored = source === "avanza" && preview ? ignoredLine(preview) : null;
   const refresh = isRefreshMode && previewIsCurrent ? preview?.refresh : null;
   const refusal = refresh?.refusal?.message;
   const resultSummary = refreshResultSummary(state);
@@ -508,7 +615,7 @@ export function ImportView({
               className={state.source === "sharesight" ? "active" : undefined}
               type="button"
               aria-pressed={state.source === "sharesight"}
-              disabled={isBusy}
+              disabled={fileControlsDisabled}
               onClick={() => {
                 onSourceChange("sharesight");
               }}
@@ -519,7 +626,7 @@ export function ImportView({
               className={state.source === "avanza" ? "active" : undefined}
               type="button"
               aria-pressed={state.source === "avanza"}
-              disabled={isBusy}
+              disabled={fileControlsDisabled}
               onClick={() => {
                 onSourceChange("avanza");
               }}
@@ -539,7 +646,7 @@ export function ImportView({
                 onChange={(event) => {
                   void onFileChange(event);
                 }}
-                disabled={isBusy}
+                disabled={fileControlsDisabled}
               />
             </label>
             <div className="form-field">
@@ -611,7 +718,9 @@ export function ImportView({
                               type="checkbox"
                               className="asset-check"
                               checked={allAssetsSelected}
-                              disabled={!hasSelectableAssets || isBusy}
+                              disabled={
+                                !hasSelectableAssets || ignoreControlsDisabled
+                              }
                               aria-label="Select all assets"
                               onChange={() => {
                                 dispatch({
@@ -636,6 +745,7 @@ export function ImportView({
                             state.selected,
                           );
                           const locked = asset.skipped_reason != null;
+                          const assetNameId = `${assetNameIdPrefix}-${encodeURIComponent(asset.asset_key)}`;
 
                           return (
                             <tr key={asset.asset_key}>
@@ -644,7 +754,7 @@ export function ImportView({
                                   type="checkbox"
                                   className="asset-check"
                                   checked={checked}
-                                  disabled={locked || isBusy}
+                                  disabled={locked || ignoreControlsDisabled}
                                   aria-label={`Include ${asset.name}`}
                                   onChange={() => {
                                     dispatch({
@@ -656,7 +766,7 @@ export function ImportView({
                               </td>
                               <td>
                                 <div className="asset-name-cell">
-                                  <strong>{asset.name}</strong>
+                                  <strong id={assetNameId}>{asset.name}</strong>
                                   <div className="asset-meta-line">
                                     <span>{asset.asset_key}</span>
                                     <div className="asset-badges">
@@ -680,6 +790,21 @@ export function ImportView({
                                         </span>
                                       ) : null}
                                     </div>
+                                    {source === "avanza" &&
+                                    canMarkIgnored(asset) ? (
+                                      <button
+                                        type="button"
+                                        className="button secondary compact"
+                                        aria-describedby={assetNameId}
+                                        title="Leave this security unticked in every Avanza import. Only imports are affected; nothing in the ledger changes."
+                                        disabled={ignoreControlsDisabled}
+                                        onClick={() =>
+                                          void onIgnoreSecurity(asset)
+                                        }
+                                      >
+                                        Not part of this portfolio
+                                      </button>
+                                    ) : null}
                                   </div>
                                 </div>
                               </td>
@@ -703,6 +828,14 @@ export function ImportView({
                     </table>
                   </div>
                 </>
+              ) : null}
+
+              {ignored && ignored.count > 0 ? (
+                <ImportIgnoredSecurities
+                  line={ignored}
+                  disabled={ignoreControlsDisabled}
+                  onUnignore={(isin) => void onUnignoreSecurity(isin)}
+                />
               ) : null}
 
               {preview.already_imported_assets.length > 0 ? (
@@ -836,7 +969,7 @@ export function ImportView({
                 <ImportRefreshPreview
                   refresh={refresh}
                   removalConfirmed={state.removalConfirmed}
-                  disabled={isBusy}
+                  disabled={ignoreControlsDisabled}
                   onToggleRemoval={() =>
                     dispatch({ type: "toggleRemovalConfirmation" })
                   }
@@ -863,7 +996,7 @@ export function ImportView({
                 <ConvictionCloseSection
                   positions={activeClosePositions}
                   choices={state.convictionChoices}
-                  disabled={isBusy}
+                  disabled={ignoreControlsDisabled}
                   onChoose={(assetKey, choice) =>
                     dispatch({ type: "setConvictionChoice", assetKey, choice })
                   }
@@ -878,7 +1011,7 @@ export function ImportView({
                     dispatch({ type: "reset" });
                     setFileBytes(null);
                   }}
-                  disabled={isBusy}
+                  disabled={isBusy || state.pending !== null}
                 >
                   Cancel
                 </button>
@@ -897,7 +1030,7 @@ export function ImportView({
                     <button
                       type="button"
                       className="button secondary"
-                      disabled={isBusy}
+                      disabled={isBusy || state.pending !== null}
                       onClick={() => dispatch({ type: "cancelAppend" })}
                     >
                       Back
@@ -906,6 +1039,7 @@ export function ImportView({
                       type="button"
                       className="button outline danger"
                       disabled={commitDisabled}
+                      title={blockedReason ?? undefined}
                       onClick={() => void onCommit(isDuplicate)}
                     >
                       Confirm append
@@ -917,7 +1051,7 @@ export function ImportView({
                       <button
                         type="button"
                         className="button secondary"
-                        disabled={isBusy}
+                        disabled={isBusy || state.pending !== null}
                         onClick={() => dispatch({ type: "confirmAppend" })}
                       >
                         Append as new batch…
@@ -941,6 +1075,7 @@ export function ImportView({
                     type="button"
                     className="button outline danger"
                     disabled={commitDisabled}
+                    title={blockedReason ?? undefined}
                     onClick={() => dispatch({ type: "confirmDuplicate" })}
                   >
                     Import anyway...

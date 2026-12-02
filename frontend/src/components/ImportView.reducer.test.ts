@@ -438,8 +438,7 @@ describe("Avanza ignore list reducer", () => {
     });
   }
 
-  // Red until the import ignore list lands: selection seeds assets only.
-  it.fails("previewReady seeds every ignored asset key as unticked", () => {
+  it("previewReady seeds every ignored asset key as unticked", () => {
     // Keep ignored keys out of the echo here to exercise seeding from ignored[].
     const state = ready(
       importPreview({
@@ -472,8 +471,7 @@ describe("Avanza ignore list reducer", () => {
     });
   });
 
-  // Red until the import ignore list lands: setAllAssets drops ignored keys.
-  it.fails("select all leaves ignored securities unticked", () => {
+  it("select all leaves ignored securities unticked", () => {
     const state = ready(
       importPreview({
         assets: [importAsset(stockKey)],
@@ -486,8 +484,7 @@ describe("Avanza ignore list reducer", () => {
     expect(next.selected).toEqual({ [stockKey]: true, [fundKey]: false });
   });
 
-  // Red until the import ignore list lands: ignoreSaved is a no-op.
-  it.fails("ignoreSaved unticks the security and marks the preview stale", () => {
+  it("ignoreSaved unticks the security and marks the preview stale", () => {
     const state = ready(
       refreshPreview(
         {},
@@ -511,8 +508,7 @@ describe("Avanza ignore list reducer", () => {
     expect(shouldRepreview(next)).toBe(true);
   });
 
-  // Red until the import ignore list lands: unignoreSaved is a no-op.
-  it.fails("unignoreSaved restores ordinary eligibility", () => {
+  it("unignoreSaved restores ordinary eligibility", () => {
     const writable = ignoredSecurity("SE0000000002", { asset_keys: [fundKey] });
     const locked = ignoredSecurity(lockedKey, {
       default_selected: false,
@@ -543,8 +539,7 @@ describe("Avanza ignore list reducer", () => {
     }
   });
 
-  // Red until the import ignore list lands: ignoreRequested records no pending.
-  it.fails("a second ignore request while one is pending is refused", () => {
+  it("a second ignore request while one is pending is refused", () => {
     const state = ready(
       importPreview({
         assets: [
@@ -573,8 +568,7 @@ describe("Avanza ignore list reducer", () => {
     ).toEqual(pending);
   });
 
-  // Red until the import ignore list lands: no pending request id.
-  it.fails("a late completion after a file change is dropped", () => {
+  it("a late completion after a file change is dropped", () => {
     const preview = importPreview({
       assets: [importAsset(stockKey, { can_ignore: true })],
     });
@@ -614,8 +608,7 @@ describe("Avanza ignore list reducer", () => {
     expect(completed.selected[stockKey]).toBe(true);
   });
 
-  // Red until the import ignore list lands: no pending request.
-  it.fails("a completion for another request is dropped", () => {
+  it("a completion for another request is dropped", () => {
     const ignored = ignoredSecurity("SE0000000002", { asset_keys: [fundKey] });
     const state = ready(
       importPreview({ ignored: [ignored], excluded: [fundKey] }),
@@ -636,8 +629,7 @@ describe("Avanza ignore list reducer", () => {
     ).toEqual(pending);
   });
 
-  // Red until the import ignore list lands: ignoreFailed sets no message.
-  it.fails("ignoreFailed keeps the preview and shows the message", () => {
+  it("ignoreFailed keeps the preview and shows the message", () => {
     const preview = importPreview({
       assets: [importAsset(stockKey, { can_ignore: true })],
     });

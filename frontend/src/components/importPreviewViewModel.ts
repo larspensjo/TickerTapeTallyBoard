@@ -23,14 +23,15 @@ export function selectedFromPreview(
     );
   }
 
-  const excluded = new Set(preview.excluded);
+  const ignoredKeys = preview.ignored.flatMap((entry) => entry.asset_keys);
+  const excluded = new Set([...preview.excluded, ...ignoredKeys]);
   const selected = Object.fromEntries(
     preview.assets.map((asset) => [
       asset.asset_key,
       !excluded.has(asset.asset_key),
     ]),
   );
-  // An echoed exclusion can outlive the corresponding row in the asset table.
+  // Ignored securities can be excluded without a row in the asset table.
   for (const key of excluded) {
     selected[key] = false;
   }
@@ -52,12 +53,12 @@ export function selectionExclusions(
 
 export function excludeForRequest(
   _preview: ImportPreview,
-  _selected: Record<string, boolean>,
+  selected: Record<string, boolean>,
 ): string[] {
-  throw new Error("not implemented");
+  return selectionExclusions(selected);
 }
 
-interface IgnoredLine {
+export interface IgnoredLine {
   count: number;
   entries: {
     isin: string;
@@ -67,19 +68,42 @@ interface IgnoredLine {
   }[];
 }
 
-export function ignoredLine(_preview: ImportPreview): IgnoredLine {
-  throw new Error("not implemented");
+export function ignoredLine(preview: ImportPreview): IgnoredLine {
+  const entries = preview.ignored.map((entry) => {
+    const flags: IgnoredLine["entries"][number]["flags"] = [];
+    if (entry.rows_after_ignored > 0) {
+      const count = formatGroupedNumber(entry.rows_after_ignored);
+      const rows = entry.rows_after_ignored === 1 ? "row" : "rows";
+      flags.push({
+        label: `${count} ${rows} dated after you ignored it`,
+        tone: "warning",
+      });
+    }
+    if (entry.has_ledger_rows) {
+      flags.push({ label: "has ledger rows", tone: "warning" });
+    }
+    if (entry.asset_keys.length === 0) {
+      flags.push({ label: "not in this export", tone: "muted" });
+    }
+    return {
+      isin: entry.isin,
+      name: entry.name,
+      ignoredOn: entry.ignored_on,
+      flags,
+    };
+  });
+  return { count: entries.length, entries };
 }
 
-export function canMarkIgnored(_asset: ImportAssetGroup): boolean {
-  throw new Error("not implemented");
+export function canMarkIgnored(asset: ImportAssetGroup): boolean {
+  return asset.can_ignore;
 }
 
 export function previewMatchesSelection(
   preview: ImportPreview,
   selected: Record<string, boolean>,
 ): boolean {
-  const excluded = selectionExclusions(selected);
+  const excluded = excludeForRequest(preview, selected);
   return (
     excluded.length === preview.excluded.length &&
     preview.excluded.every((key) => selected[key] === false)
@@ -100,6 +124,7 @@ export function shouldRepreview(state: State): boolean {
   return (
     state.source === "avanza" &&
     state.preview !== null &&
+    state.pending === null &&
     state.previewStatus !== "failed" &&
     state.phase !== "committing" &&
     previewNeedsUpdate(state)
@@ -188,8 +213,20 @@ export function changeConfirmation(
   return preview.refresh?.change_token ?? undefined;
 }
 
-export function avanzaCommitBlockedReason(_state: State): string | null {
-  throw new Error("not implemented");
+export function avanzaCommitBlockedReason(state: State): string | null {
+  if (state.pending) {
+    return "Wait for the ignore change to finish.";
+  }
+  const hasWritableAssets = state.preview?.assets.some(
+    (asset) =>
+      asset.has_proposed_change && isAssetSelected(asset, state.selected),
+  );
+  if (!hasWritableAssets) {
+    return state.mode === "append"
+      ? "Nothing to import for the selected securities."
+      : "Nothing to update for the selected securities.";
+  }
+  return null;
 }
 
 export function commitBlockedReason(
@@ -221,14 +258,13 @@ export function commitBlockedReason(
   if (!allConvictionChoicesMade(activePositions, state.convictionChoices)) {
     return "Choose what to do with each closing position's conviction.";
   }
-  const hasWritableAssets =
-    state.source === "avanza"
-      ? preview.assets.some((asset) => asset.has_proposed_change)
-      : preview.assets.length > 0;
+  if (state.source === "avanza") {
+    return avanzaCommitBlockedReason(state);
+  }
   if (
     state.mode === "append" &&
     preview.already_imported_assets.length > 0 &&
-    !hasWritableAssets
+    preview.assets.length === 0
   ) {
     return "All rows are already imported — nothing to commit";
   }

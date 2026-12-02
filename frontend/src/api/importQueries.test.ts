@@ -13,8 +13,7 @@ function query(path: string) {
 }
 
 describe("import request builders", () => {
-  // Red until the import ignore list lands: request builders throw not implemented.
-  it.fails("ignore uses PUT with name; un-ignore uses DELETE; ISIN encoded", async () => {
+  it("ignore uses PUT with name; un-ignore uses DELETE; ISIN encoded", async () => {
     // Delimiters exercise URI encoding before the server validates the ISIN.
     const isin = "US0000000001 /?";
     const name = "Birch Index Fund";

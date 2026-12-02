@@ -416,8 +416,8 @@ export function usePreviewImport() {
   });
 }
 
-function importIgnoreListPath(_encodedIsin: string): string {
-  throw new Error("not implemented");
+function importIgnoreListPath(encodedIsin: string): string {
+  return `/api/import/avanza/ignore-list/${encodedIsin}`;
 }
 
 export function ignoreSecurity({ isin, name }: { isin: string; name: string }) {

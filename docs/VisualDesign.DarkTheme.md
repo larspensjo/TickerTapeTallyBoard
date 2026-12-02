@@ -330,6 +330,13 @@ and stopped falling can change before the close.
 labels in Label-strong/`--text-muted`; focus = 1.5px `--accent` border + soft
 ring. Primary submit is the accent pill.
 
+**Import preview — ignored securities.** Eligible Avanza asset rows offer a
+compact “Not part of this portfolio” button. A single collapsed line shows the
+count of ignored securities with a Show/Hide button. Expanded rows show the
+name, ISIN, ignored date and an Un-ignore button. “N rows dated after you ignored
+it” appears only for positive counts and uses `--warning`, as does “has ledger
+rows”. “not in this export” uses `--text-muted`.
+
 **Buttons** (height ~36, `--radius-pill`):
 - Primary: `--accent` fill, `--text-on-accent`; hover `--accent-hover`, active `--accent-active`.
 - Secondary: `--surface-2` fill + `--hairline`; hover lightens.

@@ -28,13 +28,15 @@ function ready(preview: ImportPreview) {
 
 describe("Avanza preview decisions", () => {
   it("commit is blocked when the selection differs from the preview's excluded set", () => {
-    const preview = refreshPreview();
+    const asset = importAsset("sto:example", { name: "Example AB" });
+    const other = importAsset("sto:other");
+    const preview = refreshPreview({}, { assets: [asset, other] });
     const initial = ready(preview);
     expect(commitBlockedReason(initial)).toBeNull();
 
     const toggled = importReducer(initial, {
       type: "toggleAsset",
-      assetKey: "sto:example",
+      assetKey: asset.asset_key,
     });
     // Even a ready response is stale if it covers the wrong selection.
     const mismatched = importReducer(toggled, {
@@ -48,10 +50,79 @@ describe("Avanza preview decisions", () => {
 
     const updated = importReducer(toggled, {
       type: "previewRefreshed",
-      preview: { ...preview, excluded: ["sto:example"] },
+      preview: {
+        ...preview,
+        assets: [{ ...asset, buys: 0, has_proposed_change: false }, other],
+        excluded: [asset.asset_key],
+      },
     });
     expect(commitBlockedReason(updated)).toBeNull();
     expect(shouldRepreview(updated)).toBe(false);
+  });
+
+  it("refresh commit is blocked when every security is ignored", () => {
+    const ignored = ignoredSecurity("SE0000000002");
+    const state = ready(
+      refreshPreview(
+        {},
+        { assets: [], ignored: [ignored], excluded: ignored.asset_keys },
+      ),
+    );
+
+    expect(commitBlockedReason(state)).toBe(
+      "Nothing to update for the selected securities.",
+    );
+  });
+
+  it("refresh commit allows a selected security with only a fill", () => {
+    const asset = importAsset("sto:example", {
+      name: "Example AB",
+      buys: 0,
+      already_imported_buys: 1,
+      filled: 1,
+      has_proposed_change: true,
+    });
+    const state = ready(
+      refreshPreview(
+        {
+          fills: [
+            {
+              asset_key: asset.asset_key,
+              name: asset.name,
+              kind: "BUY",
+              quantity: 8,
+              trade_date: "2026-05-11",
+              fx_rate_to_base: "10.5",
+              source_value: null,
+              source_currency: null,
+              brokerage: null,
+              brokerage_currency: null,
+            },
+          ],
+        },
+        { assets: [asset] },
+      ),
+    );
+
+    expect(commitBlockedReason(state)).toBeNull();
+  });
+
+  it("refresh commit is blocked when the only changing security is unticked", () => {
+    const changed = importAsset("sto:example");
+    const unchanged = importAsset("sto:other", {
+      buys: 0,
+      has_proposed_change: false,
+    });
+    const state = ready(
+      refreshPreview(
+        {},
+        { assets: [changed, unchanged], excluded: [changed.asset_key] },
+      ),
+    );
+
+    expect(commitBlockedReason(state)).toBe(
+      "Nothing to update for the selected securities.",
+    );
   });
 
   it("commit is blocked until removals are ticked", () => {
@@ -90,7 +161,10 @@ describe("Avanza preview decisions", () => {
     );
     const append = importReducer(switching, {
       type: "previewRefreshed",
-      preview: importPreview({ replace_candidate_batch_id: 7 }),
+      preview: importPreview({
+        replace_candidate_batch_id: 7,
+        assets: [importAsset("sto:example", { name: "Example AB" })],
+      }),
     });
     expect(commitBlockedReason(append)).toBeNull();
   });
@@ -102,8 +176,7 @@ describe("Avanza preview decisions", () => {
 });
 
 describe("Avanza ignore list decisions", () => {
-  // Red until the import ignore list lands: excludeForRequest throws not implemented.
-  it.fails("exclude includes ignored keys exactly as the export writes them", () => {
+  it("exclude includes ignored keys exactly as the export writes them", () => {
     const fundKey = "se0000000002";
     const lockedKey = "LU0000000004";
     const stockKey = "US0000000001";
@@ -137,8 +210,7 @@ describe("Avanza ignore list decisions", () => {
     ).toEqual([lockedKey]);
   });
 
-  // Red until the import ignore list lands: ignoredLine throws not implemented.
-  it.fails("ignored line counts every entry and labels its flags", () => {
+  it("ignored line counts every entry and labels its flags", () => {
     const present = ignoredSecurity("SE0000000002", {
       name: "Birch Index Fund",
       rows_after_ignored: 3,
@@ -173,8 +245,7 @@ describe("Avanza ignore list decisions", () => {
     });
   });
 
-  // Red until the import ignore list lands: canMarkIgnored throws not implemented.
-  it.fails("mark is offered only when can_ignore", () => {
+  it("mark is offered only when can_ignore", () => {
     expect(
       canMarkIgnored(
         importAsset("US0000000001", {
@@ -193,8 +264,7 @@ describe("Avanza ignore list decisions", () => {
     ).toBe(false);
   });
 
-  // Red until the import ignore list lands: commitBlockedReason returns no reason.
-  it.fails("commit is blocked while an ignore change is pending", () => {
+  it("commit is blocked while an ignore change is pending", () => {
     const key = "US0000000001";
     const state = ready(
       importPreview({ assets: [importAsset(key, { can_ignore: true })] }),
@@ -208,8 +278,7 @@ describe("Avanza ignore list decisions", () => {
     ).toMatch(/\S/);
   });
 
-  // Red until the import ignore list lands: commitBlockedReason returns no reason.
-  it.fails("commit is blocked when every security is ignored", () => {
+  it("commit is blocked when every security is ignored", () => {
     const ignored = ignoredSecurity("SE0000000002");
     const state = ready(
       importPreview({ ignored: [ignored], excluded: ignored.asset_keys }),
