@@ -23,7 +23,8 @@ Sanitized record of one ledger repair. It holds counts only, no holdings, amount
 ## Repair
 
 - **Removal:** Lars removed the stale row himself, through the app's transaction delete.
-  It runs as a validated, undoable command.
+  It runs as a validated delete. The app has no undo for it; the recovery point is the
+  launch-time snapshot taken before the removal.
 - **Before that:** he refreshed the import from the 2026-12-02 export. That added 3 rows,
   2 sales and 1 dividend, none in the affected holding. One instrument's conviction also
   changed. The import offers to set a closing position's conviction to OTHER, so that is
@@ -33,8 +34,8 @@ Sanitized record of one ledger repair. It holds counts only, no holdings, amount
   339 in the 08:01 snapshot, after the removal.
 - **Verified on the 08:01 snapshot:** the holding has 100 shares, matching Avanza. The
   remaining sale is present. Every other row from the 2026-12-01 snapshot is unchanged.
-- **Not checkable from a snapshot:** the History entry for the removal. The command log
-  is not stored in the ledger file.
+- **No History entry exists:** the backend keeps no command log, so there is no record of
+  the removal beyond the before and after snapshots.
 
 ## Open follow-up
 
