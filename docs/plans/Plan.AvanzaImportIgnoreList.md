@@ -768,6 +768,19 @@ import ignore list`.
 
 **Verification:** documentation-only, plus the gate confirmation above.
 
+**Result (2026-12-03).** Lars rebuilt through `.\scripts\start.ps1` (UI 0.38.0, API 0.35.0)
+and opened his real export (2025-12-02..2026-12-02). The preview covered 2025-12-02 – 2026-12-01,
+account ISK, 5 new instruments, 1 split row kept, no removals. He marked the five "Not part of
+this portfolio": 230 trades, New instruments 0, "5 ignored securities". He then pressed
+Cancel and started a new import; the five stayed ignored. His words, 2026-12-03 about
+07:20 (relayed by the orchestrator as about 07:25; host clock 07:19 when recorded): "I
+tested "Cancel", and then restarted a new import. The ignored assets stayed ignored, just
+the way I wanted. The app is now closed." Nothing was committed: "Update Avanza import"
+was disabled with "Nothing to update for the selected securities." (seen in the tooltip),
+as expected because the ledger already matched the export. Human test passed. His
+follow-up feedback (own column for the mark button, a heading on the tick column, the
+blocked reason shown as visible text) is handled outside this plan.
+
 ## Documents to update
 
 | Document | Change | Phase |

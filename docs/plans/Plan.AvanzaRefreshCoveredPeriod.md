@@ -1079,6 +1079,15 @@ and layout. This is cheap to iterate.
 
 Commit: `Plan.AvanzaRefreshCoveredPeriod Phase 7: Close the re-dated-trade follow-up`.
 
+**Status (2026-12-03): open.** Lars ran the rebuilt app (UI 0.38.0, API 0.35.0) on a
+rolling-year export (2025-12-02..2026-12-02) that he had already imported the day before.
+The preview read correctly (period 2025-12-02 – 2026-12-01, account ISK, 1 split row kept,
+no removals, no re-dates), but the ledger already matched the export, so after he ignored
+the five unrelated securities there was nothing to update and nothing was committed. The
+covered-period rule therefore had no removal, re-date or fill to exercise on real data.
+This phase stays open until a real refresh with an export that brings new or changed
+trades.
+
 **Verification:** documentation-only.
 
 ## Documents to update
