@@ -12,6 +12,7 @@ import {
   canChooseAppend,
   canMarkIgnored,
   commitBlockedReason,
+  commitReasonDisplay,
   excludeForRequest,
   ignoredLine,
   shouldRepreview,
@@ -70,7 +71,7 @@ describe("Avanza preview decisions", () => {
     );
 
     expect(commitBlockedReason(state)).toBe(
-      "Nothing to update for the selected securities.",
+      "Nothing to update: the ledger already matches this export.",
     );
   });
 
@@ -107,7 +108,7 @@ describe("Avanza preview decisions", () => {
     expect(commitBlockedReason(state)).toBeNull();
   });
 
-  it("refresh commit is blocked when the only changing security is unticked", () => {
+  it("refresh commit explains when the only changed security is unticked", () => {
     const changed = importAsset("sto:example");
     const unchanged = importAsset("sto:other", {
       buys: 0,
@@ -122,6 +123,19 @@ describe("Avanza preview decisions", () => {
 
     expect(commitBlockedReason(state)).toBe(
       "Nothing to update for the selected securities.",
+    );
+  });
+
+  it("refresh commit explains the ledger already matches when no security has a proposed change", () => {
+    const unchanged = importAsset("sto:example", {
+      buys: 0,
+      already_imported_buys: 1,
+      has_proposed_change: false,
+    });
+    const state = ready(refreshPreview({}, { assets: [unchanged] }));
+
+    expect(commitBlockedReason(state)).toBe(
+      "Nothing to update: the ledger already matches this export.",
     );
   });
 
@@ -173,6 +187,51 @@ describe("Avanza preview decisions", () => {
     expect(showUndo(importResult(true))).toBe(true);
     expect(showUndo(importResult(false))).toBe(false);
   });
+});
+
+describe("commit reason display", () => {
+  const reason = "The preview needs to be updated.";
+  const options = {
+    previewLoading: false,
+    repreview: false,
+    refusal: undefined,
+    reasonId: "commit-reason",
+    refusalId: "refresh-refusal",
+  };
+
+  it("uses the visible reason as the button description", () => {
+    expect(commitReasonDisplay(reason, options)).toEqual({
+      visibleReason: reason,
+      describedById: options.reasonId,
+      title: undefined,
+    });
+  });
+
+  it("uses the visible refusal as the button description", () => {
+    const refusal = "A refresh requires an export from one account.";
+
+    expect(commitReasonDisplay(refusal, { ...options, refusal })).toEqual({
+      visibleReason: null,
+      describedById: options.refusalId,
+      title: undefined,
+    });
+  });
+
+  it.each([
+    { status: "updating", repreview: true, previewLoading: false },
+    { status: "loading", repreview: false, previewLoading: true },
+  ])(
+    "keeps the reason in the title while the preview is $status",
+    ({ repreview, previewLoading }) => {
+      expect(
+        commitReasonDisplay(reason, { ...options, repreview, previewLoading }),
+      ).toEqual({
+        visibleReason: null,
+        describedById: undefined,
+        title: reason,
+      });
+    },
+  );
 });
 
 describe("Avanza ignore list decisions", () => {

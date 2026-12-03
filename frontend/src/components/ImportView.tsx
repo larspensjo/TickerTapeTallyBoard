@@ -37,6 +37,7 @@ import {
   canMarkIgnored,
   changeConfirmation,
   commitBlockedReason,
+  commitReasonDisplay,
   convictionCommitParams,
   excludeForRequest,
   ignoredLine,
@@ -376,6 +377,8 @@ export function ImportView({
 }) {
   const navigate = useNavigate();
   const assetNameIdPrefix = useId();
+  const reasonId = useId();
+  const refusalId = useId();
   const [state, dispatch] = useReducer(importReducer, INITIAL_STATE);
   const [fileBytes, setFileBytes] = useState<ArrayBuffer | null>(null);
   const [showAlreadyImported, setShowAlreadyImported] = useState(false);
@@ -597,6 +600,10 @@ export function ImportView({
   const ignored = source === "avanza" && preview ? ignoredLine(preview) : null;
   const refresh = isRefreshMode && previewIsCurrent ? preview?.refresh : null;
   const refusal = refresh?.refusal?.message;
+  const { visibleReason, describedById, title } = commitReasonDisplay(
+    blockedReason,
+    { previewLoading, repreview, refusal, reasonId, refusalId },
+  );
   const resultSummary = refreshResultSummary(state);
   const commitDisabled = blockedReason !== null || isBusy;
 
@@ -713,7 +720,8 @@ export function ImportView({
                     <table>
                       <thead>
                         <tr>
-                          <th className="checkbox-head">
+                          <th className="checkbox-head" aria-label="Import">
+                            <span>Import</span>
                             <input
                               type="checkbox"
                               className="asset-check"
@@ -731,6 +739,7 @@ export function ImportView({
                             />
                           </th>
                           <th>Asset</th>
+                          {source === "avanza" ? <th>Portfolio</th> : null}
                           <th>Currency</th>
                           <th>Buys</th>
                           <th>Sells</th>
@@ -790,24 +799,27 @@ export function ImportView({
                                         </span>
                                       ) : null}
                                     </div>
-                                    {source === "avanza" &&
-                                    canMarkIgnored(asset) ? (
-                                      <button
-                                        type="button"
-                                        className="button secondary compact"
-                                        aria-describedby={assetNameId}
-                                        title="Leave this security unticked in every Avanza import. Only imports are affected; nothing in the ledger changes."
-                                        disabled={ignoreControlsDisabled}
-                                        onClick={() =>
-                                          void onIgnoreSecurity(asset)
-                                        }
-                                      >
-                                        Not part of this portfolio
-                                      </button>
-                                    ) : null}
                                   </div>
                                 </div>
                               </td>
+                              {source === "avanza" ? (
+                                <td>
+                                  {canMarkIgnored(asset) ? (
+                                    <button
+                                      type="button"
+                                      className="button secondary compact"
+                                      aria-describedby={assetNameId}
+                                      title="Leave this security unticked in every Avanza import. Only imports are affected; nothing in the ledger changes."
+                                      disabled={ignoreControlsDisabled}
+                                      onClick={() =>
+                                        void onIgnoreSecurity(asset)
+                                      }
+                                    >
+                                      Not part of this portfolio
+                                    </button>
+                                  ) : null}
+                                </td>
+                              ) : null}
                               <td>{asset.currency}</td>
                               <td className="number">
                                 {formatGroupedNumber(asset.buys)}
@@ -958,10 +970,7 @@ export function ImportView({
 
               {repreview ? <p role="status">Updating preview…</p> : null}
               {refusal ? (
-                <p
-                  className="import-change-warning"
-                  id="avanza-refresh-refusal"
-                >
+                <p className="import-change-warning" id={refusalId}>
                   {refusal}
                 </p>
               ) : null}
@@ -1004,6 +1013,11 @@ export function ImportView({
               ) : null}
 
               <div className="form-actions import-actions">
+                {visibleReason !== null ? (
+                  <p className="form-hint" id={reasonId}>
+                    {visibleReason}
+                  </p>
+                ) : null}
                 <button
                   type="button"
                   className="button secondary"
@@ -1039,7 +1053,8 @@ export function ImportView({
                       type="button"
                       className="button outline danger"
                       disabled={commitDisabled}
-                      title={blockedReason ?? undefined}
+                      title={title}
+                      aria-describedby={describedById}
                       onClick={() => void onCommit(isDuplicate)}
                     >
                       Confirm append
@@ -1061,10 +1076,8 @@ export function ImportView({
                       type="button"
                       className="button primary"
                       disabled={commitDisabled}
-                      title={blockedReason ?? undefined}
-                      aria-describedby={
-                        refusal ? "avanza-refresh-refusal" : undefined
-                      }
+                      title={title}
+                      aria-describedby={describedById}
                       onClick={() => void onCommit(false)}
                     >
                       Update Avanza import
@@ -1075,7 +1088,8 @@ export function ImportView({
                     type="button"
                     className="button outline danger"
                     disabled={commitDisabled}
-                    title={blockedReason ?? undefined}
+                    title={title}
+                    aria-describedby={describedById}
                     onClick={() => dispatch({ type: "confirmDuplicate" })}
                   >
                     Import anyway...
@@ -1085,7 +1099,8 @@ export function ImportView({
                     type="button"
                     className="button primary"
                     disabled={commitDisabled}
-                    title={blockedReason ?? undefined}
+                    title={title}
+                    aria-describedby={describedById}
                     onClick={() => void onCommit(isDuplicate)}
                   >
                     {isDuplicate ? "Import anyway" : "Commit import"}

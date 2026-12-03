@@ -217,16 +217,20 @@ export function avanzaCommitBlockedReason(state: State): string | null {
   if (state.pending) {
     return "Wait for the ignore change to finish.";
   }
-  const hasWritableAssets = state.preview?.assets.some(
+  const assets = state.preview?.assets;
+  const hasWritableAssets = assets?.some(
     (asset) =>
       asset.has_proposed_change && isAssetSelected(asset, state.selected),
   );
-  if (!hasWritableAssets) {
-    return state.mode === "append"
-      ? "Nothing to import for the selected securities."
-      : "Nothing to update for the selected securities.";
+  if (hasWritableAssets) {
+    return null;
   }
-  return null;
+  if (state.mode === "append") {
+    return "Nothing to import for the selected securities.";
+  }
+  return assets?.some((asset) => asset.has_proposed_change)
+    ? "Nothing to update for the selected securities."
+    : "Nothing to update: the ledger already matches this export.";
 }
 
 export function commitBlockedReason(
@@ -269,6 +273,39 @@ export function commitBlockedReason(
     return "All rows are already imported — nothing to commit";
   }
   return null;
+}
+
+export function commitReasonDisplay(
+  blockedReason: string | null,
+  {
+    previewLoading,
+    repreview,
+    refusal,
+    reasonId,
+    refusalId,
+  }: {
+    previewLoading: boolean;
+    repreview: boolean;
+    refusal: string | undefined;
+    reasonId: string;
+    refusalId: string;
+  },
+) {
+  if (refusal) {
+    return { visibleReason: null, describedById: refusalId, title: undefined };
+  }
+  if (previewLoading || repreview || blockedReason === null) {
+    return {
+      visibleReason: null,
+      describedById: undefined,
+      title: blockedReason ?? undefined,
+    };
+  }
+  return {
+    visibleReason: blockedReason,
+    describedById: reasonId,
+    title: undefined,
+  };
 }
 
 export function canChooseAppend(state: State): boolean {

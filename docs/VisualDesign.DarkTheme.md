@@ -330,12 +330,17 @@ and stopped falling can change before the close.
 labels in Label-strong/`--text-muted`; focus = 1.5px `--accent` border + soft
 ring. Primary submit is the accent pill.
 
-**Import preview — ignored securities.** Eligible Avanza asset rows offer a
-compact “Not part of this portfolio” button. A single collapsed line shows the
-count of ignored securities with a Show/Hide button. Expanded rows show the
-name, ISIN, ignored date and an Un-ignore button. “N rows dated after you ignored
-it” appears only for positive counts and uses `--warning`, as does “has ledger
-rows”. “not in this export” uses `--text-muted`.
+**Import preview.** Eligible Avanza asset rows offer a compact “Not part of this
+portfolio” button in its own Portfolio column after the asset name and details.
+The tick-box column is headed “Import”. A single collapsed line shows the count
+of ignored securities with a Show/Hide button. Expanded rows show the name,
+ISIN, ignored date and an Un-ignore button. “N rows dated after you ignored it”
+appears only for positive counts and uses `--warning`, as does “has ledger rows”.
+“not in this export” uses `--text-muted`.
+
+The reason a commit is blocked appears as form-hint text beside the action
+buttons and describes the disabled commit button. The line is hidden while the
+preview loads or updates, or when a refresh refusal is already visible.
 
 **Buttons** (height ~36, `--radius-pill`):
 - Primary: `--accent` fill, `--text-on-accent`; hover `--accent-hover`, active `--accent-active`.

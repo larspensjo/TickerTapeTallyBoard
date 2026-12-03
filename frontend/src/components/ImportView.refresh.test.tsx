@@ -135,11 +135,11 @@ describe("Avanza import preview", () => {
     renderImport();
     chooseFile();
 
-    const updateButton = await screen.findByRole("button", update);
+    const reason = "Confirm the removals to update this import.";
+    expect(await screen.findByText(reason)).toBeVisible();
+    const updateButton = screen.getByRole("button", update);
     expect(updateButton).toBeDisabled();
-    expect(updateButton).toHaveAccessibleDescription(
-      "Confirm the removals to update this import.",
-    );
+    expect(updateButton).toHaveAccessibleDescription(reason);
     expect(
       screen.getByRole("region", { name: "Will be removed" }),
     ).toBeVisible();
@@ -283,6 +283,82 @@ describe("Avanza import preview", () => {
     expect(requestQuery(2).get("mode")).toBe("append");
     expect(requestQuery(2).has("confirm_changes")).toBe(false);
   });
+
+  it("shows why the append confirmation is disabled", async () => {
+    respondWith(refreshPreview());
+    respondWith(importPreview({ replace_candidate_batch_id: 7 }));
+    renderImport();
+    chooseFile();
+
+    fireEvent.click(await screen.findByRole("button", append));
+
+    const reason = "Nothing to import for the selected securities.";
+    expect(await screen.findByText(reason)).toBeVisible();
+    const confirmButton = screen.getByRole("button", confirmAppend);
+    expect(confirmButton).toBeDisabled();
+    expect(confirmButton).toHaveAccessibleDescription(reason);
+  });
+
+  it("shows why importing a duplicate is disabled", async () => {
+    respondWith(importPreview({ duplicate_of_batch_id: 7 }));
+    renderImport();
+    chooseFile();
+
+    const reason = "Nothing to import for the selected securities.";
+    expect(await screen.findByText(reason)).toBeVisible();
+    const duplicateButton = screen.getByRole("button", {
+      name: "Import anyway...",
+    });
+    expect(duplicateButton).toBeDisabled();
+    expect(duplicateButton).toHaveAccessibleDescription(reason);
+  });
+
+  it("shows and describes the disabled refresh action when the ledger already matches", async () => {
+    respondWith(
+      refreshPreview(
+        {},
+        {
+          assets: [
+            importAsset("sto:unchanged", {
+              name: "Unchanged AB",
+              has_proposed_change: false,
+            }),
+          ],
+        },
+      ),
+    );
+    renderImport();
+    chooseFile();
+
+    const reason = "Nothing to update: the ledger already matches this export.";
+    expect(await screen.findByText(reason)).toBeVisible();
+    const updateButton = screen.getByRole("button", update);
+    expect(updateButton).toBeDisabled();
+    expect(updateButton).toHaveAccessibleDescription(reason);
+  });
+});
+
+describe("Sharesight import preview", () => {
+  it("has no Portfolio column or ignore action", async () => {
+    respondWith(
+      importPreview({
+        assets: [importAsset("sto:example", { can_ignore: true })],
+      }),
+    );
+    renderImport();
+    fireEvent.click(screen.getByRole("button", { name: "Sharesight" }));
+    chooseFile();
+
+    expect(
+      await screen.findByRole("columnheader", { name: "Asset" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("columnheader", { name: "Portfolio" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Not part of this portfolio" }),
+    ).toBeNull();
+  });
 });
 
 describe("Avanza ignore list controls", () => {
@@ -380,6 +456,12 @@ describe("Avanza ignore list controls", () => {
 
     const mark = { name: "Not part of this portfolio" };
     fireEvent.click(await screen.findByRole("button", { name: "Show" }));
+    expect(screen.getByRole("columnheader", { name: "Import" })).toBeVisible();
+    expect(
+      screen.getByRole("columnheader", { name: "Portfolio" }),
+    ).toBeVisible();
+    const stockRow = screen.getByRole("row", { name: new RegExp(stock.name) });
+    expect(within(stockRow).getByRole("button", mark)).toBeVisible();
     const controls = () => [
       screen.getByRole("button", mark),
       screen.getByRole("button", { name: /^Un-ignore\b/ }),
@@ -416,6 +498,7 @@ describe("Avanza ignore list controls", () => {
     });
     await waitFor(() => expect(fetchImport).toHaveBeenCalledTimes(3));
     expect(screen.getByRole("status")).toHaveTextContent("Updating preview…");
+    expect(screen.queryByText("The preview needs to be updated.")).toBeNull();
     expect(requestQuery(2).get("exclude")?.split(",").sort()).toEqual([
       stock.asset_key,
       fundKey,
