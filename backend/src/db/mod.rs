@@ -22,6 +22,7 @@ pub mod testing;
 
 pub use memory_pool::memory_pool;
 pub use pool::{
-    journal_mode, migrate, open, pending_migrations, CreateMissing, OpenError, OpenedLedger,
+    journal_mode, migrate, open, open_with_busy_timeout, pending_migrations, CreateMissing,
+    OpenError, OpenedLedger,
 };
 pub use repo_error::RepoError;

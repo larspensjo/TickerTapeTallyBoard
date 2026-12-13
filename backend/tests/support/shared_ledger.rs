@@ -88,13 +88,15 @@ impl SharedLedgerFile {
     }
 
     pub(super) async fn state_a_with_busy_timeout(&mut self, ms: u64) -> AppState {
-        let options = file_options(&self.location).busy_timeout(Duration::from_millis(ms));
-        let pool = SqlitePoolOptions::new()
-            .connect_with(options)
-            .await
-            .expect("open test ledger with a short busy timeout");
-        self.pools.push(pool.clone());
-        state_with_pool(pool)
+        let opened = db::open_with_busy_timeout(
+            &self.location,
+            db::CreateMissing::No,
+            Duration::from_millis(ms),
+        )
+        .await
+        .expect("open test ledger with a short busy timeout");
+        self.pools.push(opened.pool.clone());
+        state_with_pool(opened.pool)
     }
 
     pub(super) async fn pool_b(&mut self) -> SqlitePool {

@@ -227,7 +227,6 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    #[ignore = "fixed by atomic ledger writes"]
     async fn busy_refusal_keeps_the_data_revision() {
         let state = AppState::for_tests().await;
         let before = state

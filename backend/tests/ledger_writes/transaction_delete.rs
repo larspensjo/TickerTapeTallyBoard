@@ -129,7 +129,6 @@ async fn ledger_ids(pool: &SqlitePool, instrument_id: i64) -> Vec<i64> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn delete_waits_for_another_connections_delete_and_validates_after_it() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -171,7 +170,6 @@ async fn delete_waits_for_another_connections_delete_and_validates_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn delete_waits_for_another_connections_sale_and_validates_after_it() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -213,7 +211,6 @@ async fn delete_waits_for_another_connections_sale_and_validates_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn delete_blocked_past_the_busy_timeout_is_refused_as_busy() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -276,7 +273,6 @@ async fn delete_blocked_past_the_busy_timeout_is_refused_as_busy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn delete_whose_commit_cannot_get_the_lock_is_refused_as_busy() {
     let mut file = SharedLedgerFile::new("delete-busy-at-commit", JournalMode::Delete).await;
     let state = file.state_a_with_busy_timeout(100).await;
@@ -330,7 +326,6 @@ async fn delete_completes_on_a_one_connection_ledger() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by atomic ledger writes"]
 async fn overlapping_deletes_cannot_remove_both_supporting_buys() {
     let state = race_state().await;
     let ledger = supporting_buys(&state).await;

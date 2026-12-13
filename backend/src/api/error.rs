@@ -70,7 +70,11 @@ impl ApiError {
     }
 
     pub fn ledger_busy() -> Self {
-        unimplemented!("return the ledger busy refusal")
+        Self::new(
+            StatusCode::CONFLICT,
+            "ledger_busy",
+            "Another change to the ledger is still being saved. Try again in a moment.",
+        )
     }
 
     pub fn demo_read_only() -> Self {

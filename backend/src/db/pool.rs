@@ -1,4 +1,4 @@
-use std::{fmt, fs, path::PathBuf, str::FromStr};
+use std::{fmt, fs, path::PathBuf, str::FromStr, time::Duration};
 
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions},
@@ -6,6 +6,8 @@ use sqlx::{
 };
 
 use crate::ledger::LedgerLocation;
+
+pub(crate) const LEDGER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateMissing {
@@ -49,6 +51,14 @@ pub async fn open(
     location: &LedgerLocation,
     create: CreateMissing,
 ) -> Result<OpenedLedger, OpenError> {
+    open_with_busy_timeout(location, create, LEDGER_BUSY_TIMEOUT).await
+}
+
+pub async fn open_with_busy_timeout(
+    location: &LedgerLocation,
+    create: CreateMissing,
+    busy_timeout: Duration,
+) -> Result<OpenedLedger, OpenError> {
     let path = location.path.as_ref().ok_or(OpenError::NotFileBacked)?;
     let existed = path.exists();
 
@@ -67,8 +77,14 @@ pub async fn open(
 
     let options = SqliteConnectOptions::from_str(&location.url)?
         .create_if_missing(matches!(create, CreateMissing::Yes))
-        .foreign_keys(true);
+        .foreign_keys(true)
+        .busy_timeout(busy_timeout);
     let pool = SqlitePoolOptions::new().connect_with(options).await?;
+    let mode = journal_mode(&pool).await?;
+    crate::engine_info!(
+        "opened ledger {} (journal mode: {mode}, busy timeout: {busy_timeout:?})",
+        path.display()
+    );
 
     Ok(OpenedLedger {
         pool,
@@ -76,8 +92,10 @@ pub async fn open(
     })
 }
 
-pub async fn journal_mode(_pool: &SqlitePool) -> Result<String, sqlx::Error> {
-    unimplemented!("read the ledger's journal mode")
+pub async fn journal_mode(pool: &SqlitePool) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(pool)
+        .await
 }
 
 pub async fn pending_migrations(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
@@ -168,7 +186,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by atomic ledger writes"]
     async fn opening_a_ledger_keeps_and_reports_its_journal_mode() {
         for (mode, expected) in [
             (SqliteJournalMode::Delete, "delete"),

@@ -154,6 +154,17 @@ pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<TransactionRow>, 
     Ok(row)
 }
 
+pub async fn find_in_tx(
+    conn: &mut SqliteConnection,
+    id: i64,
+) -> Result<Option<TransactionRow>, RepoError> {
+    let row = sqlx::query_as::<_, TransactionRow>(FIND_SQL)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row)
+}
+
 /// All of one instrument's transactions as domain rows, ordered `(trade_date, id)`.
 pub async fn ledger_for_instrument(
     pool: &SqlitePool,
@@ -260,10 +271,10 @@ pub async fn replace(
     Ok(row)
 }
 
-pub async fn delete(pool: &SqlitePool, id: i64) -> Result<u64, RepoError> {
+pub async fn delete_in_tx(conn: &mut SqliteConnection, id: i64) -> Result<u64, RepoError> {
     let result = sqlx::query("DELETE FROM transactions WHERE id = ?")
         .bind(id)
-        .execute(pool)
+        .execute(conn)
         .await?;
     Ok(result.rows_affected())
 }

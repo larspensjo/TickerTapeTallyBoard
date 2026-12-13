@@ -13,9 +13,8 @@ use crate::api::{error::ApiError, extract::ApiJson};
 use crate::db::instruments::{self, InstrumentRow};
 use crate::db::transactions::{self, NewTransaction, TransactionRow};
 use crate::domain::{self, LedgerTransaction, ProposedTransaction, TransactionKind};
+use crate::ledger_writes::transactions::{self as transaction_writes, PROSPECTIVE_TRANSACTION_ID};
 use crate::state::AppState;
-
-const PROSPECTIVE_TRANSACTION_ID: i64 = i64::MAX;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TransactionKindDto {
@@ -251,17 +250,7 @@ pub async fn remove(
     Path(id): Path<i64>,
 ) -> Result<impl IntoResponse, ApiError> {
     crate::api::reject_demo_mutation(&state)?;
-
-    let existing = transactions::find(&state.pool, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("transaction", id))?;
-
-    assert_ledger_valid(&state.pool, existing.instrument_id, Some(id), None).await?;
-    let deleted = transactions::delete(&state.pool, id).await?;
-    if deleted == 0 {
-        return Err(ApiError::not_found("transaction", id));
-    }
-
+    transaction_writes::delete_transaction(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -353,29 +342,14 @@ fn transaction_currency(
     }
 }
 
-/// Re-derive the instrument's ledger with the proposed change applied; reject if
-/// any step is invalid (decision: every write must leave the ledger derivable).
 async fn assert_ledger_valid(
     pool: &SqlitePool,
     instrument_id: i64,
     exclude_id: Option<i64>,
     extra: Option<LedgerTransaction>,
 ) -> Result<(), ApiError> {
-    let mut ledger: Vec<LedgerTransaction> =
-        transactions::ledger_for_instrument(pool, instrument_id).await?;
-    if let Some(excluded) = exclude_id {
-        ledger.retain(|tx| tx.id != excluded);
-    }
-    if let Some(extra) = extra {
-        ledger.push(extra);
-    }
-    ledger.sort_by_key(|tx| (tx.trade_date, tx.id));
-    domain::derive_position(&ledger).map_err(|error| {
-        let transaction_id = (error.transaction_id() != PROSPECTIVE_TRANSACTION_ID)
-            .then_some(error.transaction_id());
-        ApiError::from_ledger_error(error, transaction_id)
-    })?;
-    Ok(())
+    let ledger = transactions::ledger_for_instrument(pool, instrument_id).await?;
+    transaction_writes::assert_ledger_valid(ledger, exclude_id, extra)
 }
 
 #[cfg(test)]
