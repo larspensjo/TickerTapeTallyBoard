@@ -11,6 +11,16 @@ mod avanza_refresh;
 mod avanza_refresh_covered_period;
 #[path = "import_api/conviction_guard.rs"]
 mod conviction_guard;
+#[path = "support/lock_wait.rs"]
+mod lock_wait;
+#[path = "import_api/overlapping_commits.rs"]
+mod overlapping_commits;
+#[path = "support/shared_ledger.rs"]
+#[allow(
+    dead_code,
+    reason = "Some lock scenarios are only used by other test suites"
+)]
+mod shared_ledger;
 
 const SYNTHETIC: &[u8] = include_bytes!("fixtures/sharesight_synthetic.csv");
 const AVANZA: &[u8] = include_bytes!("fixtures/avanza_synthetic.csv");
@@ -22,6 +32,19 @@ const TWO_ASSETS_ONE_BAD: &str = concat!(
     "NASDAQ,MSFT,Microsoft,Buy,12/06/2026,10,\"12,50\",USD,\"0,00\",\"0,00\",SEK,\"0,100000\",\"1250,00\",All Trades,\n",
     "XETR,ASML,ASML Holding,Sell,12/06/2026,−4,\"600,00\",EUR,\"0,00\",\"0,00\",SEK,\"0,100000\",\"−2400,00\",All Trades,\n",
 );
+const AVANZA_HEADER: &str = "Datum;Konto;Typ av transaktion;Värdepapper/beskrivning;Antal;Kurs;Belopp;Transaktionsvaluta;Courtage;Valutakurs;Instrumentvaluta;ISIN;Resultat\n";
+const STOCK_ISIN: &str = "US0000000001";
+const STOCK_BUY: &str = "2026-01-01;ISK;Köp;Synthetic Stock;5;10;-500;SEK;0;10;USD;US0000000001;";
+const STOCK_EXTRA: &str = "2026-01-20;ISK;Köp;Synthetic Stock;3;12;-360;SEK;0;10;USD;US0000000001;";
+const SHARESIGHT_INDEX_BUY: &str = concat!(
+    "Synthetic Portfolio - All Trades Report between 2026-01-01 and 2026-01-31\n",
+    "Market,Code,Name,Type,Date,Quantity,Price,Instrument Currency,Cost base per share (SEK),Brokerage,Brokerage Currency,Exchange Rate,Value,,Comments\n",
+    "XETR,SYNIDX,Synthetic Index Fund,Buy,05/01/2026,1,10,EUR,0,0,SEK,\"0,100000\",100,All Trades,\n",
+);
+
+fn avanza_csv(rows: &[&str]) -> String {
+    format!("{AVANZA_HEADER}{}\n", rows.join("\n"))
+}
 
 async fn test_state() -> AppState {
     AppState::for_tests().await

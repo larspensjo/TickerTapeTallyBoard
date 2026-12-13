@@ -1,10 +1,11 @@
-use super::{send_bytes, send_json, send_json_body, AppState, StatusCode, Value};
+use super::{
+    avanza_csv, send_bytes, send_json, send_json_body, AppState, StatusCode, Value,
+    SHARESIGHT_INDEX_BUY, STOCK_BUY, STOCK_EXTRA, STOCK_ISIN as STOCK,
+};
 use chrono::{Days, NaiveDate};
 use serde_json::json;
 use ticker_tape_tally_board_backend::clock::Clock;
 
-const HEADER: &str = "Datum;Konto;Typ av transaktion;Värdepapper/beskrivning;Antal;Kurs;Belopp;Transaktionsvaluta;Courtage;Valutakurs;Instrumentvaluta;ISIN;Resultat\n";
-const STOCK: &str = "US0000000001";
 const FUND: &str = "SE0000000002";
 const ETF: &str = "IE0000000003";
 const LOCKED_FUND: &str = "LU0000000004";
@@ -12,8 +13,6 @@ const FUND_NAME: &str = "Synthetic Index Fund";
 const LOCKED_FUND_NAME: &str = "Synthetic Fractional Fund";
 const IGNORED_ON: &str = "2026-01-10";
 
-const STOCK_BUY: &str = "2026-01-01;ISK;Köp;Synthetic Stock;5;10;-500;SEK;0;10;USD;US0000000001;";
-const STOCK_EXTRA: &str = "2026-01-20;ISK;Köp;Synthetic Stock;3;12;-360;SEK;0;10;USD;US0000000001;";
 const FUND_BUY: &str = "2026-01-05;ISK;Köp;Synthetic Index Fund;5;10;;EUR;;;EUR;SE0000000002;";
 const FUND_LATER: &str = "2026-01-31;ISK;Köp;Synthetic Index Fund;2;11;;EUR;;;EUR;SE0000000002;";
 const ETF_BUY: &str = "2026-01-12;ISK;Köp;Synthetic ETF;3;20;-600;SEK;0;10;USD;IE0000000003;";
@@ -28,10 +27,6 @@ async fn state() -> AppState {
     AppState::for_tests()
         .await
         .with_clock(Clock::fixed(ignored_day()))
-}
-
-fn avanza_csv(rows: &[&str]) -> String {
-    format!("{HEADER}{}\n", rows.join("\n"))
 }
 
 fn items<'a>(body: &'a Value, field: &str) -> &'a [Value] {
@@ -596,15 +591,14 @@ async fn ignored_securities_are_sorted_by_name() {
 
 #[tokio::test]
 async fn sharesight_preview_ignores_the_list() {
-    let csv = concat!(
-        "Synthetic Portfolio - All Trades Report between 2026-01-01 and 2026-01-31\n",
-        "Market,Code,Name,Type,Date,Quantity,Price,Instrument Currency,Cost base per share (SEK),Brokerage,Brokerage Currency,Exchange Rate,Value,,Comments\n",
-        "XETR,SYNIDX,Synthetic Index Fund,Buy,05/01/2026,1,10,EUR,0,0,SEK,\"0,100000\",100,All Trades,\n",
-    );
     let state = state().await;
     let (ignore_status, entry) = put_ignore(&state, FUND, FUND_NAME).await;
-    let (status, shown) =
-        send_bytes(&state, "/api/import/sharesight/preview", csv.as_bytes()).await;
+    let (status, shown) = send_bytes(
+        &state,
+        "/api/import/sharesight/preview",
+        SHARESIGHT_INDEX_BUY.as_bytes(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "Sharesight preview: {shown}");
     assert_eq!(shown["ignored"], json!([]));
     let assets = items(&shown, "assets");
