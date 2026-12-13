@@ -293,6 +293,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_sek_buy_without_rate_has_available_cost_basis() {
+        let state = AppState::for_tests()
+            .await
+            .with_clock(crate::clock::Clock::fixed("2026-06-03".parse().unwrap()));
+        let id = instrument(&state, "EVO", "STO", "SEK").await;
+        let (status, created) = send(
+            &state,
+            "POST",
+            "/api/transactions",
+            json!({"instrument_id":id,"type":"Buy","trade_date":"2026-06-01",
+                   "quantity":3,"price":"100","currency":"SEK"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+
+        let holdings = holdings_by_symbol(&state).await;
+        let base = &holdings["EVO"]["base"];
+        assert_eq!(base["status"], "available", "SEK buy cost basis: {base}");
+        assert_eq!(base["cost_basis_base"], "300.00");
+        assert!(base.get("reasons").is_none());
+    }
+
+    #[tokio::test]
     async fn missing_fx_reports_unavailable_base_with_reason() {
         let state = AppState::for_tests().await;
         let id = instrument(&state, "ASML", "EURONEXT", "EUR").await;

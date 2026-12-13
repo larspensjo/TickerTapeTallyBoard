@@ -22,6 +22,10 @@ tax calculation.
   means SEK per 1 USD.
 - The app converts to SEK at read/valuation time. It does not persist only a
   pre-converted SEK value.
+- A transaction stored without `fx_rate_to_base` is read at rate 1 if its
+  currency is SEK, regardless of letter case. The fallback applies only at read
+  time and only to SEK. Sub-unit currencies such as GBp retain their stored FX
+  state.
 - Historical FX must be available from the earliest trade date needed for
   valuation, not only for the latest date.
 

@@ -85,7 +85,12 @@ impl TransactionRow {
             quantity: self.quantity,
             price: parse_decimal(self.price.as_deref())?,
             dividend_per_share: parse_decimal(self.dividend_per_share.as_deref())?,
-            fx_rate_to_base: parse_decimal(self.fx_rate_to_base.as_deref())?,
+            fx_rate_to_base: parse_decimal(self.fx_rate_to_base.as_deref())?.or_else(|| {
+                self.currency
+                    .as_deref()
+                    .filter(|currency| currency.eq_ignore_ascii_case("SEK"))
+                    .map(|_| Decimal::ONE)
+            }),
             brokerage_base: parse_decimal(self.brokerage.as_deref())?.unwrap_or(Decimal::ZERO),
         })
     }
@@ -366,4 +371,56 @@ pub async fn insert_with_id_in_tx(
         .fetch_one(&mut *conn)
         .await?;
     Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn sek_row_without_rate_reads_as_rate_one() {
+        let mut row = TransactionRow {
+            id: 1,
+            instrument_id: 1,
+            kind: "BUY".to_owned(),
+            trade_date: "2026-06-01".to_owned(),
+            quantity: 3,
+            price: Some("100".to_owned()),
+            dividend_per_share: None,
+            currency: None,
+            fx_rate_to_base: None,
+            brokerage: None,
+            brokerage_currency: None,
+            source_value: None,
+            source_currency: None,
+            note: None,
+            import_batch_id: None,
+        };
+        for currency in ["SEK", "sek", "Sek"] {
+            row.currency = Some(currency.to_owned());
+            assert_eq!(
+                row.to_ledger().expect("SEK buy").fx_rate_to_base,
+                Some(Decimal::ONE),
+                "a stored {currency:?} buy without FX should derive at rate one"
+            );
+        }
+
+        for currency in ["USD", "GBp"] {
+            row.currency = Some(currency.to_owned());
+            assert_eq!(
+                row.to_ledger().expect("buy").fx_rate_to_base,
+                None,
+                "a stored {currency} buy without FX should have no rate"
+            );
+        }
+
+        row.currency = Some("SEK".to_owned());
+        row.fx_rate_to_base = Some("1.25".to_owned());
+        assert_eq!(
+            row.to_ledger().expect("SEK buy").fx_rate_to_base,
+            Some(dec!(1.25)),
+            "an explicit SEK rate should be preserved"
+        );
+    }
 }

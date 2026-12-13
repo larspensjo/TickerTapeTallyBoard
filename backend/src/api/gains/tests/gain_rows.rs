@@ -410,6 +410,48 @@ async fn dividend_income_appears_in_gain_row_and_totals() {
 }
 
 #[tokio::test]
+async fn manual_sek_sell_without_rate_has_available_realized_gain() {
+    let state = AppState::for_tests()
+        .await
+        .with_clock(crate::clock::Clock::fixed("2026-06-06".parse().unwrap()));
+    let id = instrument(&state, "EVO", "STO", BASE_CURRENCY).await;
+    let (status, buy) = send(
+        &state,
+        "POST",
+        "/api/transactions",
+        json!({"instrument_id":id,"type":"Buy","trade_date":"2026-06-01",
+               "quantity":10,"price":"100","currency":BASE_CURRENCY,"fx_rate_to_base":"1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{buy}");
+    let (status, sell) = send(
+        &state,
+        "POST",
+        "/api/transactions",
+        json!({"instrument_id":id,"type":"Sell","trade_date":"2026-06-05",
+               "quantity":4,"price":"150","currency":BASE_CURRENCY}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sell}");
+
+    let (status, body) = send(&state, "GET", "/api/gains", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = body["rows"]
+        .as_array()
+        .expect("gain rows")
+        .iter()
+        .find(|row| row["instrument"]["id"] == id)
+        .expect("gain row for the partially sold holding");
+    let gain = &row["realized_gain_base"];
+    assert_eq!(
+        gain["status"], "available",
+        "SEK sell realized gain: {gain}"
+    );
+    assert_eq!(gain["value"], "200.00");
+    assert!(gain.get("reasons").is_none());
+}
+
+#[tokio::test]
 async fn gains_open_row_exposes_realized_gain_base() {
     let state = AppState::for_tests().await;
     let sold_id = instrument(&state, "SELLER", "STO", BASE_CURRENCY).await;

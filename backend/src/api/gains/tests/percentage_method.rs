@@ -47,9 +47,9 @@ async fn gains_all_mode_uses_one_report_start_for_row_denominators() {
     // Both rows share the same report_start_date regardless of when each was first bought.
     assert_eq!(early_row["performance_start_date"], "2026-01-01");
     assert_eq!(later_row["performance_start_date"], "2026-01-01");
-    // performance_denominator_base = cost_basis_base; SEK buys with no fx_rate_to_base are unavailable.
-    assert_unavailable_status(&early_row["performance_denominator_base"]);
-    assert_unavailable_status(&later_row["performance_denominator_base"]);
+    // performance_denominator_base = cost_basis_base; SEK buys with no fx_rate_to_base read as rate 1.
+    assert_available_status(&early_row["performance_denominator_base"]);
+    assert_available_status(&later_row["performance_denominator_base"]);
 }
 
 async fn seed_june_fixture(state: &AppState) -> i64 {
