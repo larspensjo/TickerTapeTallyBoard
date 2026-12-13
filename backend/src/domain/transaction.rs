@@ -47,6 +47,16 @@ pub struct ProposedTransaction {
     pub brokerage_base: Option<Decimal>,
 }
 
+impl ProposedTransaction {
+    /// Validate the date of a manually entered or edited trade.
+    pub fn validate_manual_trade_date(&self, today: NaiveDate) -> Result<(), ValidationError> {
+        if self.trade_date > today {
+            return Err(ValidationError::TradeDateInFuture);
+        }
+        Ok(())
+    }
+}
+
 /// A validated ledger row used as pure input to derivation.
 ///
 /// `quantity` is the signed position effect (Buy > 0, Sell < 0, Split = signed
@@ -66,6 +76,7 @@ pub struct LedgerTransaction {
 /// Stateless, field-level validation errors. Each maps to a stable API code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationError {
+    TradeDateInFuture,
     QuantityMustBePositive,
     PriceRequired,
     PriceMustBePositive,
@@ -84,6 +95,7 @@ pub enum ValidationError {
 impl ValidationError {
     pub fn code(self) -> &'static str {
         match self {
+            Self::TradeDateInFuture => "trade_date_in_future",
             Self::QuantityMustBePositive => "quantity_must_be_positive",
             Self::PriceRequired => "price_required",
             Self::PriceMustBePositive => "price_must_be_positive",
@@ -102,6 +114,7 @@ impl ValidationError {
 
     pub fn message(self) -> &'static str {
         match self {
+            Self::TradeDateInFuture => "Trade date must be today or earlier.",
             Self::QuantityMustBePositive => "Buy and Sell quantity must be a positive integer.",
             Self::PriceRequired => "Buy and Sell require a native price.",
             Self::PriceMustBePositive => "Buy and Sell price must be greater than zero.",
@@ -292,6 +305,21 @@ mod tests {
             fx_rate_to_base: Some(dec!(10.0)),
             brokerage_base: Some(dec!(9.60)),
         }
+    }
+
+    #[test]
+    fn manual_trade_date_must_be_today_or_earlier() {
+        let today = date();
+        let mut proposed = buy();
+        proposed.trade_date = today.succ_opt().unwrap();
+        assert_eq!(
+            proposed.validate_manual_trade_date(today),
+            Err(ValidationError::TradeDateInFuture)
+        );
+        proposed.trade_date = today;
+        assert_eq!(proposed.validate_manual_trade_date(today), Ok(()));
+        proposed.trade_date = today.pred_opt().unwrap();
+        assert_eq!(proposed.validate_manual_trade_date(today), Ok(()));
     }
 
     #[test]

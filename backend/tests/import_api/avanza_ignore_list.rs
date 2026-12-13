@@ -169,7 +169,7 @@ async fn manual_buy(state: &AppState, instrument_id: i64, currency: &str) -> Val
         json!({
             "instrument_id": instrument_id,
             "type": "Buy",
-            "trade_date": "2026-01-17",
+            "trade_date": ignored_day().to_string(),
             "quantity": 3,
             "price": "13",
             "currency": currency,

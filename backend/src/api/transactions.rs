@@ -176,6 +176,7 @@ pub async fn create(
     crate::api::reject_demo_mutation(&state)?;
 
     let proposed = body.proposed()?;
+    proposed.validate_manual_trade_date(state.clock.today())?;
     let signed_quantity = domain::validate(&proposed)?;
 
     let instrument = instruments::find(&state.pool, body.instrument_id)
@@ -212,6 +213,7 @@ pub async fn replace(
     crate::api::reject_demo_mutation(&state)?;
 
     let proposed = body.proposed()?;
+    proposed.validate_manual_trade_date(state.clock.today())?;
     let signed_quantity = domain::validate(&proposed)?;
 
     let existing = transactions::find(&state.pool, id)
@@ -379,6 +381,7 @@ async fn assert_ledger_valid(
 #[cfg(test)]
 mod tests {
     use crate::api::router;
+    use crate::clock::Clock;
     use crate::state::AppState;
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
@@ -428,6 +431,97 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CREATED);
         body["id"].as_i64().expect("instrument id")
+    }
+
+    const TODAY: &str = "2026-06-12";
+    const TOMORROW: &str = "2026-06-13";
+
+    async fn manual_date_test_state() -> AppState {
+        AppState::for_tests()
+            .await
+            .with_clock(Clock::fixed(TODAY.parse().expect("fixed test date")))
+    }
+
+    fn manual_buy(instrument_id: i64, trade_date: &str) -> Value {
+        json!({"instrument_id":instrument_id,"type":"Buy","trade_date":trade_date,
+               "quantity":10,"price":"12.50","currency":"USD","fx_rate_to_base":"10.0"})
+    }
+
+    #[tokio::test]
+    async fn rejects_post_with_tomorrows_trade_date_without_inserting() {
+        let state = manual_date_test_state().await;
+        let id = create_instrument(&state).await;
+        let (status, before) = send(&state, "GET", "/api/transactions", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+
+        let (status, error) = send(
+            &state,
+            "POST",
+            "/api/transactions",
+            manual_buy(id, TOMORROW),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "future POST: {error}"
+        );
+        assert_eq!(error["error"]["code"], "trade_date_in_future");
+
+        let (status, after) = send(&state, "GET", "/api/transactions", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_eq!(
+            after, before,
+            "future POST left the transaction list unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepts_post_with_todays_trade_date() {
+        let state = manual_date_test_state().await;
+        let id = create_instrument(&state).await;
+        let (status, created) =
+            send(&state, "POST", "/api/transactions", manual_buy(id, TODAY)).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["trade_date"], TODAY);
+    }
+
+    #[tokio::test]
+    async fn rejects_put_with_tomorrows_trade_date_without_editing() {
+        let state = manual_date_test_state().await;
+        let instrument_id = create_instrument(&state).await;
+        let (status, created) = send(
+            &state,
+            "POST",
+            "/api/transactions",
+            manual_buy(instrument_id, TODAY),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["id"].as_i64().expect("transaction id");
+
+        let (status, error) = send(
+            &state,
+            "PUT",
+            &format!("/api/transactions/{id}"),
+            manual_buy(instrument_id, TOMORROW),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "future PUT: {error}"
+        );
+        assert_eq!(error["error"]["code"], "trade_date_in_future");
+
+        let (status, after) = send(&state, "GET", "/api/transactions", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_eq!(
+            after,
+            json!([created]),
+            "future PUT left the stored row unchanged"
+        );
     }
 
     #[tokio::test]

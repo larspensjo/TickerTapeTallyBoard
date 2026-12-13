@@ -313,6 +313,7 @@ export function AddTransactionForm({
           <span>Trade date</span>
           <input
             type="date"
+            max={tradeDate || undefined}
             value={state.tradeDate}
             onChange={setField("tradeDate")}
           />
