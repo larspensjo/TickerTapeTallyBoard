@@ -1,5 +1,5 @@
 use crate::{
-    config::AppConfig,
+    config::{AppConfig, BackupDirectory},
     db::{self, CreateMissing},
     ledger::{
         plan_retention, take_snapshot, BackupError, LaunchBackupOutcome, RetentionPolicy,
@@ -16,6 +16,13 @@ pub struct OpenedLedgerWithBackup {
 }
 
 pub async fn open(config: &AppConfig) -> Result<OpenedLedgerWithBackup, StartupError> {
+    if config.backup_dir == BackupDirectory::DatabaseOverrideNeedsBackupDirectory {
+        crate::engine_warn!(
+            "backups disabled for this launch of ledger {}: {}",
+            config.ledger.url,
+            config.backup_dir.display()
+        );
+    }
     let create = if config.create_ledger_if_missing {
         CreateMissing::Yes
     } else {
@@ -147,15 +154,90 @@ fn prune(ledger_path: &std::path::Path, directory: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeMap,
         fs,
         net::{IpAddr, Ipv4Addr},
         time::{SystemTime, UNIX_EPOCH},
     };
 
     use crate::{
-        config::{AppConfig, Mode},
-        ledger::resolve,
+        config::{
+            tests::TestEnv, AppConfig, Mode, CREATE_LEDGER_IF_MISSING_ENV, DATABASE_URL_ENV,
+            MODE_ENV,
+        },
+        ledger::{
+            plan_retention, resolve, retention::snapshot_file_name, LaunchBackupStatus,
+            RetentionPolicy, SnapshotFile, SnapshotKind,
+        },
     };
+
+    #[tokio::test]
+    async fn overridden_ledger_leaves_production_backup_folder_untouched() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = crate::test_support::workspace_target_path("test-ledger-open")
+            .join(format!("backup-isolation-{unique}"));
+        let onedrive = root.join("sync");
+        let backups = onedrive.join("TickerTapeTallyBoard").join("Backups");
+        fs::create_dir_all(&backups).expect("synthetic production backup folder");
+        let now = crate::clock::now_utc();
+        let mut expected = BTreeMap::new();
+        for day in 1..=12 {
+            let timestamp = now - chrono::Duration::days(day * 40);
+            let name = snapshot_file_name(timestamp, SnapshotKind::Launch, 1);
+            let bytes = format!("synthetic snapshot {day}").into_bytes();
+            fs::write(backups.join(&name), &bytes).expect("write synthetic snapshot");
+            expected.insert(std::ffi::OsString::from(name), bytes);
+        }
+        let snapshots: Vec<_> = expected
+            .keys()
+            .map(|name| SnapshotFile::parse(&backups.join(name)).expect("snapshot name"))
+            .collect();
+        assert!(
+            !plan_retention(&snapshots, now, &RetentionPolicy::default())
+                .delete
+                .is_empty(),
+            "synthetic snapshots must include files eligible for pruning"
+        );
+
+        let database_url = format!(
+            "sqlite://{}",
+            root.join("scratch.sqlite")
+                .to_string_lossy()
+                .replace('\\', "/")
+        );
+        let app_data = root.join("local-data");
+        let config = {
+            let _guard = TestEnv::new(&[
+                (MODE_ENV, Some("production")),
+                (DATABASE_URL_ENV, Some(&database_url)),
+                (CREATE_LEDGER_IF_MISSING_ENV, Some("true")),
+                ("LOCALAPPDATA", app_data.to_str()),
+                ("OneDrive", onedrive.to_str()),
+            ]);
+            AppConfig::from_env().expect("scratch ledger config")
+        };
+        let opened = super::open(&config)
+            .await
+            .expect("scratch ledger must open");
+        opened.pool.close().await;
+        let actual: BTreeMap<_, _> = fs::read_dir(&backups)
+            .expect("list production backup folder")
+            .map(|entry| {
+                let entry = entry.expect("backup folder entry");
+                (
+                    entry.file_name(),
+                    fs::read(entry.path()).expect("backup file bytes"),
+                )
+            })
+            .collect();
+        fs::remove_dir_all(root).expect("remove test directory");
+
+        assert_eq!(actual, expected, "production backup folder untouched");
+        assert_eq!(opened.launch_backup.status, LaunchBackupStatus::Failed);
+    }
 
     #[tokio::test]
     async fn creates_and_migrates_when_creation_is_explicit() {

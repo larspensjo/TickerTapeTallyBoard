@@ -41,6 +41,7 @@ A self-hosted portfolio tracking application for stocks, ETFs, and funds, runnin
 ### Deployment model
 - **Dev:** `scripts/start.ps1 -Dev` runs the browser development loop: the debug backend plus Vite, with Vite proxying `/api` to a loopback backend. The browser is a development surface only.
 - **Prod (home PC):** `scripts/start.ps1` builds the release desktop shell and `frontend/dist`, then opens the native window, which serves the frontend and API in-process with no listener. A single installable desktop executable for other users is the intended direction. The production ledger is one SQLite file at `%LOCALAPPDATA%\TickerTapeTallyBoard\portfolio.sqlite`; each launch writes an integrity-checked `VACUUM INTO` snapshot to the configured synced backup folder. Auto-start at logon and LAN access remain future work; LAN access must lift the loopback-only enforcement together with authentication.
+  A production-mode launch whose ledger is not the default production ledger takes no snapshot in, and prunes nothing from, the production backup folder unless a backup folder is given explicitly.
 
 ### Testing strategy
 

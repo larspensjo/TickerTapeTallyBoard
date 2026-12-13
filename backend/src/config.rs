@@ -3,7 +3,7 @@ use std::{
     error::Error,
     fmt,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 pub use crate::mode::Mode;
@@ -51,13 +51,14 @@ pub enum AssetPolicy {
 pub enum BackupDirectory {
     Resolved(PathBuf),
     Unresolved(String),
+    DatabaseOverrideNeedsBackupDirectory,
 }
 
 impl BackupDirectory {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Resolved(path) => Some(path),
-            Self::Unresolved(_) => None,
+            Self::Unresolved(_) | Self::DatabaseOverrideNeedsBackupDirectory => None,
         }
     }
 
@@ -65,6 +66,10 @@ impl BackupDirectory {
         match self {
             Self::Resolved(path) => path.display().to_string(),
             Self::Unresolved(reason) => format!("unresolved: {reason}"),
+            Self::DatabaseOverrideNeedsBackupDirectory => format!(
+                "unresolved: database override without a backup folder override. \
+                 Set {BACKUP_DIR_ENV} to a folder for this ledger's backups or use development mode."
+            ),
         }
     }
 }
@@ -130,8 +135,9 @@ impl AppConfig {
             .transpose()?
             .unwrap_or(Mode::Production);
 
-        let database_url = match read_optional(DATABASE_URL_ENV)? {
-            Some(url) => url,
+        let database_url_override = read_optional(DATABASE_URL_ENV)?;
+        let database_url = match &database_url_override {
+            Some(url) => url.clone(),
             None if mode.is_demo() => "sqlite::memory:".to_owned(),
             None => default_database_url(mode)?,
         };
@@ -147,7 +153,15 @@ impl AppConfig {
             .map(|value| parse_bool(BACKUP_ENABLED_ENV, &value))
             .transpose()?
             .unwrap_or(!mode.is_demo());
-        let backup_dir = resolve_backup_dir(mode);
+        let backup_dir = if mode == Mode::Production
+            && database_url_override.is_some()
+            && env::var_os(BACKUP_DIR_ENV).is_none()
+            && !uses_default_production_ledger(&ledger)
+        {
+            BackupDirectory::DatabaseOverrideNeedsBackupDirectory
+        } else {
+            resolve_backup_dir(mode)
+        };
         let log_file = resolve_log_file(mode);
         let log_max_bytes = read_optional(LOG_MAX_BYTES_ENV)?
             .map(|value| parse_positive_u64(LOG_MAX_BYTES_ENV, &value))
@@ -194,6 +208,61 @@ impl AppConfig {
 
     pub fn asset_policy(&self) -> AssetPolicy {
         self.mode.asset_policy()
+    }
+}
+
+fn uses_default_production_ledger(ledger: &LedgerLocation) -> bool {
+    let default_path = default_database_url(Mode::Production)
+        .ok()
+        .and_then(|url| resolve(&url, Mode::Production).ok())
+        .and_then(|location| location.path);
+    ledger
+        .path
+        .as_deref()
+        .zip(default_path.as_deref())
+        .is_some_and(|(path, default)| same_ledger_path(path, default))
+}
+
+fn same_ledger_path(path: &Path, default: &Path) -> bool {
+    if let (Ok(path), Ok(default)) = (path.canonicalize(), default.canonicalize()) {
+        return path == default;
+    }
+
+    let path = normalise_ledger_path(path);
+    let default = normalise_ledger_path(default);
+    if cfg!(windows) {
+        if let (Some(path), Some(default)) = (path.to_str(), default.to_str()) {
+            return path
+                .chars()
+                .map(windows_path_uppercase)
+                .eq(default.chars().map(windows_path_uppercase));
+        }
+    }
+    path == default
+}
+
+fn normalise_ledger_path(path: &Path) -> PathBuf {
+    let mut normalised = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                normalised.pop();
+            }
+            Component::CurDir => {}
+            component => normalised.push(component),
+        }
+    }
+    normalised
+}
+
+fn windows_path_uppercase(character: char) -> char {
+    let mut uppercase = character.to_uppercase();
+    let first = uppercase.next().unwrap_or(character);
+    // Keep characters that expand distinct from filenames containing the expansion.
+    if uppercase.next().is_some() {
+        character
+    } else {
+        first
     }
 }
 
@@ -451,7 +520,7 @@ fn parse_mode(variable: &'static str, value: &str) -> Result<Mode, ConfigError> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         env,
@@ -683,24 +752,35 @@ mod tests {
 
     #[test]
     fn invalid_backup_path_variables_become_unresolved_instead_of_config_errors() {
+        let database_url = sqlite_url(&unique_path("backup-config", "sqlite"));
+        let app_data = unique_path("local-data", "dir");
+        let app_data = app_data.to_str().expect("app data path");
         let cases = [
-            (BACKUP_DIR_ENV, Mode::Production, DATABASE_URL_ENV),
-            (ONE_DRIVE_ENV, Mode::Production, DATABASE_URL_ENV),
-            (LOCAL_APP_DATA_ENV, Mode::Development, DATABASE_URL_ENV),
+            (BACKUP_DIR_ENV, Mode::Production),
+            (ONE_DRIVE_ENV, Mode::Production),
+            (LOCAL_APP_DATA_ENV, Mode::Development),
         ];
 
-        for (variable, mode, database_variable) in cases {
-            let database_url = sqlite_url(&unique_path("backup-config", "sqlite"));
-            let mode_value = mode.as_str();
-            let _guard = TestEnv::new(&[
-                (MODE_ENV, Some(mode_value)),
-                (database_variable, Some(&database_url)),
-                (variable, Some("   ")),
-            ]);
+        for (variable, mode) in cases {
+            let mut values = vec![(MODE_ENV, Some(mode.as_str())), (variable, Some("   "))];
+            if variable == ONE_DRIVE_ENV {
+                values.push((LOCAL_APP_DATA_ENV, Some(app_data)));
+            } else {
+                values.push((DATABASE_URL_ENV, Some(database_url.as_str())));
+            }
+            let _guard = TestEnv::new(&values);
 
             let config = AppConfig::from_env().expect("backup path error must not reject config");
 
-            assert!(matches!(config.backup_dir, BackupDirectory::Unresolved(_)));
+            assert!(
+                matches!(
+                    &config.backup_dir,
+                    BackupDirectory::Unresolved(reason)
+                        if reason.contains(variable) && reason.contains("must not be empty")
+                ),
+                "blank {variable} should explain why the backup directory is unresolved: {:?}",
+                config.backup_dir
+            );
         }
 
         for variable in [BACKUP_DIR_ENV, ONE_DRIVE_ENV, LOCAL_APP_DATA_ENV] {
@@ -825,17 +905,110 @@ mod tests {
     }
 
     #[test]
-    fn absolute_backup_directory_override_is_resolved_unchanged() {
+    fn production_database_override_with_backup_dir_uses_that_folder() {
         let database_url = sqlite_url(&unique_path("backup-absolute", "sqlite"));
+        let backups = unique_path("explicit-backups", "dir");
         let _guard = TestEnv::new(&[
             (MODE_ENV, Some("production")),
             (DATABASE_URL_ENV, Some(&database_url)),
-            (BACKUP_DIR_ENV, Some("C:/backups")),
+            (BACKUP_DIR_ENV, Some(backups.to_str().expect("backup path"))),
         ]);
 
         let config = AppConfig::from_env().expect("absolute backup path should load");
+        drop(_guard);
 
-        assert_eq!(config.backup_dir.path(), Some(Path::new("C:/backups")));
+        assert_eq!(config.backup_dir.path(), Some(backups.as_path()));
+    }
+
+    #[test]
+    fn production_database_override_without_backup_dir_leaves_backups_unresolved() {
+        let database_url = sqlite_url(&unique_path("scratch-ledger", "sqlite"));
+        let onedrive = unique_path("onedrive", "dir");
+        let app_data = unique_path("local-data", "dir");
+        let guard = TestEnv::new(&[
+            (MODE_ENV, Some("production")),
+            (DATABASE_URL_ENV, Some(&database_url)),
+            (LOCAL_APP_DATA_ENV, app_data.to_str()),
+            (ONE_DRIVE_ENV, onedrive.to_str()),
+        ]);
+        let config = AppConfig::from_env().expect("scratch ledger config should load");
+        let production_backups = resolve_backup_dir(Mode::Production);
+        drop(guard);
+
+        assert_eq!(
+            config.backup_dir.path(),
+            None,
+            "scratch ledger backup folder"
+        );
+        assert_eq!(
+            production_backups.path(),
+            Some(
+                onedrive
+                    .join("TickerTapeTallyBoard")
+                    .join("Backups")
+                    .as_path()
+            )
+        );
+    }
+
+    #[test]
+    fn default_production_database_override_still_uses_production_backups() {
+        let app_data = unique_path("local-data", "dir");
+        let onedrive = unique_path("onedrive", "dir");
+        let path = app_data
+            .join("TickerTapeTallyBoard")
+            .join("portfolio.sqlite");
+        let database_url = sqlite_url(&path);
+        let guard = TestEnv::new(&[
+            (MODE_ENV, Some("production")),
+            (DATABASE_URL_ENV, Some(&database_url)),
+            (LOCAL_APP_DATA_ENV, app_data.to_str()),
+            (ONE_DRIVE_ENV, onedrive.to_str()),
+        ]);
+        let config = AppConfig::from_env().expect("default ledger override should load");
+        drop(guard);
+
+        assert_eq!(
+            config.backup_dir.path(),
+            Some(
+                onedrive
+                    .join("TickerTapeTallyBoard")
+                    .join("Backups")
+                    .as_path()
+            )
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn equivalent_windows_ledger_paths_match_before_the_file_exists() {
+        let root = unique_path("local-data", "dir");
+        let path = root.join("TickerTapeTallyBoard").join("portfolio.sqlite");
+        let alias = root.join("scratch/../tickertapetallyboard/PORTFOLIO.SQLITE");
+        assert!(same_ledger_path(&path, &alias));
+    }
+
+    #[test]
+    fn development_database_override_still_uses_development_backups() {
+        let database_url = sqlite_url(&unique_path("scratch-ledger", "sqlite"));
+        let app_data = unique_path("local-data", "dir");
+        let guard = TestEnv::new(&[
+            (MODE_ENV, Some("development")),
+            (DATABASE_URL_ENV, Some(&database_url)),
+            (LOCAL_APP_DATA_ENV, app_data.to_str()),
+        ]);
+        let config = AppConfig::from_env().expect("development override should load");
+        drop(guard);
+
+        assert_eq!(
+            config.backup_dir.path(),
+            Some(
+                app_data
+                    .join("TickerTapeTallyBoard")
+                    .join("backups-dev")
+                    .as_path()
+            )
+        );
     }
 
     #[test]
@@ -1003,13 +1176,13 @@ mod tests {
         fs::remove_dir(directory).expect("test directory should be removed");
     }
 
-    struct TestEnv {
+    pub(crate) struct TestEnv {
         _lock: MutexGuard<'static, ()>,
         saved: Vec<(&'static str, Option<OsString>)>,
     }
 
     impl TestEnv {
-        fn new(values: &[(&'static str, Option<&str>)]) -> Self {
+        pub(crate) fn new(values: &[(&'static str, Option<&str>)]) -> Self {
             let lock = ENV_LOCK.lock().expect("env lock should not be poisoned");
             let saved = ALL
                 .iter()
