@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -10,14 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::api::extract::ImportBody;
 use crate::api::instruments::ConvictionDto;
 use crate::api::ApiError;
-use crate::db::{import_batches, import_ignore_list, instruments, transactions};
-use crate::domain::{self, ConvictionLevel, TransactionKind};
+use crate::db::{import_batches, import_ignore_list, transactions, RepoError};
+use crate::domain::{self, TransactionKind};
 use crate::import::avanza::mapper::to_prepared as avanza_prepared;
 use crate::import::avanza::parser::parse_report as parse_avanza_report;
-use crate::import::core::conviction_guard::{
-    closing_convicted_positions, net_quantity, predicted_quantity_append, ClosingConvictedPosition,
-    GuardInstrument,
-};
+use crate::import::core::conviction_guard::ClosingConvictedPosition;
 use crate::import::core::covered_period::{refresh_refusal, ExportScope};
 use crate::import::core::ignore_list::{
     can_ignore, default_exclusion_with_ignored, ignored_view, IgnoredSecurity,
@@ -26,20 +22,19 @@ use crate::import::core::outcome::{
     InstrumentKey, MappedRow, ParseError, PreparedImport, RowNote, RowOutcome,
 };
 use crate::import::core::plan::{
-    build_plan, exclude_assets, known_asset_keys, retained_source_counts, AssetGroup,
-    ExistingInstrument, ImportPlan, PlanContext,
+    build_plan, exclude_assets, known_asset_keys, retained_source_counts, AssetGroup, ImportPlan,
+    PlanContext,
 };
 use crate::import::core::refresh_plan::{build_refresh_plan, RefreshAssetGroup, RefreshPlan};
 use crate::import::core::writer::{
-    refresh_batch, refresh_refusal_error, write_batch, RefreshRequest,
+    append_batch, refresh_batch, refresh_refusal_error, AppendRequest, RefreshRequest,
 };
+use crate::import::plan_context::load_append_context;
 use crate::import::raw_file_hash;
 use crate::import::refresh_inputs::load_refresh_context_in_tx;
 use crate::import::sharesight::adapter::to_prepared as sharesight_prepared;
 use crate::import::sharesight::parser::parse_report;
-use crate::import::validation::{
-    parse_asset_key_set, reject_on_errors, resolve_conviction_choices, ConvictionChoices,
-};
+use crate::import::validation::{parse_asset_key_set, ConvictionChoices};
 use crate::state::AppState;
 
 mod refresh_preview;
@@ -274,19 +269,23 @@ pub async fn avanza_commit(
         avanza_commit_replace(&state, &bytes, replace_batch_id, &params)
             .await
             .inspect_err(|error| {
-                let outcome = if error.status().is_client_error() {
-                    "refused"
-                } else {
-                    "failed"
-                };
-                crate::engine_warn!(
-                    "Avanza refresh batch={replace_batch_id} {outcome} code={}",
-                    error.code()
+                log_import_failure(
+                    format_args!("Avanza refresh batch={replace_batch_id}"),
+                    error,
                 );
             })
     } else {
         commit_source(&state, &bytes, "AVANZA", &params, parse_avanza).await
     }
+}
+
+fn log_import_failure(operation: std::fmt::Arguments<'_>, error: &ApiError) {
+    let outcome = if error.status().is_client_error() {
+        "refused"
+    } else {
+        "failed"
+    };
+    crate::engine_warn!("{operation} {outcome} code={}", error.code());
 }
 
 pub async fn rollback(
@@ -347,10 +346,11 @@ async fn preview_source(
         Err(error) => return Ok(Json(parse_error_preview(error, duplicate_of_batch_id))),
     };
 
-    let ctx = load_plan_context(state).await?;
-    let plan = build_plan(&prepared, &ctx);
+    let mut conn = state.pool.acquire().await.map_err(RepoError::from)?;
+    let ctx = load_append_context(&mut conn).await?;
+    let plan = build_plan(&prepared, &ctx.plan);
 
-    let closing = closing_convicted_append(state, &ctx, &plan.new_mapped_rows).await?;
+    let closing = ctx.closing_positions(&plan.new_mapped_rows);
     let mut preview = append_preview(&prepared, &plan, &closing);
     preview.duplicate_of_batch_id = duplicate_of_batch_id;
     Ok(Json(preview))
@@ -410,16 +410,17 @@ async fn avanza_preview_inner(
         let closing = context.closing_positions(&plan);
         (refresh_preview(&prepared, &plan, &closing), context.plan)
     } else {
-        let ctx = load_plan_context(state).await?;
+        let mut conn = state.pool.acquire().await.map_err(RepoError::from)?;
+        let ctx = load_append_context(&mut conn).await?;
         let effective = exclude_assets(&prepared, &excluded);
-        let plan = build_plan(&effective, &ctx);
-        let closing = closing_convicted_append(state, &ctx, &plan.new_mapped_rows).await?;
+        let plan = build_plan(&effective, &ctx.plan);
+        let closing = ctx.closing_positions(&plan.new_mapped_rows);
         let mut preview = append_preview(&prepared, &plan, &closing);
         preview.excluded = excluded.iter().cloned().collect();
         if !excluded.is_empty() {
             preview.assets = append_assets_in_export_order(&prepared, &excluded, preview.assets);
         }
-        (preview, ctx)
+        (preview, ctx.plan)
     };
 
     let ignored = ignored_view(&entries, &prepared, &ctx);
@@ -660,8 +661,6 @@ async fn avanza_commit_replace(
     }))
 }
 
-// Invariant: already-imported rows (fingerprint-matched by build_plan) are
-// excluded from new_mapped_rows and therefore never written to write_batch.
 async fn commit_source(
     state: &AppState,
     bytes: &[u8],
@@ -670,43 +669,29 @@ async fn commit_source(
     parse: fn(&[u8]) -> Result<PreparedImport, ParseError>,
 ) -> Result<Json<ImportResult>, ApiError> {
     let hash = raw_file_hash(bytes);
-    let prepared =
-        parse(bytes).map_err(|error| ApiError::bad_request(error.code, error.message))?;
-    let exclude = parse_asset_key_set(params.exclude.as_deref());
-
-    let effective = exclude_assets(&prepared, &exclude);
-    let ctx = load_plan_context(state).await?;
-    let plan = build_plan(&effective, &ctx);
-    reject_on_errors(&plan.errors)?;
-
-    let duplicate = import_batches::find_by_hash(&state.pool, &hash).await?;
-    if let Some(existing) = &duplicate {
-        if !params.allow_duplicate {
-            return Err(duplicate_conflict(existing.id));
+    let log_refusal = |error: &ApiError| {
+        // LedgerWrite already logs the operation and step for a busy refusal.
+        if error.code() != "ledger_busy" {
+            log_import_failure(format_args!("import append [{source}]"), error);
         }
-    }
-
-    if plan.new_mapped_rows.is_empty() && !(params.allow_duplicate && duplicate.is_some()) {
-        return Err(ApiError::bad_request(
-            "nothing_to_import",
-            "No new rows to import for the selected securities.",
-        ));
-    }
-
-    let closing = closing_convicted_append(state, &ctx, &plan.new_mapped_rows).await?;
-    let conviction_to_other_ids =
-        resolve_conviction_choices(&closing, &conviction_choices(params))?;
-
-    // Use the already-filtered list from the plan so already-imported
-    // rows are not written again on append.
-    let batch_id = write_batch(
-        state,
-        source,
-        &hash,
-        &plan.new_mapped_rows,
-        &conviction_to_other_ids,
+    };
+    let prepared = parse(bytes)
+        .map_err(|error| ApiError::bad_request(error.code, error.message))
+        .inspect_err(log_refusal)?;
+    let excluded = parse_asset_key_set(params.exclude.as_deref());
+    let (batch_id, plan) = append_batch(
+        &state.pool,
+        AppendRequest {
+            source,
+            hash: &hash,
+            prepared: &prepared,
+            excluded: &excluded,
+            allow_duplicate: params.allow_duplicate,
+            conviction: &conviction_choices(params),
+        },
     )
-    .await?;
+    .await
+    .inspect_err(log_refusal)?;
 
     Ok(Json(ImportResult {
         batch_id,
@@ -715,7 +700,7 @@ async fn commit_source(
         redated: 0,
         filled: 0,
         counts: effective_counts(&plan, &plan.new_mapped_rows),
-        warnings: unknown_exclusion_warnings(&prepared, &exclude),
+        warnings: unknown_exclusion_warnings(&prepared, &excluded),
     }))
 }
 
@@ -753,43 +738,6 @@ fn parse_error_preview(error: ParseError, duplicate_of_batch_id: Option<i64>) ->
         duplicate_of_batch_id,
         ..Default::default()
     }
-}
-
-pub(crate) async fn load_plan_context(state: &AppState) -> Result<PlanContext, ApiError> {
-    let instrument_rows = instruments::list(&state.pool).await?;
-    let mut existing_ledgers = BTreeMap::new();
-    let mut existing_instruments = Vec::new();
-
-    for row in &instrument_rows {
-        existing_instruments.push(ExistingInstrument {
-            id: row.id,
-            exchange: row.exchange.clone(),
-            symbol: row.symbol.clone(),
-            currency: row.currency.clone(),
-            isin: row.isin.clone(),
-        });
-        existing_ledgers.insert(
-            row.id,
-            transactions::ledger_for_instrument(&state.pool, row.id).await?,
-        );
-    }
-
-    Ok(PlanContext {
-        existing_instruments,
-        existing_ledgers,
-        max_existing_id: transactions::max_id(&state.pool).await?,
-    })
-}
-
-fn duplicate_conflict(batch_id: i64) -> ApiError {
-    ApiError::new(
-        StatusCode::CONFLICT,
-        "duplicate_import",
-        format!("file already imported as batch {batch_id}"),
-    )
-    .with_details(serde_json::json!({
-        "duplicate_of_batch_id": batch_id
-    }))
 }
 
 fn counts_dto(plan: &ImportPlan) -> PreviewCounts {
@@ -873,57 +821,6 @@ fn row_note_dto(note: &RowNote) -> RowNoteDto {
         code: note.code,
         message: note.message.clone(),
     }
-}
-
-/// Signed quantity a mapped row contributes to a position (0 for dividends).
-///
-/// An invalid row counts as 0: at commit `reject_on_errors` runs first, so only
-/// valid rows reach here; in preview an already-erroring row cannot be committed
-/// anyway, so treating it as a non-contributor is the safe approximation.
-fn mapped_row_quantity(row: &MappedRow) -> i64 {
-    if row.proposed.kind == TransactionKind::Dividend {
-        return 0;
-    }
-    domain::validate(&row.proposed).unwrap_or(0)
-}
-
-/// Detect existing convicted open positions the pending append would close.
-async fn closing_convicted_append(
-    state: &AppState,
-    ctx: &PlanContext,
-    new_rows: &[MappedRow],
-) -> Result<Vec<ClosingConvictedPosition>, ApiError> {
-    let conviction_by_id: BTreeMap<i64, ConvictionLevel> = instruments::list(&state.pool)
-        .await?
-        .iter()
-        .filter_map(|row| ConvictionLevel::from_db_str(&row.conviction).map(|c| (row.id, c)))
-        .collect();
-
-    let mut guard_instruments = Vec::new();
-    for existing in &ctx.existing_instruments {
-        let ledger = ctx.existing_ledgers.get(&existing.id);
-        let current_quantity = ledger.map(|l| net_quantity(l)).unwrap_or(0);
-
-        let new_contribution: i64 = new_rows
-            .iter()
-            .filter(|row| existing.matches(&row.instrument))
-            .map(mapped_row_quantity)
-            .sum();
-
-        guard_instruments.push(GuardInstrument {
-            instrument_id: existing.id,
-            asset_key: existing.asset_key(),
-            symbol: existing.symbol.clone(),
-            conviction: conviction_by_id
-                .get(&existing.id)
-                .copied()
-                .unwrap_or(ConvictionLevel::Other),
-            current_quantity,
-            predicted_quantity: predicted_quantity_append(current_quantity, new_contribution),
-        });
-    }
-
-    Ok(closing_convicted_positions(&guard_instruments))
 }
 
 fn conviction_choices(params: &CommitParams) -> ConvictionChoices {

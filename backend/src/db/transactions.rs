@@ -197,10 +197,10 @@ pub async fn all_for_holdings(pool: &SqlitePool) -> Result<Vec<TransactionRow>, 
     Ok(rows)
 }
 
-/// Current maximum transaction id, or 0 when the table is empty.
-pub async fn max_id(pool: &SqlitePool) -> Result<i64, RepoError> {
+/// Current maximum transaction id on the caller's connection, or 0 when empty.
+pub async fn max_id_in_tx(conn: &mut SqliteConnection) -> Result<i64, RepoError> {
     let max: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM transactions")
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
     Ok(max)
 }

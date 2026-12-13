@@ -154,7 +154,6 @@ async fn commit_after_competing_write(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn identical_append_committed_by_another_connection_is_a_duplicate() {
     let csv = avanza_csv(&[STOCK_BUY]);
     let mut outcomes = Vec::new();
@@ -183,7 +182,6 @@ async fn identical_append_committed_by_another_connection_is_a_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn overlapping_append_committed_by_another_connection_writes_the_shared_purchase_once() {
     let first = avanza_csv(&[STOCK_BUY, STOCK_EXTRA]);
     let second = avanza_csv(&[STOCK_EXTRA, STOCK_LATER]);
@@ -216,7 +214,6 @@ async fn overlapping_append_committed_by_another_connection_writes_the_shared_pu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn append_racing_a_closing_sale_asks_for_the_conviction_choice() {
     let first = avanza_csv(&[OPENING_BUY]);
     let second = avanza_csv(&[IMPORTED_SELL]);
@@ -299,7 +296,6 @@ async fn append_racing_a_closing_sale_asks_for_the_conviction_choice() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn identical_sharesight_commit_by_another_connection_is_a_duplicate() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -369,7 +365,6 @@ async fn appends_complete_on_a_one_connection_ledger() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by atomic ledger writes"]
 async fn identical_overlapping_avanza_appends_record_one_batch() {
     let state = race_state().await;
     let csv = avanza_csv(&[STOCK_BUY]);
@@ -390,7 +385,6 @@ async fn identical_overlapping_avanza_appends_record_one_batch() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by atomic ledger writes"]
 async fn overlapping_avanza_appends_write_the_shared_purchase_once() {
     let state = race_state().await;
     let first = avanza_csv(&[STOCK_BUY, STOCK_EXTRA]);
@@ -413,7 +407,6 @@ async fn overlapping_avanza_appends_write_the_shared_purchase_once() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by atomic ledger writes"]
 async fn identical_overlapping_sharesight_commits_record_one_batch() {
     let state = race_state().await;
     let ((first, _), (second, _)) = tokio::join!(

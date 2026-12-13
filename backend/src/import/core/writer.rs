@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
+use sqlx::SqlitePool;
 
 use crate::api::ApiError;
 use crate::db::import_batches;
@@ -9,11 +10,14 @@ use crate::db::transactions::{self, NewImportTransaction, SettlementFields};
 use crate::domain;
 use crate::import::core::covered_period::RefreshRefusal;
 use crate::import::core::outcome::{InstrumentKey, MappedRow, PreparedImport, RowNote};
+use crate::import::core::plan::{build_plan, exclude_assets, ImportPlan};
 use crate::import::core::refresh_diff::{KeepReason, RefreshDiff, RefreshInsert, RemovalReason};
 use crate::import::core::refresh_plan::build_refresh_plan;
 use crate::import::now_iso8601;
+use crate::import::plan_context::load_append_context;
 use crate::import::refresh_inputs::load_refresh_context_in_tx;
 use crate::import::validation::{reject_on_errors, resolve_conviction_choices, ConvictionChoices};
+use crate::ledger_writes::LedgerWrite;
 use crate::state::AppState;
 
 fn identity_conflict(isin: &str, symbol: &str) -> ApiError {
@@ -26,7 +30,7 @@ fn identity_conflict(isin: &str, symbol: &str) -> ApiError {
 
 async fn resolve_buy_sell_instrument(
     conn: &mut sqlx::sqlite::SqliteConnection,
-    source: &str,
+    refresh_log_source: Option<&str>,
     key: &InstrumentKey,
 ) -> Result<i64, ApiError> {
     if let Some(isin) = &key.isin {
@@ -35,10 +39,18 @@ async fn resolve_buy_sell_instrument(
             instruments::find_by_exchange_symbol_in_tx(conn, &key.exchange, &key.symbol).await?;
         match (by_isin, by_symbol) {
             (Some(isin_row), Some(symbol_row)) if isin_row.id != symbol_row.id => {
-                crate::engine_error!(
-                    "import [{source}]: identity conflict isin={isin} symbol={}",
-                    key.symbol
-                );
+                if let Some(source) = refresh_log_source {
+                    crate::engine_error!(
+                        "import [{source}]: identity conflict isin={isin} symbol={}",
+                        key.symbol
+                    );
+                } else {
+                    crate::engine_error!(
+                        "import append: identity conflict instrument_id={} conflicting_instrument_id={}",
+                        isin_row.id,
+                        symbol_row.id
+                    );
+                }
                 return Err(identity_conflict(isin, &key.symbol));
             }
             (Some(row), _) => return Ok(row.id),
@@ -49,10 +61,17 @@ async fn resolve_buy_sell_instrument(
                 }
                 Some(stored) if stored.eq_ignore_ascii_case(isin) => return Ok(row.id),
                 Some(_) => {
-                    crate::engine_error!(
-                        "import [{source}]: identity conflict isin={isin} symbol={}",
-                        key.symbol
-                    );
+                    if let Some(source) = refresh_log_source {
+                        crate::engine_error!(
+                            "import [{source}]: identity conflict isin={isin} symbol={}",
+                            key.symbol
+                        );
+                    } else {
+                        crate::engine_error!(
+                            "import append: identity conflict instrument_id={}",
+                            row.id
+                        );
+                    }
                     return Err(identity_conflict(isin, &key.symbol));
                 }
             },
@@ -77,10 +96,11 @@ async fn resolve_buy_sell_instrument(
 
 async fn resolve_split_instrument(
     conn: &mut sqlx::sqlite::SqliteConnection,
-    source: &str,
-    key: &InstrumentKey,
+    refresh_log_source: Option<&str>,
+    row: &MappedRow,
     non_split_resolved: &BTreeMap<String, i64>,
 ) -> Result<i64, ApiError> {
+    let key = &row.instrument;
     if let Some(id) = non_split_resolved.get(&key.asset_key()).copied() {
         return Ok(id);
     }
@@ -94,11 +114,18 @@ async fn resolve_split_instrument(
         return Ok(existing.id);
     }
 
-    crate::engine_error!(
-        "import [{source}]: split_without_position isin={:?} symbol={}",
-        key.isin,
-        key.symbol
-    );
+    if let Some(source) = refresh_log_source {
+        crate::engine_error!(
+            "import [{source}]: split_without_position isin={:?} symbol={}",
+            key.isin,
+            key.symbol
+        );
+    } else {
+        crate::engine_error!(
+            "import append: split_without_position instrument_id=none row={}",
+            row.source_row_number
+        );
+    }
     Err(ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         "split_without_position",
@@ -111,7 +138,7 @@ async fn resolve_split_instrument(
 /// Returns `(id_by_asset_key, key_by_instrument_id)`.
 async fn resolve_instruments_for_mapped_rows(
     conn: &mut sqlx::sqlite::SqliteConnection,
-    source: &str,
+    refresh_log_source: Option<&str>,
     mapped: &[&MappedRow],
 ) -> Result<(BTreeMap<String, i64>, BTreeMap<i64, String>), ApiError> {
     let mut id_by_asset_key: BTreeMap<String, i64> = BTreeMap::new();
@@ -124,7 +151,8 @@ async fn resolve_instruments_for_mapped_rows(
         }
         let key = row.instrument.asset_key();
         if !id_by_asset_key.contains_key(&key) {
-            let instrument_id = resolve_buy_sell_instrument(conn, source, &row.instrument).await?;
+            let instrument_id =
+                resolve_buy_sell_instrument(conn, refresh_log_source, &row.instrument).await?;
             id_by_asset_key.insert(key.clone(), instrument_id);
             key_by_instrument_id
                 .entry(instrument_id)
@@ -138,7 +166,7 @@ async fn resolve_instruments_for_mapped_rows(
             continue;
         }
         let instrument_id =
-            resolve_split_instrument(conn, source, &row.instrument, &id_by_asset_key).await?;
+            resolve_split_instrument(conn, refresh_log_source, row, &id_by_asset_key).await?;
         let key = row.instrument.asset_key();
         id_by_asset_key.entry(key.clone()).or_insert(instrument_id);
         key_by_instrument_id
@@ -149,75 +177,96 @@ async fn resolve_instruments_for_mapped_rows(
     Ok((id_by_asset_key, key_by_instrument_id))
 }
 
-/// Re-derive ledgers for every instrument in `affected_ids`.
-///
-/// On any `derive_position` failure, logs the error and returns a
-/// conflict API error with instrument context.
-async fn derive_affected_ledgers(
-    conn: &mut sqlx::sqlite::SqliteConnection,
-    label: &str,
-    affected_ids: &BTreeSet<i64>,
-    key_by_instrument_id: &BTreeMap<i64, String>,
-) -> Result<(), ApiError> {
-    for &instrument_id in affected_ids {
-        let ledger = transactions::ledger_for_instrument_in_tx(conn, instrument_id).await?;
-        if let Err(error) = domain::derive_position(&ledger) {
-            let asset_key = key_by_instrument_id
-                .get(&instrument_id)
-                .cloned()
-                .unwrap_or_else(|| instrument_id.to_string());
-            crate::engine_error!(
-                "import [{label}]: derive_position failed for asset={asset_key} error={error:?}"
-            );
-            return Err(ApiError::from(error));
-        }
-    }
-    Ok(())
+pub(crate) struct AppendRequest<'a> {
+    pub source: &'a str,
+    pub hash: &'a str,
+    pub prepared: &'a PreparedImport,
+    pub excluded: &'a BTreeSet<String>,
+    pub allow_duplicate: bool,
+    pub conviction: &'a ConvictionChoices,
 }
 
-// ---------------------------------------------------------------------------
-// Public entry points
-// ---------------------------------------------------------------------------
+/// Plan and write one append against the ledger protected by the write lock.
+pub(crate) async fn append_batch(
+    pool: &SqlitePool,
+    request: AppendRequest<'_>,
+) -> Result<(i64, ImportPlan), ApiError> {
+    let source = request.source;
+    let mut write = LedgerWrite::begin(pool, format!("import append [{source}]")).await?;
+    let conn = write.conn();
+    let context = load_append_context(conn).await?;
+    let effective = exclude_assets(request.prepared, request.excluded);
+    let plan = build_plan(&effective, &context.plan);
+    reject_on_errors(&plan.errors)?;
 
-/// Write one atomic batch from already-mapped rows (append path).
-pub async fn write_batch(
-    state: &AppState,
-    source: &str,
-    hash: &str,
-    mapped: &[MappedRow],
-    conviction_to_other_ids: &BTreeSet<i64>,
-) -> Result<i64, ApiError> {
-    let mut tx = state
-        .pool
-        .begin()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-
-    let batch_id = import_batches::insert_in_tx(&mut tx, source, &now_iso8601(), hash).await?;
-
-    let mapped_refs: Vec<_> = mapped.iter().collect();
-    let (id_by_asset_key, key_by_instrument_id) =
-        resolve_instruments_for_mapped_rows(&mut tx, source, &mapped_refs).await?;
-
-    let mut affected: BTreeSet<i64> = BTreeSet::new();
-
-    for row in mapped {
-        let instrument_id = id_by_asset_key[&row.instrument.asset_key()];
-        affected.insert(instrument_id);
-
-        insert_mapped_row(&mut tx, batch_id, instrument_id, row).await?;
+    let duplicate = import_batches::find_by_hash_in_tx(conn, request.hash).await?;
+    if let Some(existing) = duplicate.as_ref().filter(|_| !request.allow_duplicate) {
+        return Err(duplicate_conflict(existing.id));
     }
 
-    derive_affected_ledgers(&mut tx, source, &affected, &key_by_instrument_id).await?;
+    if plan.new_mapped_rows.is_empty() && !(request.allow_duplicate && duplicate.is_some()) {
+        return Err(ApiError::bad_request(
+            "nothing_to_import",
+            "No new rows to import for the selected securities.",
+        ));
+    }
 
-    // Clear conviction to OTHER for instruments the user chose to release,
-    // inside the same transaction as the ledger writes so the two never diverge.
-    apply_conviction_to_other(&mut tx, conviction_to_other_ids).await?;
+    let closing = context.closing_positions(&plan.new_mapped_rows);
+    let conviction_to_other_ids = resolve_conviction_choices(&closing, request.conviction)?;
 
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    Ok(batch_id)
+    let batch_id = import_batches::insert_in_tx(conn, source, &now_iso8601(), request.hash).await?;
+    let mapped_refs: Vec<_> = plan.new_mapped_rows.iter().collect();
+    let (id_by_asset_key, _) =
+        resolve_instruments_for_mapped_rows(conn, None, &mapped_refs).await?;
+    let mut affected: BTreeSet<i64> = BTreeSet::new();
+
+    for row in &plan.new_mapped_rows {
+        let instrument_id = id_by_asset_key[&row.instrument.asset_key()];
+        affected.insert(instrument_id);
+        insert_mapped_row(conn, batch_id, instrument_id, row).await?;
+    }
+
+    for instrument_id in affected {
+        let ledger = transactions::ledger_for_instrument_in_tx(conn, instrument_id).await?;
+        domain::derive_position(&ledger).map_err(|error| {
+            crate::engine_error!(
+                "import append: derive_position failed for instrument_id={instrument_id} code={}",
+                error.code()
+            );
+            ApiError::from(error)
+        })?;
+    }
+
+    apply_conviction_to_other(conn, &conviction_to_other_ids).await?;
+    write.commit().await?;
+
+    let rows_written = plan.new_mapped_rows.len();
+    let rows_already_imported: usize = plan
+        .assets
+        .iter()
+        .chain(&plan.already_imported_assets)
+        .map(|asset| {
+            asset.already_imported_buys
+                + asset.already_imported_sells
+                + asset.already_imported_splits
+                + asset.already_imported_dividends
+        })
+        .sum();
+    crate::engine_info!(
+        "import append [{source}] batch={batch_id} rows_written={rows_written} rows_already_imported={rows_already_imported}"
+    );
+    Ok((batch_id, plan))
+}
+
+fn duplicate_conflict(batch_id: i64) -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "duplicate_import",
+        format!("file already imported as batch {batch_id}"),
+    )
+    .with_details(serde_json::json!({
+        "duplicate_of_batch_id": batch_id
+    }))
 }
 
 async fn apply_conviction_to_other(
@@ -466,7 +515,7 @@ async fn apply_refresh_diff(
 ) -> Result<(), ApiError> {
     let mapped: Vec<_> = diff.inserts.iter().map(|insert| &insert.row).collect();
     let (id_by_asset_key, mut affected) =
-        resolve_instruments_for_mapped_rows(tx, source, &mapped).await?;
+        resolve_instruments_for_mapped_rows(tx, Some(source), &mapped).await?;
 
     for removal in &diff.removals {
         let row = &removal.row.0;

@@ -33,6 +33,18 @@ pub async fn find_by_hash(
     Ok(row)
 }
 
+/// First batch with this hash on the caller's write connection, if any.
+pub async fn find_by_hash_in_tx(
+    conn: &mut SqliteConnection,
+    hash: &str,
+) -> Result<Option<ImportBatchRow>, RepoError> {
+    let row = sqlx::query_as::<_, ImportBatchRow>(FIND_BY_HASH_SQL)
+        .bind(hash)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row)
+}
+
 pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<ImportBatchRow>, RepoError> {
     let row = sqlx::query_as::<_, ImportBatchRow>(FIND_BY_ID_SQL)
         .bind(id)
