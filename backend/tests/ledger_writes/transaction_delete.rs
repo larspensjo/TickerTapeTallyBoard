@@ -1,17 +1,13 @@
-use axum::{
-    body::{to_bytes, Body},
-    http::{Method, Request, StatusCode},
+use axum::http::{Method, StatusCode};
+use serde_json::Value;
+use ticker_tape_tally_board_backend::{data_revision, state::AppState};
+
+use super::{
+    create_instrument, create_transaction, delete, ledger_ids, send,
+    shared_ledger::{race_state, HeldWrite, JournalMode, LockKind, SharedLedgerFile},
+    stage_delete, stage_sale, BUY_1_DATE, BUY_2_DATE, SALE_DATE,
 };
-use serde_json::{json, Value};
-use sqlx::SqlitePool;
-use ticker_tape_tally_board_backend::{api, data_revision, db, state::AppState};
-use tower::ServiceExt;
 
-use super::shared_ledger::{race_state, HeldWrite, JournalMode, LockKind, SharedLedgerFile};
-
-const BUY_1_DATE: &str = "2026-01-02";
-const BUY_2_DATE: &str = "2026-01-03";
-const SALE_DATE: &str = "2026-01-05";
 const BUSY_MESSAGE: &str =
     "Another change to the ledger is still being saved. Try again in a moment.";
 
@@ -35,99 +31,6 @@ async fn supporting_buys(state: &AppState) -> SupportingBuys {
     }
 }
 
-async fn create_instrument(state: &AppState) -> i64 {
-    let (status, body) = send(
-        state,
-        Method::POST,
-        "/api/instruments",
-        json!({
-            "symbol": "SYNTH-LEDGER-X",
-            "exchange": "STO",
-            "name": "Synthetic Ledger Asset",
-            "type": "Stock",
-            "currency": "SEK"
-        }),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "create synthetic instrument: {body}"
-    );
-    body["id"].as_i64().expect("instrument id")
-}
-
-async fn create_transaction(
-    state: &AppState,
-    instrument_id: i64,
-    kind: &str,
-    date: &str,
-    quantity: i64,
-) -> i64 {
-    let (status, body) = send(
-        state,
-        Method::POST,
-        "/api/transactions",
-        json!({
-            "instrument_id": instrument_id,
-            "type": kind,
-            "trade_date": date,
-            "quantity": quantity,
-            "price": "12",
-            "currency": "SEK"
-        }),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "create synthetic transaction: {body}"
-    );
-    body["id"].as_i64().expect("transaction id")
-}
-
-async fn send(state: &AppState, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("build ledger request");
-    let response = api::router(state.clone())
-        .oneshot(request)
-        .await
-        .expect("send ledger request");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read ledger response");
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).expect("ledger response is JSON")
-    };
-    (status, body)
-}
-
-async fn delete(state: &AppState, id: i64) -> (StatusCode, Value) {
-    send(
-        state,
-        Method::DELETE,
-        &format!("/api/transactions/{id}"),
-        Value::Null,
-    )
-    .await
-}
-
-async fn ledger_ids(pool: &SqlitePool, instrument_id: i64) -> Vec<i64> {
-    db::transactions::ledger_for_instrument(pool, instrument_id)
-        .await
-        .expect("read instrument ledger")
-        .into_iter()
-        .map(|row| row.id)
-        .collect()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_waits_for_another_connections_delete_and_validates_after_it() {
     let mut outcomes = Vec::new();
@@ -143,11 +46,7 @@ async fn delete_waits_for_another_connections_delete_and_validates_after_it() {
         } = supporting_buys(&state).await;
 
         let mut competing = HeldWrite::begin(&pool_b, LockKind::Immediate).await;
-        sqlx::query("DELETE FROM transactions WHERE id = ?")
-            .bind(buy_1)
-            .execute(competing.conn())
-            .await
-            .expect("stage the other connection's delete");
+        stage_delete(&mut competing, buy_1).await;
         let (status, body) = competing
             .release_when_waiting_or_answered(&signal, async move { delete(&state, buy_2).await })
             .await;
@@ -180,15 +79,7 @@ async fn delete_waits_for_another_connections_sale_and_validates_after_it() {
         let buy = create_transaction(&state, instrument_id, "Buy", BUY_1_DATE, 5).await;
 
         let mut competing = HeldWrite::begin(&pool_b, LockKind::Immediate).await;
-        let sale: i64 = sqlx::query_scalar(
-            "INSERT INTO transactions (instrument_id, type, trade_date, quantity, price, currency)
-             VALUES (?, 'SELL', ?, -4, '12', 'SEK') RETURNING id",
-        )
-        .bind(instrument_id)
-        .bind(SALE_DATE)
-        .fetch_one(competing.conn())
-        .await
-        .expect("stage the other connection's sale");
+        let sale = stage_sale(&mut competing, instrument_id, 4).await;
         let (status, body) = competing
             .release_when_waiting_or_answered(&signal, async move { delete(&state, buy).await })
             .await;
