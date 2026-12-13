@@ -57,11 +57,13 @@ Positions, cost basis, realized/unrealized P&L, and historical performance are a
 
 ### Ledger writes
 
-Deleting a transaction takes the database write lock before reading anything its
-validation uses, then reads, validates and deletes inside that one write transaction
-using the same connection. Overlapping deletes run one after the other, even across
-processes sharing a ledger. The delete can wait up to five seconds for the lock, both
-when starting the write and when committing it. If the lock wait times out, the request
+Creating, replacing and deleting a transaction take the database write lock before
+reading any stored data their validation uses. They read, validate and write inside
+that one write transaction using the same connection. A replace reads the existing
+row inside the write and, when it moves the transaction, validates both instruments
+there. Overlapping transaction writes run one after the other, even across processes
+sharing a ledger. The request can wait up to five seconds for the lock, both when
+starting the write and when committing it. If the lock wait times out, the request
 returns `409 ledger_busy`, writes nothing and leaves the data revision unchanged.
 The request can be retried. Opening a ledger preserves its journal mode and logs it.
 
@@ -224,7 +226,7 @@ imported-row edits made since the snapshot cannot be recovered from those source
 
 ### API surface (v1 sketch)
 REST/JSON: `GET/POST /api/transactions`, `GET /api/holdings` (derived), `GET /api/opportunities?window=7d|14d|30d` (held assets' recent share-price change over a backend-resolved window, plus evidence and a rule-based verdict for each fall), `GET /api/instruments`, `GET /api/portfolio/value-history`, `GET /api/instruments/:id/prices` (price history, plus the instrument's running average cost segments over its whole ledger and the open position's current native average), `POST /api/import/sharesight`, `PUT /api/import/avanza/ignore-list/{isin}`, `DELETE /api/import/avanza/ignore-list/{isin}`, `POST /api/prices/refresh`.
-Deleting a transaction can return `409 ledger_busy`. The request writes nothing and can be retried.
+Creating, replacing and deleting a transaction can return `409 ledger_busy`. The request writes nothing and can be retried.
 
 - The Transactions page requires explicit confirmation before deleting a transaction. The dialog shows the instrument, type, quantity and date. It focuses Cancel first, and Escape cancels.
 - Manual transaction entry and edits accept trade dates of today or earlier using the application's clock.

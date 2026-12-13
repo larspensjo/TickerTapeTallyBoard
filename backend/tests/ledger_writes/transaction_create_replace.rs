@@ -34,7 +34,6 @@ async fn replace_buy(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn sale_waits_for_another_connections_sale_and_validates_after_it() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -70,7 +69,6 @@ async fn sale_waits_for_another_connections_sale_and_validates_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn sale_waits_for_another_connections_delete_of_its_buy() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -106,7 +104,6 @@ async fn sale_waits_for_another_connections_delete_of_its_buy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn move_waits_for_another_connections_sale_on_the_source() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -144,7 +141,6 @@ async fn move_waits_for_another_connections_sale_on_the_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn replace_of_a_row_another_connection_deleted_is_not_found() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -195,7 +191,6 @@ async fn creates_and_replaces_complete_on_a_one_connection_ledger() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by atomic ledger writes"]
 async fn overlapping_sales_cannot_both_draw_on_one_position() {
     let state = race_state().await;
     let instrument_id = create_instrument(&state).await;
@@ -217,7 +212,6 @@ async fn overlapping_sales_cannot_both_draw_on_one_position() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by atomic ledger writes"]
 async fn sale_racing_deletion_of_its_supporting_buy_leaves_one_winner() {
     let state = race_state().await;
     let instrument_id = create_instrument(&state).await;

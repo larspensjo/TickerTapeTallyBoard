@@ -67,6 +67,17 @@ pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<InstrumentRow>, R
     Ok(row)
 }
 
+pub async fn find_in_tx(
+    conn: &mut SqliteConnection,
+    id: i64,
+) -> Result<Option<InstrumentRow>, RepoError> {
+    let row = sqlx::query_as::<_, InstrumentRow>(FIND_SQL)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row)
+}
+
 pub async fn find_by_exchange_symbol(
     pool: &SqlitePool,
     exchange: &str,

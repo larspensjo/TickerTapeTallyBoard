@@ -7,13 +7,11 @@ use axum::Json;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::SqlitePool;
 
 use crate::api::{error::ApiError, extract::ApiJson};
-use crate::db::instruments::{self, InstrumentRow};
-use crate::db::transactions::{self, NewTransaction, TransactionRow};
-use crate::domain::{self, LedgerTransaction, ProposedTransaction, TransactionKind};
-use crate::ledger_writes::transactions::{self as transaction_writes, PROSPECTIVE_TRANSACTION_ID};
+use crate::db::transactions::{self, TransactionRow};
+use crate::domain::{self, ProposedTransaction, TransactionKind};
+use crate::ledger_writes::transactions::{self as transaction_writes, TransactionWriteRequest};
 use crate::state::AppState;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -178,23 +176,14 @@ pub async fn create(
     proposed.validate_manual_trade_date(state.clock.today())?;
     let signed_quantity = domain::validate(&proposed)?;
 
-    let instrument = instruments::find(&state.pool, body.instrument_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("instrument", body.instrument_id))?;
-    assert_currency_matches(&proposed, &instrument)?;
-
-    let prospective = ledger_transaction(PROSPECTIVE_TRANSACTION_ID, signed_quantity, &proposed);
-    assert_ledger_valid(&state.pool, body.instrument_id, None, Some(prospective)).await?;
-
-    let row = transactions::insert(
+    let row = transaction_writes::create_transaction(
         &state.pool,
-        &new_transaction(
-            body.instrument_id,
+        TransactionWriteRequest {
+            instrument_id: body.instrument_id,
             signed_quantity,
-            &proposed,
-            transaction_currency(&proposed, &instrument),
-            body.note(),
-        ),
+            proposed,
+            note: body.note(),
+        },
     )
     .await?;
 
@@ -215,30 +204,15 @@ pub async fn replace(
     proposed.validate_manual_trade_date(state.clock.today())?;
     let signed_quantity = domain::validate(&proposed)?;
 
-    let existing = transactions::find(&state.pool, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("transaction", id))?;
-    let instrument = instruments::find(&state.pool, body.instrument_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("instrument", body.instrument_id))?;
-    assert_currency_matches(&proposed, &instrument)?;
-
-    let edited = ledger_transaction(id, signed_quantity, &proposed);
-    assert_ledger_valid(&state.pool, body.instrument_id, Some(id), Some(edited)).await?;
-    if existing.instrument_id != body.instrument_id {
-        assert_ledger_valid(&state.pool, existing.instrument_id, Some(id), None).await?;
-    }
-
-    let row = transactions::replace(
+    let row = transaction_writes::replace_transaction(
         &state.pool,
         id,
-        &new_transaction(
-            body.instrument_id,
+        TransactionWriteRequest {
+            instrument_id: body.instrument_id,
             signed_quantity,
-            &proposed,
-            transaction_currency(&proposed, &instrument),
-            body.note(),
-        ),
+            proposed,
+            note: body.note(),
+        },
     )
     .await?;
 
@@ -252,104 +226,6 @@ pub async fn remove(
     crate::api::reject_demo_mutation(&state)?;
     transaction_writes::delete_transaction(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn ledger_transaction(
-    id: i64,
-    signed_quantity: i64,
-    proposed: &ProposedTransaction,
-) -> LedgerTransaction {
-    LedgerTransaction {
-        id,
-        trade_date: proposed.trade_date,
-        kind: proposed.kind,
-        quantity: signed_quantity,
-        price: proposed.price,
-        dividend_per_share: proposed.dividend_per_share,
-        fx_rate_to_base: proposed.fx_rate_to_base,
-        brokerage_base: proposed.brokerage_base.unwrap_or(Decimal::ZERO),
-    }
-}
-
-fn new_transaction(
-    instrument_id: i64,
-    signed_quantity: i64,
-    proposed: &ProposedTransaction,
-    currency: Option<String>,
-    note: Option<String>,
-) -> NewTransaction {
-    // Dividends store the shares-eligible count (proposed.quantity), not the position
-    // effect (signed_quantity == 0), so that income calculations can use the stored qty.
-    let db_quantity = if proposed.kind == TransactionKind::Dividend {
-        proposed.quantity
-    } else {
-        signed_quantity
-    };
-    NewTransaction {
-        instrument_id,
-        kind: proposed.kind,
-        trade_date: proposed.trade_date,
-        quantity: db_quantity,
-        price: proposed.price,
-        dividend_per_share: proposed.dividend_per_share,
-        currency,
-        fx_rate_to_base: proposed.fx_rate_to_base,
-        brokerage: proposed.brokerage_base,
-        note,
-    }
-}
-
-/// Reject a Buy/Sell whose native currency differs from the instrument's currency.
-/// Holdings label native cost basis with the instrument currency, so a mismatch
-/// would present mixed-currency totals as if they were all one currency. Split
-/// rows carry no currency and are always accepted here.
-fn assert_currency_matches(
-    proposed: &ProposedTransaction,
-    instrument: &InstrumentRow,
-) -> Result<(), ApiError> {
-    if !matches!(
-        proposed.kind,
-        TransactionKind::Buy | TransactionKind::Sell | TransactionKind::Dividend
-    ) {
-        return Ok(());
-    }
-    if let Some(currency) = proposed.currency.as_deref() {
-        if !currency.eq_ignore_ascii_case(&instrument.currency) {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "currency_mismatch",
-                format!(
-                    "transaction currency {currency} does not match instrument currency {}",
-                    instrument.currency
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn transaction_currency(
-    proposed: &ProposedTransaction,
-    instrument: &InstrumentRow,
-) -> Option<String> {
-    if matches!(
-        proposed.kind,
-        TransactionKind::Buy | TransactionKind::Sell | TransactionKind::Dividend
-    ) {
-        Some(instrument.currency.clone())
-    } else {
-        proposed.currency.clone()
-    }
-}
-
-async fn assert_ledger_valid(
-    pool: &SqlitePool,
-    instrument_id: i64,
-    exclude_id: Option<i64>,
-    extra: Option<LedgerTransaction>,
-) -> Result<(), ApiError> {
-    let ledger = transactions::ledger_for_instrument(pool, instrument_id).await?;
-    transaction_writes::assert_ledger_valid(ledger, exclude_id, extra)
 }
 
 #[cfg(test)]

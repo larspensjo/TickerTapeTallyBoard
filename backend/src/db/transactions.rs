@@ -205,7 +205,16 @@ pub async fn max_id(pool: &SqlitePool) -> Result<i64, RepoError> {
     Ok(max)
 }
 
+/// Insert a manual row when seeding demo data or setting up test fixtures.
 pub async fn insert(pool: &SqlitePool, new: &NewTransaction) -> Result<TransactionRow, RepoError> {
+    let mut conn = pool.acquire().await?;
+    insert_manual_in_tx(&mut conn, new).await
+}
+
+pub async fn insert_manual_in_tx(
+    conn: &mut SqliteConnection,
+    new: &NewTransaction,
+) -> Result<TransactionRow, RepoError> {
     let row = sqlx::query_as::<_, TransactionRow>(INSERT_SQL)
         .bind(new.instrument_id)
         .bind(new.kind.as_db_str())
@@ -218,7 +227,7 @@ pub async fn insert(pool: &SqlitePool, new: &NewTransaction) -> Result<Transacti
         .bind(new.brokerage.map(|d| d.to_string()))
         .bind(new.brokerage.map(|_| "SEK"))
         .bind(new.note.clone())
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
     Ok(row)
 }
@@ -248,8 +257,8 @@ pub async fn insert_in_tx(
 }
 
 /// Full replacement of the editable fields. Audit/import columns are left intact.
-pub async fn replace(
-    pool: &SqlitePool,
+pub async fn replace_in_tx(
+    conn: &mut SqliteConnection,
     id: i64,
     new: &NewTransaction,
 ) -> Result<TransactionRow, RepoError> {
@@ -266,7 +275,7 @@ pub async fn replace(
         .bind(new.brokerage.map(|_| "SEK"))
         .bind(new.note.clone())
         .bind(id)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
     Ok(row)
 }

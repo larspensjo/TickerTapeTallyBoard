@@ -33,8 +33,9 @@ Relevant existing behavior:
   mutations for backend writes.
 - Manual entry can create an instrument first, then create a transaction. This is
   currently two backend mutations for one user intent.
-- Transaction create, replace, and delete all validate domain rules and ledger
-  derivability before writing.
+- Transaction create, replace, and delete validate domain rules and ledger derivability
+  inside the same immediate write transaction as the write (`backend/src/ledger_writes/`).
+  The API checks request fields before opening the write.
 - Import preview is read-only. Import commit and rollback are backend-owned,
   transactional operations.
 - The database has `transactions.import_batch_id`, but no general command or
@@ -146,6 +147,9 @@ Suggested responsibilities:
 - `domain/*` stays pure and does not know about command records.
 - `db/*` remains responsible for SQL rows and helpers, including new
   in-transaction repository functions needed by commands.
+
+Command handlers own the write by beginning the ledger write unit
+(`backend/src/ledger_writes/`) and record the command inside it.
 
 Rust implementation sketch:
 
