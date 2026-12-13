@@ -43,9 +43,7 @@ export function TransactionsTable({
   instruments,
   filter = "",
   onFilterChange,
-  onDelete,
-  deletingId = null,
-  errorMessage = null,
+  onRequestDelete,
   showToolbar = true,
   showActions = true,
 }: {
@@ -53,9 +51,11 @@ export function TransactionsTable({
   instruments: Instrument[];
   filter?: string;
   onFilterChange?: (filter: string) => void;
-  onDelete?: (id: number) => void;
-  deletingId?: number | null;
-  errorMessage?: string | null;
+  onRequestDelete?: (
+    transaction: Transaction,
+    instrumentName: string,
+    trigger: HTMLButtonElement,
+  ) => void;
   showToolbar?: boolean;
   showActions?: boolean;
 }) {
@@ -156,21 +156,23 @@ export function TransactionsTable({
             },
           },
         ),
-        ...(showActions && onDelete
+        ...(showActions && onRequestDelete
           ? [
               columnHelper.display({
                 id: "actions",
                 header: "",
                 cell: (info) => {
-                  const id = info.row.original.transaction.id;
+                  const { name, transaction } = info.row.original;
                   return (
                     <button
                       type="button"
-                      className="button outline danger"
-                      onClick={() => onDelete(id)}
-                      disabled={deletingId === id}
+                      className="button outline"
+                      aria-label={`Delete ${name} ${transaction.type} ${transaction.trade_date}…`}
+                      onClick={(event) =>
+                        onRequestDelete(transaction, name, event.currentTarget)
+                      }
                     >
-                      Delete
+                      Delete…
                     </button>
                   );
                 },
@@ -178,7 +180,7 @@ export function TransactionsTable({
             ]
           : []),
       ]),
-    [showActions, deletingId, onDelete],
+    [showActions, onRequestDelete],
   );
 
   const table = useTable({
@@ -202,9 +204,6 @@ export function TransactionsTable({
             value={filter}
             onChange={(event) => onFilterChange?.(event.target.value)}
           />
-          {errorMessage ? (
-            <p className="form-error table-error">{errorMessage}</p>
-          ) : null}
         </div>
       ) : null}
       <div className="table-wrap">

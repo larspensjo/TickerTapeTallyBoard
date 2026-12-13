@@ -215,6 +215,8 @@ imported-row edits made since the snapshot cannot be recovered from those source
 ### API surface (v1 sketch)
 REST/JSON: `GET/POST /api/transactions`, `GET /api/holdings` (derived), `GET /api/opportunities?window=7d|14d|30d` (held assets' recent share-price change over a backend-resolved window, plus evidence and a rule-based verdict for each fall), `GET /api/instruments`, `GET /api/portfolio/value-history`, `GET /api/instruments/:id/prices` (price history, plus the instrument's running average cost segments over its whole ledger and the open position's current native average), `POST /api/import/sharesight`, `PUT /api/import/avanza/ignore-list/{isin}`, `DELETE /api/import/avanza/ignore-list/{isin}`, `POST /api/prices/refresh`.
 
+- The Transactions page requires explicit confirmation before deleting a transaction. The dialog shows the instrument, type, quantity and date. It focuses Cancel first, and Escape cancels.
+
 `GET /api/opportunities` keeps its existing `period`, ordered held `rows` and
 `data_revision` cache-token contract. Each row adds `evidence`, which is `null`
 unless the exact available native close-to-close change is negative (even when a

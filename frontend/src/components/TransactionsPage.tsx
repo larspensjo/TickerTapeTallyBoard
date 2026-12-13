@@ -1,13 +1,15 @@
 import { Plus } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   useDataVersion,
   useDeleteTransaction,
   useInstruments,
   useTransactions,
 } from "../api/queries";
+import type { Transaction } from "../api/types";
 import { AddTransactionForm } from "./AddTransactionForm";
 import { AsyncBoundary } from "./AsyncBoundary";
+import { ConfirmDeleteTransactionDialog } from "./ConfirmDeleteTransactionDialog";
 import { LedgerEntryInvitation } from "./LedgerEntryInvitation";
 import { TransactionsTable } from "./TransactionsTable";
 import { useAppMode } from "./useAppMode";
@@ -16,29 +18,44 @@ export function TransactionsPage() {
   const [filter, setFilter] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const addTransactionButtonRef = useRef<HTMLButtonElement>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    transaction: Transaction;
+    instrumentName: string;
+  } | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const appMode = useAppMode();
   const instrumentsQuery = useInstruments();
   const dataVersionQuery = useDataVersion();
   const transactionsQuery = useTransactions();
   const deleteTransaction = useDeleteTransaction();
+  const handleRequestDelete = useCallback(
+    (
+      transaction: Transaction,
+      instrumentName: string,
+      trigger: HTMLButtonElement,
+    ) => {
+      deleteButtonRef.current = trigger;
+      setDeleteTarget({ transaction, instrumentName });
+    },
+    [],
+  );
 
   function handleCloseForm() {
     setFormOpen(false);
     addTransactionButtonRef.current?.focus();
   }
 
+  function handleCancelDelete() {
+    setDeleteTarget(null);
+    deleteButtonRef.current?.focus();
+    deleteButtonRef.current = null;
+  }
+
   async function handleDelete(id: number) {
-    setDeleteError(null);
-    try {
-      await deleteTransaction.mutateAsync(id);
-    } catch (error) {
-      setDeleteError(
-        error instanceof Error
-          ? error.message
-          : "Could not delete transaction.",
-      );
-    }
+    await deleteTransaction.mutateAsync(id);
+    setDeleteTarget(null);
+    deleteButtonRef.current = null;
+    addTransactionButtonRef.current?.focus();
   }
 
   return (
@@ -95,19 +112,21 @@ export function TransactionsPage() {
             instruments={instrumentsQuery.data ?? []}
             filter={filter}
             onFilterChange={setFilter}
-            onDelete={
-              appMode.canMutate ? (id) => void handleDelete(id) : undefined
+            onRequestDelete={
+              appMode.canMutate ? handleRequestDelete : undefined
             }
-            deletingId={
-              deleteTransaction.isPending
-                ? (deleteTransaction.variables ?? null)
-                : null
-            }
-            errorMessage={deleteError}
             showActions={appMode.canMutate}
           />
         </AsyncBoundary>
       </article>
+      {deleteTarget && appMode.canMutate ? (
+        <ConfirmDeleteTransactionDialog
+          transaction={deleteTarget.transaction}
+          instrumentName={deleteTarget.instrumentName}
+          onCancel={handleCancelDelete}
+          onConfirm={handleDelete}
+        />
+      ) : null}
     </section>
   );
 }
