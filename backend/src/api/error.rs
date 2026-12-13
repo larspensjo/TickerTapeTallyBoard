@@ -69,6 +69,10 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, code, message)
     }
 
+    pub fn ledger_busy() -> Self {
+        unimplemented!("return the ledger busy refusal")
+    }
+
     pub fn demo_read_only() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,

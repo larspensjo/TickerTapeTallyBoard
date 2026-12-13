@@ -21,5 +21,7 @@ pub mod transactions;
 pub mod testing;
 
 pub use memory_pool::memory_pool;
-pub use pool::{migrate, open, pending_migrations, CreateMissing, OpenError, OpenedLedger};
+pub use pool::{
+    journal_mode, migrate, open, pending_migrations, CreateMissing, OpenError, OpenedLedger,
+};
 pub use repo_error::RepoError;

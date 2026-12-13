@@ -4505,6 +4505,7 @@ dependencies = [
  "chrono",
  "csv",
  "futures",
+ "libsqlite3-sys",
  "log",
  "reqwest",
  "rust_decimal",

@@ -76,6 +76,10 @@ pub async fn open(
     })
 }
 
+pub async fn journal_mode(_pool: &SqlitePool) -> Result<String, sqlx::Error> {
+    unimplemented!("read the ledger's journal mode")
+}
+
 pub async fn pending_migrations(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
     let applied = match sqlx::query("SELECT version FROM _sqlx_migrations WHERE success = 1")
         .fetch_all(pool)
@@ -107,20 +111,32 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 mod tests {
     use super::*;
     use crate::{config::Mode, ledger::resolve};
+    use futures::FutureExt;
+    use sqlx::sqlite::SqliteJournalMode;
     use std::{
         fs,
+        panic::{resume_unwind, AssertUnwindSafe},
         path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
 
     fn test_db_path(name: &str) -> PathBuf {
+        test_db_path_in(name, crate::test_support::workspace_target_path("test-dbs"))
+    }
+
+    fn test_db_path_in(name: &str, directory: PathBuf) -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system time should be after UNIX_EPOCH")
             .as_nanos();
-        let directory = crate::test_support::workspace_target_path("test-dbs");
         fs::create_dir_all(&directory).expect("test database directory should be created");
         directory.join(format!("{name}-{unique}.sqlite"))
+    }
+
+    fn ledger_connection_test_path(name: &str) -> PathBuf {
+        // Cargo exports CARGO_TARGET_TMPDIR to integration tests. Library tests
+        // use the same scratch directory under this workspace's target directory.
+        test_db_path_in(name, crate::test_support::workspace_target_path("tmp"))
     }
 
     fn location_for(path: &Path) -> LedgerLocation {
@@ -129,6 +145,73 @@ mod tests {
             Mode::Production,
         )
         .expect("test ledger location should resolve")
+    }
+
+    #[tokio::test]
+    async fn ledger_connections_wait_five_seconds_for_the_write_lock() {
+        let path = ledger_connection_test_path("ledger-busy-timeout");
+        let opened = open(&location_for(&path), CreateMissing::Yes)
+            .await
+            .expect("open temporary ledger");
+        let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&opened.pool)
+            .await
+            .expect("read busy timeout");
+        opened.pool.close().await;
+        cleanup_sqlite_files(&path);
+
+        assert_eq!(
+            (busy_timeout,),
+            (5000,),
+            "ledger connections wait 5000 ms for the write lock"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "fixed by atomic ledger writes"]
+    async fn opening_a_ledger_keeps_and_reports_its_journal_mode() {
+        for (mode, expected) in [
+            (SqliteJournalMode::Delete, "delete"),
+            (SqliteJournalMode::Wal, "wal"),
+        ] {
+            let path = ledger_connection_test_path(expected);
+            let location = location_for(&path);
+            let options = SqliteConnectOptions::from_str(&location.url).expect("ledger options");
+            let seed = SqlitePoolOptions::new()
+                .connect_with(options.clone().create_if_missing(true).journal_mode(mode))
+                .await
+                .expect("create temporary ledger with its journal mode");
+            migrate(&seed).await.expect("migrate temporary ledger");
+            seed.close().await;
+
+            let opened = open(&location, CreateMissing::No)
+                .await
+                .expect("open existing temporary ledger");
+            let independent_pool = SqlitePoolOptions::new()
+                .connect_with(options)
+                .await
+                .expect("open an independent connection to read the file journal mode");
+            let file_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+                .fetch_one(&independent_pool)
+                .await
+                .expect("read the file journal mode");
+            independent_pool.close().await;
+
+            let reported_mode = AssertUnwindSafe(journal_mode(&opened.pool))
+                .catch_unwind()
+                .await;
+            opened.pool.close().await;
+            cleanup_sqlite_files(&path);
+            let reported_mode = reported_mode
+                .unwrap_or_else(|panic| resume_unwind(panic))
+                .unwrap_or_else(|error| error.to_string());
+
+            assert_eq!(
+                (reported_mode.as_str(), file_mode.as_str()),
+                (expected, expected),
+                "opening a ledger keeps and reports its journal mode"
+            );
+        }
     }
 
     #[tokio::test]
@@ -270,6 +353,7 @@ mod tests {
     fn cleanup_sqlite_files(db_path: &Path) {
         for path in [
             db_path.to_path_buf(),
+            db_path.with_extension("sqlite-journal"),
             db_path.with_extension("sqlite-shm"),
             db_path.with_extension("sqlite-wal"),
         ] {

@@ -389,6 +389,41 @@ describe("importReducer", () => {
     expect(next.error).toBeNull();
   });
 
+  it("a busy refusal keeps the preview so the commit can be retried", () => {
+    const included = "US0000000001";
+    const excluded = "US0000000002";
+    const preview = importPreview({
+      assets: [
+        importAsset(included),
+        importAsset(excluded, { default_selected: false }),
+      ],
+      excluded: [excluded],
+    });
+    const ready = importReducer(INITIAL_STATE, {
+      type: "previewReady",
+      preview,
+      fileName: "synthetic-trades.csv",
+    });
+    const committing = importReducer(ready, { type: "commitStarted" });
+    const message =
+      "ledger_busy: Another change to the ledger is still being saved. Try again in a moment.";
+    const next = importReducer(committing, {
+      type: "failed",
+      code: "ledger_busy",
+      message,
+    });
+
+    expect(
+      [next.preview, next.selected, next.previewStatus, next.error],
+      "a busy refusal keeps the preview so the commit can be retried",
+    ).toEqual([
+      preview,
+      { [included]: true, [excluded]: false },
+      "current",
+      message,
+    ]);
+  });
+
   it("stores result and moves to committed on committed", () => {
     const result = importResult(true);
     const next = importReducer(INITIAL_STATE, { type: "committed", result });

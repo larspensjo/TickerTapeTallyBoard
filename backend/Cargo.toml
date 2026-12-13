@@ -48,4 +48,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+libsqlite3-sys = { version = "=0.37.0", default-features = false }
 tower = { version = "0.5", features = ["util"] }
