@@ -179,3 +179,33 @@ Approved by Lars on 2026-12-10, unchanged from the plan.
 
 "Half" is counted over held US holdings that were probed. A holding whose request failed
 counts as not fresh.
+
+## Gate runs
+
+Holdings totals only. The holdings set is the one derived on 2026-12-10 from a copy of
+the 2026-12-09 launch snapshot: 24 held instruments with a US identity, none of them ETFs.
+Positions opened or closed after that snapshot are not reflected.
+
+| Run | When (CET) | ET | Answered | Fresh | Overnight trade in last 60 min | Median trade age |
+|---|---|---|---|---|---|---|
+| M1 | Thu 2026-12-10 07:02–07:04 | 01:02 | 24 of 24 | 24 of 24 | 24 of 24 | 1 min |
+| M2 | Tue 2026-12-15 07:16–07:17 | 01:16 | 24 of 24 | 24 of 24 | 24 of 24 | 0 min |
+
+By listing, from the answer's `exchange` and `isNasdaqListed` fields:
+
+| Run | Nasdaq-listed (16): fresh, median age | NYSE-listed (8): fresh, median age |
+|---|---|---|
+| M1 | 16 of 16, 1 min | 8 of 8, 4.5 min |
+| M2 | 16 of 16, 0 min | 8 of 8, 0.5 min |
+
+- Both runs sent requests one a second with the app's user agent. Neither was throttled.
+- Every holdings answer in both runs had `marketStatus` "Global Trading Session".
+- In both runs, every answering public-set symbol had a `primaryData` overnight trade and a
+  `secondaryData` close of the previous weekday at 4:00 PM ET. So S1 shows a usable latest
+  trade and same-source previous close in the overnight session.
+- M2 was planned for Mon 2026-12-14 and ran on Tue 2026-12-15 instead, also a weekday
+  inside 07:00–09:00.
+
+**Gate outcome:** Go. In both M1 and M2, at least half of the probed US holdings had a
+fresh trade, and S1 holds in the overnight session. The other runs (P, R, A, W, burst) and
+their questions are reported separately when the spike ends.
