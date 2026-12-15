@@ -638,6 +638,20 @@ gone.
 
 **Human testing:** none. Lars's decision at the gate is required.
 
+**Gate decision (2026-12-15).** After M2 the measured gate outcome was Go (M1 and M2 both
+24 of 24 fresh; see the spike's Gate runs). Lars was shown that result with three caveats:
+weekends answer "Closed" with no after-hours trade, the evening run A is missing (it is not
+part of the gate rule), and the holdings list comes from the 2026-12-09 snapshot copy. The
+options were A, write the feature plan now and do run A on a night he chooses; B, "Wait: do
+the evening run first, then decide"; C, drop the feature. His answer at 07:21 (relayed by
+the orchestrator), verbatim: "B".
+
+- The gate outcome stays Go as measured.
+- No feature plan work, Phase 2 or later, starts yet. Run A comes first, on its own go,
+  and the decision returns to Lars with its result.
+- Not decided: the weekend finding, and whether the card should hide when the source
+  answers "Closed". Lars has said nothing on either.
+
 ---
 
 ### Phase 2 — Provider boundary and pure rules (Codex; Claude runs)
