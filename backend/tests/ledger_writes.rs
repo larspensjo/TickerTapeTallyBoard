@@ -1,3 +1,5 @@
+#[path = "ledger_writes/instrument_delete.rs"]
+mod instrument_delete;
 #[path = "support/lock_wait.rs"]
 mod lock_wait;
 #[path = "support/shared_ledger.rs"]

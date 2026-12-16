@@ -1,3 +1,5 @@
+use ticker_tape_tally_board_backend::data_revision;
+
 use super::{
     avanza_csv, db, json,
     lock_wait::LockWaitSignal,
@@ -53,6 +55,19 @@ async fn stage_buy(
     .execute(competing.conn())
     .await
     .expect("stage the other connection's imported buy");
+}
+
+async fn stage_manual_sell(competing: &mut HeldWrite, instrument_id: i64, quantity: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO transactions
+         (instrument_id, type, trade_date, quantity, price, currency, fx_rate_to_base)
+         VALUES (?, 'SELL', '2026-02-02', ?, '13', 'USD', '10') RETURNING id",
+    )
+    .bind(instrument_id)
+    .bind(-quantity)
+    .fetch_one(competing.conn())
+    .await
+    .expect("stage the other connection's manual sell")
 }
 
 async fn stage_avanza_batch(competing: &mut HeldWrite, csv: &str, buys: &[Purchase<'_>]) -> i64 {
@@ -240,15 +255,7 @@ async fn append_racing_a_closing_sale_asks_for_the_conviction_choice() {
         assert_eq!(set, StatusCode::OK, "set High conviction: {body}");
 
         let mut competing = HeldWrite::begin(&pool_b, LockKind::Immediate).await;
-        let manual_sell: i64 = sqlx::query_scalar(
-            "INSERT INTO transactions
-             (instrument_id, type, trade_date, quantity, price, currency, fx_rate_to_base)
-             VALUES (?, 'SELL', '2026-02-02', -5, '13', 'USD', '10') RETURNING id",
-        )
-        .bind(instrument_id)
-        .fetch_one(competing.conn())
-        .await
-        .expect("stage the other connection's manual sell");
+        let manual_sell = stage_manual_sell(&mut competing, instrument_id, 5).await;
         let (status, body) =
             commit_after_competing_write(&state, competing, &signal, AVANZA_COMMIT, &second).await;
 
@@ -421,5 +428,222 @@ async fn identical_overlapping_sharesight_commits_record_one_batch() {
         (statuses, batches),
         ([200, 409], 1),
         "identical overlapping Sharesight commits record one batch"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "fixed by atomic ledger writes"]
+async fn rollback_waits_for_another_connections_write_and_validates_after_it() {
+    let csv = avanza_csv(&[STOCK_BUY]);
+    let mut outcomes = Vec::new();
+    for mode in JournalMode::BOTH {
+        let mut file = SharedLedgerFile::new("rollback-after-manual-sale", mode).await;
+        let (state, signal) = file.state_a_with_lock_signal().await;
+        let pool_b = file.pool_b().await;
+
+        let (status, body) = send_bytes(&state, AVANZA_COMMIT, csv.as_bytes()).await;
+        assert_eq!(status, StatusCode::OK, "import the opening buy: {body}");
+        let batch_id = body["batch_id"].as_i64().expect("batch id");
+        let opening_rows = transactions(&state).await;
+        let buy = opening_rows[0]["id"].as_i64().expect("opening buy id");
+        let instrument_id = opening_rows[0]["instrument_id"]
+            .as_i64()
+            .expect("Avanza instrument id");
+
+        let mut competing = HeldWrite::begin(&pool_b, LockKind::Immediate).await;
+        let sale = stage_manual_sell(&mut competing, instrument_id, 4).await;
+        let request_state = state.clone();
+        let (status, body) = competing
+            .release_when_waiting_or_answered(&signal, async move {
+                send_json(
+                    &request_state,
+                    "POST",
+                    &format!("/api/import/rollback/{batch_id}"),
+                )
+                .await
+            })
+            .await;
+
+        let batches = batch_count(&state).await;
+        let rows: Vec<_> = db::transactions::ledger_for_instrument(&pool_b, instrument_id)
+            .await
+            .expect("read instrument ledger")
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        file.close().await;
+        outcomes.push((status, body, batches, rows, buy, sale));
+    }
+
+    for (status, body, batches, rows, buy, sale) in outcomes {
+        assert_eq!(
+            (status, body["error"]["code"].as_str(), batches, rows),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("sell_exceeds_position"),
+                1,
+                vec![buy, sale],
+            ),
+            "the rollback is refused because the remaining ledger would not derive"
+        );
+    }
+}
+
+async fn refresh_snapshot(
+    state: &AppState,
+    batch_id: i64,
+) -> (Option<(String, String, Option<String>)>, Vec<Value>) {
+    let batch = db::import_batches::find(&state.pool, batch_id)
+        .await
+        .expect("read import batch")
+        .map(|row| (row.source, row.imported_at, row.raw_file_hash));
+    (batch, transactions(state).await)
+}
+
+async fn refresh_while_locked(
+    mode: JournalMode,
+    lock: LockKind,
+) -> (StatusCode, Value, bool, bool, StatusCode) {
+    let mut file = SharedLedgerFile::new("refresh-busy", mode).await;
+    let state = file.state_a_with_busy_timeout(100).await;
+    let pool_b = file.pool_b().await;
+    let first = avanza_csv(&[STOCK_BUY, STOCK_EXTRA, STOCK_LATER]);
+    let (status, body) = send_bytes(&state, AVANZA_COMMIT, first.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "import the first batch: {body}");
+    let batch_id = body["batch_id"].as_i64().expect("batch id");
+
+    // The omitted middle purchase is within the covered period, so it needs confirmation.
+    let refresh = avanza_csv(&[STOCK_BUY, STOCK_LATER]);
+    let (status, preview) =
+        send_bytes(&state, "/api/import/avanza/preview", refresh.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "preview the refresh: {preview}");
+    let token = preview["refresh"]["change_token"]
+        .as_str()
+        .expect("preview token for the in-period removal");
+    let uri =
+        format!("{AVANZA_COMMIT}?mode=replace&replace_batch_id={batch_id}&confirm_changes={token}");
+    let before = refresh_snapshot(&state, batch_id).await;
+    let revision_before = state
+        .revision
+        .current()
+        .await
+        .expect("read initial revision");
+
+    let mut competing = HeldWrite::begin(&pool_b, lock).await;
+    sqlx::query(
+        "INSERT INTO instruments (symbol, exchange, name, type, currency)
+         VALUES ('SYNTH-OTHER', 'STO', 'Synthetic Unrelated Asset', 'STOCK', 'SEK')",
+    )
+    .execute(competing.conn())
+    .await
+    .expect("stage an unrelated write");
+    let (status, body) = send_bytes(&state, &uri, refresh.as_bytes()).await;
+    competing.release().await;
+
+    let after = refresh_snapshot(&state, batch_id).await;
+    let revision_after = data_revision::current(&pool_b)
+        .await
+        .expect("read final revision");
+    let (retry_status, _) = send_bytes(&state, &uri, refresh.as_bytes()).await;
+    file.close().await;
+    (
+        status,
+        body,
+        before == after,
+        revision_before == revision_after,
+        retry_status,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "fixed by atomic ledger writes"]
+async fn refresh_blocked_past_the_busy_timeout_is_refused_as_busy() {
+    let mut outcomes = Vec::new();
+    for mode in JournalMode::BOTH {
+        outcomes.push(refresh_while_locked(mode, LockKind::Immediate).await);
+    }
+
+    for (status, body, batch_unchanged, revision_unchanged, retry_status) in outcomes {
+        assert_eq!(
+            (
+                status,
+                body["error"]["code"].as_str(),
+                batch_unchanged,
+                revision_unchanged,
+            ),
+            (StatusCode::CONFLICT, Some("ledger_busy"), true, true),
+            "a refresh that cannot get the lock is refused as busy"
+        );
+        assert_eq!(
+            (retry_status,),
+            (StatusCode::OK,),
+            "the refresh succeeds once the lock is free"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "fixed by atomic ledger writes"]
+async fn refresh_whose_pre_check_cannot_read_is_refused_as_busy() {
+    let (status, body, batch_unchanged, revision_unchanged, retry_status) =
+        refresh_while_locked(JournalMode::Delete, LockKind::Exclusive).await;
+
+    assert_eq!(
+        (
+            status,
+            body["error"]["code"].as_str(),
+            batch_unchanged,
+            revision_unchanged,
+        ),
+        (StatusCode::CONFLICT, Some("ledger_busy"), true, true),
+        "a refresh whose pre-check cannot read is refused as busy"
+    );
+    assert_eq!(
+        (retry_status,),
+        (StatusCode::OK,),
+        "the refresh succeeds once the lock is free"
+    );
+}
+
+#[tokio::test]
+async fn rollback_and_instrument_delete_complete_on_a_one_connection_ledger() {
+    let state = race_state().await;
+    let (status, instrument) = send_json_body(
+        &state,
+        "POST",
+        "/api/instruments",
+        json!({
+            "symbol": "SYNTH-UNUSED",
+            "exchange": "STO",
+            "name": "Synthetic Unused Asset",
+            "type": "Stock",
+            "currency": "SEK"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create an unused instrument: {instrument}"
+    );
+    let instrument_id = instrument["id"].as_i64().expect("unused instrument id");
+
+    let csv = avanza_csv(&[STOCK_BUY]);
+    let (status, batch) = send_bytes(&state, AVANZA_COMMIT, csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "import the opening buy: {batch}");
+    let batch_id = batch["batch_id"].as_i64().expect("batch id");
+    let (rolled_back, _) =
+        send_json(&state, "POST", &format!("/api/import/rollback/{batch_id}")).await;
+    let (deleted, _) = send_json(
+        &state,
+        "DELETE",
+        &format!("/api/instruments/{instrument_id}"),
+    )
+    .await;
+
+    assert_eq!(
+        (rolled_back, deleted),
+        (StatusCode::OK, StatusCode::NO_CONTENT),
+        "rollback and instrument delete complete on a one-connection ledger"
     );
 }

@@ -1,10 +1,11 @@
 use super::{
-    avanza_csv, send_bytes, send_json, send_json_body, AppState, StatusCode, Value,
-    SHARESIGHT_INDEX_BUY, STOCK_BUY, STOCK_EXTRA, STOCK_ISIN as STOCK,
+    avanza_csv, db, send_bytes, send_json, send_json_body,
+    shared_ledger::{HeldWrite, JournalMode, LockKind, SharedLedgerFile},
+    AppState, StatusCode, Value, SHARESIGHT_INDEX_BUY, STOCK_BUY, STOCK_EXTRA, STOCK_ISIN as STOCK,
 };
 use chrono::{Days, NaiveDate};
 use serde_json::json;
-use ticker_tape_tally_board_backend::clock::Clock;
+use ticker_tape_tally_board_backend::{clock::Clock, data_revision};
 
 const FUND: &str = "SE0000000002";
 const ETF: &str = "IE0000000003";
@@ -605,4 +606,68 @@ async fn sharesight_preview_ignores_the_list() {
     assert_eq!(assets.len(), 1);
     assert!(assets.iter().all(|asset| asset["can_ignore"] == false));
     assert_eq!(ignore_status, StatusCode::OK, "ignoring {FUND}: {entry}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "fixed by atomic ledger writes"]
+async fn ignore_blocked_past_the_busy_timeout_is_refused_as_busy() {
+    let mut outcomes = Vec::new();
+    for mode in JournalMode::BOTH {
+        let mut file = SharedLedgerFile::new("ignore-list-busy", mode).await;
+        let state = file
+            .state_a_with_busy_timeout(100)
+            .await
+            .with_clock(Clock::fixed(ignored_day()));
+        let pool_b = file.pool_b().await;
+        let before = state
+            .revision
+            .current()
+            .await
+            .expect("read initial revision");
+
+        let mut competing = HeldWrite::begin(&pool_b, LockKind::Immediate).await;
+        sqlx::query(
+            "INSERT INTO instruments (symbol, exchange, name, type, currency)
+             VALUES ('SYNTH-OTHER', 'STO', 'Synthetic Unrelated Asset', 'STOCK', 'SEK')",
+        )
+        .execute(competing.conn())
+        .await
+        .expect("stage an unrelated write");
+        let (status, body) = put_ignore(&state, FUND, FUND_NAME).await;
+        competing.release().await;
+
+        let ignore_list = db::import_ignore_list::list(&pool_b)
+            .await
+            .expect("read the ignore list");
+        let after = data_revision::current(&pool_b)
+            .await
+            .expect("read final revision");
+        let (retry_status, _) = put_ignore(&state, FUND, FUND_NAME).await;
+        file.close().await;
+        outcomes.push((
+            status,
+            body,
+            ignore_list.is_empty(),
+            before == after,
+            retry_status,
+        ));
+    }
+
+    for (status, body, list_empty, revision_unchanged, retry_status) in outcomes {
+        assert_eq!(
+            (
+                status,
+                body["error"]["code"].as_str(),
+                list_empty,
+                revision_unchanged,
+            ),
+            (StatusCode::CONFLICT, Some("ledger_busy"), true, true),
+            "an ignore that cannot get the lock is refused as busy"
+        );
+        assert_eq!(
+            (retry_status,),
+            (StatusCode::OK,),
+            "the ignore succeeds once the lock is free"
+        );
+    }
 }
