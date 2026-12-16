@@ -322,6 +322,23 @@ mod tests {
     use rust_decimal_macros::dec;
 
     #[test]
+    #[ignore = "fixed by trades keeping their executed amounts"]
+    fn dietz_flows_use_executed_amounts() {
+        let transactions = [
+            buy_with_fx(1, "2026-06-01", 100, dec!(10), dec!(10), Decimal::ZERO),
+            split_tx(2, "2026-08-01", 100),
+        ];
+        let period =
+            reconstruct_period(&transactions, date("2026-06-01"), date("2026-06-30")).unwrap();
+        let Availability::Available(flows) = period_cash_flows(&period, false) else {
+            panic!("expected available flows");
+        };
+
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].amount_base, dec!(10000));
+    }
+
+    #[test]
     fn period_cash_flows_apply_post_period_split_factor() {
         // 100 shares bought at $10, FX 10; 2:1 split happens after end_date.
         // post_period_split_factor = 2.

@@ -15,6 +15,7 @@ mod percentage_method;
 mod period_boundaries;
 mod portfolio_waterfall;
 mod report_period;
+mod split_scale;
 
 async fn send(
     state: &AppState,

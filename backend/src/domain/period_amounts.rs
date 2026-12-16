@@ -222,7 +222,7 @@ pub fn compute_period_amounts(
 
 #[cfg(test)]
 mod tests {
-    use super::super::cash_flow::test_support::{buy_with_fx, date, dividend_tx};
+    use super::super::cash_flow::test_support::{buy_with_fx, date, dividend_tx, split_tx};
     use super::super::performance::reconstruct_period;
     use super::super::transaction::LedgerTransaction;
     use super::*;
@@ -248,6 +248,23 @@ mod tests {
                 panic!("expected Available, got {:?}", reasons)
             }
         }
+    }
+
+    #[test]
+    #[ignore = "fixed by trades keeping their executed amounts"]
+    fn period_amounts_keep_executed_flows_under_a_later_split() {
+        let transactions = [
+            buy_with_fx(1, "2026-06-01", 100, dec!(10), dec!(10), Decimal::ZERO),
+            split_tx(2, "2026-08-01", 100),
+        ];
+        let period =
+            reconstruct_period(&transactions, date("2026-06-01"), date("2026-06-30")).unwrap();
+        let amounts =
+            compute_period_amounts(&period, None, Some(dec!(6)), None, Some(dec!(10)), false);
+
+        // The adjusted close values 200 shares at 12,000 SEK. The buy cost 10,000 SEK.
+        assert_eq!(avail(&amounts.total_return_base), dec!(2000));
+        assert_eq!(avail(&amounts.capital_gain_base), dec!(2000));
     }
 
     #[test]
