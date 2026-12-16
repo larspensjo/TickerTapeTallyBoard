@@ -19,6 +19,7 @@ mod period_amounts;
 mod position;
 mod price_history;
 mod price_resolution;
+mod price_scale;
 mod rebalance;
 mod recent_price_change;
 mod running_average_cost;
@@ -34,7 +35,7 @@ pub use conviction::{
     ConvictionTargetOutput, MarketValueState, TargetField, TargetReason, TargetStatus,
 };
 
-pub use cash_flow::{actual_period_cash_flows, period_cash_flows, CashFlow};
+pub use cash_flow::{period_cash_flows, CashFlow};
 pub use money_weighted_return::{compute_money_weighted_return, MoneyWeightedReturn};
 #[allow(unused_imports)]
 pub use performance::{
@@ -70,6 +71,7 @@ pub use running_average_cost::{
 pub use transaction::{
     validate, LedgerError, LedgerTransaction, ProposedTransaction, TransactionKind, ValidationError,
 };
+pub(crate) use valuation::value_position_with_scale;
 #[allow(unused_imports)]
 pub use valuation::{
     build_price_history, summarize_holdings, value_position, Availability, DataFreshness,

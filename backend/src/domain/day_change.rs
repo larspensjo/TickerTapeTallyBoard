@@ -16,7 +16,7 @@ pub(super) struct DayChange {
 }
 
 pub(super) fn compute(
-    quantity: i64,
+    quantities: (Decimal, Decimal),
     native_currency: &str,
     valuation_date: NaiveDate,
     latest_price: &super::availability::Availability<PriceSnapshot>,
@@ -24,6 +24,7 @@ pub(super) fn compute(
     latest_fx: &super::availability::Availability<FxSnapshot>,
     previous_fx: Option<FxCandidate>,
 ) -> DayChange {
+    let (latest_quantity, previous_quantity) = quantities;
     let previous_price = match previous_price {
         Some(candidate) => Availability::available(PriceSnapshot {
             date: candidate.date,
@@ -45,7 +46,7 @@ pub(super) fn compute(
 
     let previous_market_value_base = match (previous_price.as_ref(), previous_fx.as_ref()) {
         (Some(price), Some(fx)) => {
-            Availability::available(price.close * fx.rate * Decimal::from(quantity))
+            Availability::available(price.close * fx.rate * previous_quantity)
         }
         _ => {
             let mut missing = Vec::new();
@@ -64,7 +65,12 @@ pub(super) fn compute(
         (Some(latest), Some(previous), Some(latest_fx), Some(previous_fx)) => {
             let latest_value = latest.close * latest_fx.rate;
             let previous_value = previous.close * previous_fx.rate;
-            Availability::available((latest_value - previous_value) * Decimal::from(quantity))
+            let change = if latest_quantity == previous_quantity {
+                (latest_value - previous_value) * latest_quantity
+            } else {
+                latest_value * latest_quantity - previous_value * previous_quantity
+            };
+            Availability::available(change)
         }
         _ => Availability::Unavailable {
             reasons: merge_many_reasons(

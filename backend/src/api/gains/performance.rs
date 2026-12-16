@@ -49,19 +49,13 @@ pub(super) struct PerformanceAccumulator {
     pub(super) currency_gain: Decimal,
     pub(super) income_gain: Decimal,
     cash_flows: Vec<CashFlow>,
-    actual_cash_flows: Vec<CashFlow>,
     pub(super) unavailable_reasons: Vec<ValuationReason>,
     pub(super) excluded_rows: usize,
     pub(super) has_data: bool,
 }
 
 impl PerformanceAccumulator {
-    pub(super) fn add(
-        &mut self,
-        amounts: &PeriodAmounts,
-        flows: &Availability<Vec<CashFlow>>,
-        actual_flows: &Availability<Vec<CashFlow>>,
-    ) {
+    pub(super) fn add(&mut self, amounts: &PeriodAmounts, flows: &Availability<Vec<CashFlow>>) {
         match (
             &amounts.begin_market_value_base,
             &amounts.end_market_value_base,
@@ -70,7 +64,6 @@ impl PerformanceAccumulator {
             &amounts.currency_gain_base,
             &amounts.income_base,
             flows,
-            actual_flows,
         ) {
             (
                 Availability::Available(begin),
@@ -80,7 +73,6 @@ impl PerformanceAccumulator {
                 Availability::Available(cur),
                 Availability::Available(income),
                 Availability::Available(cfs),
-                Availability::Available(actual_cfs),
             ) => {
                 self.begin_mv += begin;
                 self.end_mv += end;
@@ -89,7 +81,6 @@ impl PerformanceAccumulator {
                 self.currency_gain += cur;
                 self.income_gain += income;
                 self.cash_flows.extend_from_slice(cfs);
-                self.actual_cash_flows.extend_from_slice(actual_cfs);
                 self.has_data = true;
             }
             _ => {
@@ -102,7 +93,6 @@ impl PerformanceAccumulator {
                     amounts.currency_gain_base.reasons(),
                     amounts.income_base.reasons(),
                     flows.reasons(),
-                    actual_flows.reasons(),
                 ] {
                     self.unavailable_reasons.extend(reasons);
                 }
@@ -134,7 +124,7 @@ impl PerformanceAccumulator {
             ReturnMethod::Xirr => {
                 let mw = compute_money_weighted_return(
                     &Availability::Available(self.begin_mv),
-                    &Availability::Available(self.actual_cash_flows.clone()),
+                    &Availability::Available(self.cash_flows),
                     &Availability::Available(self.end_mv),
                     start,
                     end,
@@ -186,7 +176,7 @@ impl PerformanceAccumulator {
             }
             ReturnMethod::Simple => {
                 let gross_buys: Decimal = self
-                    .actual_cash_flows
+                    .cash_flows
                     .iter()
                     .map(|c| c.amount_base.max(Decimal::ZERO))
                     .sum();

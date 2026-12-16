@@ -7,7 +7,8 @@ pub use super::holding_period_return::{
 };
 pub use super::period_amounts::{compute_period_amounts, PeriodAmounts};
 use super::position::{derive_position, Position};
-use super::transaction::{LedgerError, LedgerTransaction, TransactionKind};
+use super::price_scale::{latest_price_scale, split_steps, SplitStep};
+use super::transaction::{LedgerError, LedgerTransaction};
 
 pub struct PeriodLedger {
     pub start_date: NaiveDate,
@@ -15,15 +16,36 @@ pub struct PeriodLedger {
     pub start_position: Position,
     pub period_transactions: Vec<LedgerTransaction>,
     pub end_position: Position,
-    pub in_period_split_factor: Decimal,
-    pub post_period_split_factor: Decimal,
+    split_steps: Vec<SplitStep>,
 }
 
+impl PeriodLedger {
+    pub(super) fn opening_price_scale(&self) -> Decimal {
+        let opening = self
+            .split_steps
+            .partition_point(|step| step.date < self.start_date);
+        latest_price_scale(self.split_steps[opening..].iter().copied())
+    }
+
+    pub(crate) fn end_price_scale(&self) -> Decimal {
+        let end = self
+            .split_steps
+            .partition_point(|step| step.date <= self.end_date);
+        latest_price_scale(self.split_steps[end..].iter().copied())
+    }
+}
+
+/// `all_transactions` must be the instrument's full ledger in ledger order
+/// (by trade date, then id): the split scales depend on that order.
 pub fn reconstruct_period(
     all_transactions: &[LedgerTransaction],
     start_date: NaiveDate,
     end_date: NaiveDate,
 ) -> Result<PeriodLedger, LedgerError> {
+    debug_assert!(
+        all_transactions.is_sorted_by_key(|tx| tx.trade_date),
+        "reconstruct_period expects a date-ordered ledger"
+    );
     let pre: Vec<_> = all_transactions
         .iter()
         .filter(|t| t.trade_date < start_date)
@@ -39,17 +61,9 @@ pub fn reconstruct_period(
         .filter(|t| t.trade_date <= end_date)
         .cloned()
         .collect();
-    let post: Vec<_> = all_transactions
-        .iter()
-        .filter(|t| t.trade_date > end_date)
-        .cloned()
-        .collect();
-
     let start_position = derive_position(&pre)?;
     let end_position = derive_position(&through_end)?;
-    // Pass opening quantity so split_factor sees the pre-existing shares.
-    let in_period_split_factor = split_factor(&period, start_position.quantity)?;
-    let post_period_split_factor = split_factor(&post, end_position.quantity)?;
+    let split_steps = split_steps(all_transactions, 0).collect();
 
     Ok(PeriodLedger {
         start_date,
@@ -57,8 +71,7 @@ pub fn reconstruct_period(
         start_position,
         period_transactions: period,
         end_position,
-        in_period_split_factor,
-        post_period_split_factor,
+        split_steps,
     })
 }
 
@@ -69,28 +82,13 @@ pub(crate) fn split_factor(
     transactions: &[LedgerTransaction],
     opening_qty: i64,
 ) -> Result<Decimal, LedgerError> {
-    let mut factor = Decimal::ONE;
-    let mut running_qty: i64 = opening_qty;
-    for tx in transactions {
-        match tx.kind {
-            TransactionKind::Buy => running_qty += tx.quantity,
-            TransactionKind::Sell => running_qty += tx.quantity, // tx.quantity is negative for sells
-            TransactionKind::Split => {
-                if running_qty > 0 {
-                    let after = running_qty + tx.quantity;
-                    factor *= Decimal::from(after) / Decimal::from(running_qty);
-                    running_qty = after;
-                }
-            }
-            TransactionKind::Dividend => {}
-        }
-    }
-    Ok(factor)
+    Ok(latest_price_scale(split_steps(transactions, opening_qty)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::cash_flow::test_support::{date, split_tx};
+    use super::super::transaction::TransactionKind;
     use super::*;
     use rust_decimal_macros::dec;
 
@@ -135,36 +133,51 @@ mod tests {
     }
 
     #[test]
-    fn in_period_split_factor_for_2_to_1_split() {
+    fn in_period_split_scales_the_opening_only() {
         // 100 shares held before start, 2:1 split mid-period:
         // factor = (100 + 100) / 100 = 2
         let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-06-15", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
         assert_eq!(p.start_position.quantity, 100);
         assert_eq!(p.end_position.quantity, 200);
-        assert_eq!(p.in_period_split_factor, dec!(2));
-        assert_eq!(p.post_period_split_factor, dec!(1));
+        assert_eq!(p.opening_price_scale(), dec!(2));
+        assert_eq!(p.end_price_scale(), dec!(1));
     }
 
     #[test]
-    fn post_period_split_factor_for_split_after_end() {
+    fn post_period_split_scales_both_opening_and_end() {
         // 100 shares held, 2:1 split after end_date:
         // post factor = (100 + 100) / 100 = 2
         let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-08-01", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
         assert_eq!(p.end_position.quantity, 100);
-        assert_eq!(p.in_period_split_factor, dec!(1));
-        assert_eq!(p.post_period_split_factor, dec!(2));
+        assert_eq!(p.opening_price_scale(), dec!(2));
+        assert_eq!(p.end_price_scale(), dec!(2));
     }
 
     #[test]
-    fn in_period_split_with_zero_start_position_is_factor_one() {
-        // No pre-period shares; in-period buy then split.
-        // split_factor(&period, opening_qty=0): split at running_qty=100 → factor = 200/100 = 2.
-        // But in_period_split_factor is called with opening_qty = start_position.quantity = 0.
-        // The split happens after the buy, so running_qty at split = 100.
+    fn split_before_the_period_leaves_the_opening_unscaled() {
+        // The opening position already holds the post-split 200 shares.
+        let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-03-01", 100)];
+        let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
+        assert_eq!(p.start_position.quantity, 200);
+        assert_eq!(p.opening_price_scale(), dec!(1));
+        assert_eq!(p.end_price_scale(), dec!(1));
+    }
+
+    #[test]
+    fn split_on_the_last_day_is_already_in_the_end_quantity() {
+        let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-06-30", 100)];
+        let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
+        assert_eq!(p.end_position.quantity, 200);
+        assert_eq!(p.end_price_scale(), dec!(1));
+        assert_eq!(p.opening_price_scale(), dec!(2));
+    }
+
+    #[test]
+    fn split_after_an_in_period_buy_uses_the_running_quantity() {
         let txs = vec![buy(1, "2026-06-05", 100), split_tx(2, "2026-06-15", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
-        assert_eq!(p.in_period_split_factor, dec!(2));
+        assert_eq!(p.opening_price_scale(), dec!(2));
     }
 }

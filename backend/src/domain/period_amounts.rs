@@ -1,6 +1,8 @@
 use rust_decimal::Decimal;
 
+use super::cash_flow::executed_dividend_base;
 use super::performance::PeriodLedger;
+use super::price_scale::valuation_quantity;
 use super::transaction::TransactionKind;
 use super::valuation::{Availability, PriceCandidate, ValuationReason};
 
@@ -58,21 +60,10 @@ pub(crate) fn period_income(period: &PeriodLedger, is_sek: bool) -> Availability
         .iter()
         .filter(|tx| tx.kind == TransactionKind::Dividend)
     {
-        let Some(dividend_per_share) = tx.dividend_per_share else {
-            return Availability::unavailable(ValuationReason::MissingTransactionPrice {
-                transaction_id: tx.id,
-            });
-        };
-        let fx = if is_sek {
-            Decimal::ONE
-        } else if let Some(fx) = tx.fx_rate_to_base {
-            fx
-        } else {
-            return Availability::unavailable(ValuationReason::MissingTransactionFx {
-                transaction_id: tx.id,
-            });
-        };
-        income += Decimal::from(tx.quantity) * dividend_per_share * fx;
+        match executed_dividend_base(tx, is_sek) {
+            Ok(amount) => income += amount,
+            Err(reason) => return Availability::unavailable(reason),
+        }
     }
     Availability::Available(income)
 }
@@ -124,13 +115,13 @@ pub fn compute_period_amounts(
         Decimal::ZERO
     };
 
-    let adj_start_qty = Decimal::from(period.start_position.quantity)
-        * period.in_period_split_factor
-        * period.post_period_split_factor;
-    let adj_end_qty = Decimal::from(period.end_position.quantity) * period.post_period_split_factor;
-
-    let begin_mv = adj_start_qty * start_price * start_fx;
-    let end_mv = adj_end_qty * end_price * end_fx;
+    let start_quantity =
+        valuation_quantity(period.start_position.quantity, period.opening_price_scale());
+    let end_quantity = valuation_quantity(period.end_position.quantity, period.end_price_scale());
+    let begin_mv_native = start_quantity * start_price;
+    let end_mv_native = end_quantity * end_price;
+    let begin_mv = begin_mv_native * start_fx;
+    let end_mv = end_mv_native * end_fx;
 
     // Accumulate buy and sell flows at their trade rates and at constant end FX.
     let mut net_flows = Decimal::ZERO;
@@ -163,7 +154,7 @@ pub fn compute_period_amounts(
                         }
                     }
                 };
-                let qty = Decimal::from(tx.quantity) * period.post_period_split_factor;
+                let qty = Decimal::from(tx.quantity);
                 net_flows += qty * p * f + tx.brokerage_base;
                 capital_flows_at_end_fx += qty * p * end_fx + tx.brokerage_base;
             }
@@ -206,8 +197,7 @@ pub fn compute_period_amounts(
     };
     // Dividends increase total return and leave the capital gain at constant FX.
     let total_return = end_mv - begin_mv - net_flows + income;
-    let capital_gain =
-        (adj_end_qty * end_price - adj_start_qty * start_price) * end_fx - capital_flows_at_end_fx;
+    let capital_gain = (end_mv_native - begin_mv_native) * end_fx - capital_flows_at_end_fx;
     let currency_gain = total_return - capital_gain - income;
 
     PeriodAmounts {
@@ -251,7 +241,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by trades keeping their executed amounts"]
     fn period_amounts_keep_executed_flows_under_a_later_split() {
         let transactions = [
             buy_with_fx(1, "2026-06-01", 100, dec!(10), dec!(10), Decimal::ZERO),
@@ -265,6 +254,23 @@ mod tests {
         // The adjusted close values 200 shares at 12,000 SEK. The buy cost 10,000 SEK.
         assert_eq!(avail(&amounts.total_return_base), dec!(2000));
         assert_eq!(avail(&amounts.capital_gain_base), dec!(2000));
+    }
+
+    #[test]
+    fn period_amounts_value_the_opening_before_a_start_day_split() {
+        let transactions = [
+            buy_with_fx(1, "2026-01-01", 10, dec!(10), dec!(1), Decimal::ZERO),
+            split_tx(2, "2026-06-01", 10),
+            split_tx(3, "2026-08-01", 10),
+        ];
+        let period =
+            reconstruct_period(&transactions, date("2026-06-01"), date("2026-06-30")).unwrap();
+        let amounts =
+            compute_period_amounts(&period, Some(dec!(4)), Some(dec!(5)), None, None, true);
+
+        assert_eq!(avail(&amounts.begin_market_value_base), dec!(120));
+        assert_eq!(avail(&amounts.end_market_value_base), dec!(150));
+        assert_eq!(avail(&amounts.total_return_base), dec!(30));
     }
 
     #[test]

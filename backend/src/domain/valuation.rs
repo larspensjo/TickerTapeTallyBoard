@@ -8,6 +8,7 @@ use super::market_snapshot::{
 pub use super::market_snapshot::{
     DataFreshness, FxCandidate, FxSnapshot, PriceCandidate, PriceSnapshot,
 };
+use super::price_scale::valuation_quantity;
 use super::Position;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -45,10 +46,35 @@ pub fn value_position(
     latest_fx: Option<FxCandidate>,
     previous_fx: Option<FxCandidate>,
 ) -> ValuedHolding {
+    value_position_with_scale(
+        position,
+        native_currency,
+        valuation_date,
+        (latest_price, Decimal::ONE),
+        (previous_price, Decimal::ONE),
+        latest_fx,
+        previous_fx,
+    )
+}
+
+pub(crate) fn value_position_with_scale(
+    position: &Position,
+    native_currency: &str,
+    valuation_date: NaiveDate,
+    latest: (Option<PriceCandidate>, Decimal),
+    previous: (Option<PriceCandidate>, Decimal),
+    latest_fx: Option<FxCandidate>,
+    previous_fx: Option<FxCandidate>,
+) -> ValuedHolding {
     debug_assert!(
         position.quantity >= 0,
         "valuation expects a derived position"
     );
+
+    let (latest_price, latest_scale) = latest;
+    let (previous_price, previous_scale) = previous;
+    let latest_quantity = valuation_quantity(position.quantity, latest_scale);
+    let previous_quantity = valuation_quantity(position.quantity, previous_scale);
 
     let latest_price = match latest_price {
         Some(candidate) => {
@@ -73,7 +99,7 @@ pub fn value_position(
         day_change_base,
         day_change_percent,
     } = compute_day_change(
-        position.quantity,
+        (latest_quantity, previous_quantity),
         native_currency,
         valuation_date,
         &latest_price,
@@ -83,7 +109,7 @@ pub fn value_position(
     );
 
     let market_value_native = match latest_price.as_ref() {
-        Some(price) => Availability::available(price.close * Decimal::from(position.quantity)),
+        Some(price) => Availability::available(price.close * latest_quantity),
         None => Availability::unavailable(ValuationReason::MissingPrice),
     };
 
@@ -171,7 +197,9 @@ pub fn value_position(
 #[cfg(test)]
 mod tests {
     use super::super::day_change::test_support::{buy, d, fx, position, price};
-    use super::{value_position, Availability, DataFreshness, ValuationReason};
+    use super::{
+        value_position, value_position_with_scale, Availability, DataFreshness, ValuationReason,
+    };
     use crate::domain::{LedgerTransaction, TransactionKind};
     use chrono::NaiveDate;
     use rust_decimal::Decimal;
@@ -188,6 +216,25 @@ mod tests {
             fx_rate_to_base: None,
             brokerage_base: Decimal::ZERO,
         }
+    }
+
+    #[test]
+    fn day_change_values_each_close_on_its_own_scale() {
+        let pos = position(&[buy(1, d(2026, 6, 1), 10, dec!(10), Some(dec!(1)), "SEK")]);
+        let value = value_position_with_scale(
+            &pos,
+            "SEK",
+            d(2026, 6, 16),
+            (Some(price(d(2026, 6, 16), dec!(6), "SEK")), dec!(2)),
+            (Some(price(d(2026, 6, 15), dec!(10), "SEK")), dec!(1)),
+            None,
+            None,
+        );
+
+        assert_eq!(value.quantity, 10);
+        assert_eq!(value.market_value_base, Availability::available(dec!(120)));
+        assert_eq!(value.day_change_base, Availability::available(dec!(20)));
+        assert_eq!(value.day_change_percent, Availability::available(dec!(20)));
     }
 
     #[test]

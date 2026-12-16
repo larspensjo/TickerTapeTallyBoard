@@ -11,9 +11,9 @@ use crate::api::valuation::{
 };
 use crate::db::{instruments, transactions};
 use crate::domain::{
-    actual_period_cash_flows, compute_period_amounts, derive_position_performance,
-    one_day_source_mismatch, period_cash_flows, period_income, reconstruct_period,
-    summarize_holdings, value_position, Availability, PeriodAmounts, ValuationReason,
+    compute_period_amounts, derive_position_performance, one_day_source_mismatch,
+    period_cash_flows, period_income, reconstruct_period, summarize_holdings,
+    value_position_with_scale, Availability, PeriodAmounts, ValuationReason,
 };
 use crate::state::AppState;
 
@@ -73,7 +73,7 @@ pub async fn list(
             .entry(row.instrument_id)
             .or_insert_with(Vec::new)
             .push(ledger_tx.clone());
-        // Truncate ledger at end_date — transactions after end_date must not affect any result.
+        // Positions and realized trades reflect the ledger through the report end.
         if ledger_tx.trade_date <= end_date {
             ledgers
                 .entry(row.instrument_id)
@@ -112,8 +112,7 @@ pub async fn list(
             ))
         })?;
 
-        // Reconstruct period using the full ledger (including post-end_date transactions)
-        // so that post_period_split_factor is correctly computed for split-adjusted cash flows.
+        // Later splits determine the scale of the closes used to value these positions.
         let period =
             reconstruct_period(&full_ledger, report_start_date, end_date).map_err(|error| {
                 ApiError::internal(format!(
@@ -149,9 +148,8 @@ pub async fn list(
                 )
             };
             let cash_flows = period_cash_flows(&period, is_sek);
-            let actual_cash_flows = actual_period_cash_flows(&period, is_sek);
 
-            perf_accum.add(&period_amounts, &cash_flows, &actual_cash_flows);
+            perf_accum.add(&period_amounts, &cash_flows);
             period_income(&period, is_sek)
         } else {
             Availability::Available(Decimal::ZERO)
@@ -178,12 +176,13 @@ pub async fn list(
 
         let valuation_inputs = load_valuation_inputs(&state.pool, instrument, end_date).await?;
 
-        let valued_holding = value_position(
+        let close_scale = period.end_price_scale();
+        let valued_holding = value_position_with_scale(
             &performance.position,
             &instrument.currency,
             end_date,
-            valuation_inputs.latest_price,
-            valuation_inputs.previous_price,
+            (valuation_inputs.latest_price, close_scale),
+            (valuation_inputs.previous_price, close_scale),
             valuation_inputs.latest_fx,
             valuation_inputs.previous_fx,
         );

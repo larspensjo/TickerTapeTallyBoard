@@ -147,7 +147,6 @@ async fn five_shares_with_a_later_split() -> AppState {
 }
 
 #[tokio::test]
-#[ignore = "fixed by trades keeping their executed amounts"]
 async fn post_period_split_keeps_a_gain_for_every_method() {
     let state = five_shares_with_a_later_split().await;
 
@@ -155,6 +154,8 @@ async fn post_period_split_keeps_a_gain_for_every_method() {
         let body = june_gains(&state, method).await;
         assert_available(&body["totals"]["total_return_base"], "10.00");
         assert_available(&body["summary"]["market_value_base"], "60.00");
+        // Both closes are on the adjusted scale: 10 shares × (6 − 5).
+        assert_available(&body["summary"]["day_change_base"], "10.00");
         if method != "xirr" {
             assert_available(&body["totals"]["total_return_percent"], "20.00");
         }
@@ -170,7 +171,6 @@ async fn money_weighted_percent_is_already_right_under_a_later_split() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by trades keeping their executed amounts"]
 async fn post_period_split_with_a_partial_sale() {
     let state = state_after_split().await;
     let holding = buy_on_june_first(&state, "ZZSPLITSALE", BASE_CURRENCY, 10).await;
@@ -190,7 +190,6 @@ async fn post_period_split_with_a_partial_sale() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by trades keeping their executed amounts"]
 async fn post_period_reverse_split() {
     let state = state_after_split().await;
     let holding = buy_on_june_first(&state, "ZZSPLITREVERSE", BASE_CURRENCY, 10).await;
@@ -204,7 +203,6 @@ async fn post_period_reverse_split() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by trades keeping their executed amounts"]
 async fn split_neutrality_regression_is_real() {
     let state = state_after_split().await;
     let holding = buy_on_june_first(&state, "ZZSPLITUSD", "USD", 100).await;
