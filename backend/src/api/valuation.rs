@@ -125,7 +125,7 @@ pub(super) async fn load_period_inputs(
         let end =
             effective_prices::effective_latest_on_or_before(pool, instrument.id, end_date).await?;
         let start = if let Some(sd) = start_date {
-            effective_prices::effective_latest_on_or_before(pool, instrument.id, sd).await?
+            effective_prices::effective_previous_before(pool, instrument.id, sd).await?
         } else {
             None
         };
@@ -148,7 +148,7 @@ pub(super) async fn load_period_inputs(
         .await?
         .and_then(fx_candidate);
         let start = if let Some(sd) = start_date {
-            fx_rates::find_latest_on_or_before(
+            fx_rates::find_previous_before(
                 pool,
                 &instrument.currency,
                 BASE_CURRENCY,

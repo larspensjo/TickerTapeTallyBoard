@@ -41,6 +41,7 @@ pub use performance::{
     apply_annualisation, compute_modified_dietz, compute_modified_dietz_denominator,
     compute_period_amounts, reconstruct_period, DisplayPercentKind, PeriodAmounts, PeriodLedger,
 };
+pub(crate) use period_amounts::{one_day_source_mismatch, period_income};
 #[allow(unused_imports)]
 pub use position::{
     derive_position, derive_position_performance, BaseAmount, BaseCostBasis, Position,

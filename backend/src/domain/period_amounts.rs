@@ -15,7 +15,7 @@ pub struct PeriodAmounts {
 }
 
 impl PeriodAmounts {
-    fn unavailable(reasons: Vec<ValuationReason>) -> Self {
+    pub(crate) fn unavailable(reasons: Vec<ValuationReason>) -> Self {
         Self {
             begin_market_value_base: Availability::Unavailable {
                 reasons: reasons.clone(),
@@ -38,15 +38,43 @@ impl PeriodAmounts {
 }
 
 pub(crate) fn one_day_source_mismatch(
-    _period: &PeriodLedger,
-    _start_price: Option<&PriceCandidate>,
-    _end_price: Option<&PriceCandidate>,
+    period: &PeriodLedger,
+    start_price: Option<&PriceCandidate>,
+    end_price: Option<&PriceCandidate>,
 ) -> bool {
-    unimplemented!("exclude one-day periods across different close sources")
+    period.start_date == period.end_date
+        && period.start_position.quantity > 0
+        && period.end_position.quantity > 0
+        && matches!(
+            (start_price, end_price),
+            (Some(start), Some(end)) if end.date == period.end_date && start.source != end.source
+        )
 }
 
-pub(crate) fn period_income(_period: &PeriodLedger, _is_sek: bool) -> Availability<Decimal> {
-    unimplemented!("calculate period dividend income independently of opening valuation")
+pub(crate) fn period_income(period: &PeriodLedger, is_sek: bool) -> Availability<Decimal> {
+    let mut income = Decimal::ZERO;
+    for tx in period
+        .period_transactions
+        .iter()
+        .filter(|tx| tx.kind == TransactionKind::Dividend)
+    {
+        let Some(dividend_per_share) = tx.dividend_per_share else {
+            return Availability::unavailable(ValuationReason::MissingTransactionPrice {
+                transaction_id: tx.id,
+            });
+        };
+        let fx = if is_sek {
+            Decimal::ONE
+        } else if let Some(fx) = tx.fx_rate_to_base {
+            fx
+        } else {
+            return Availability::unavailable(ValuationReason::MissingTransactionFx {
+                transaction_id: tx.id,
+            });
+        };
+        income += Decimal::from(tx.quantity) * dividend_per_share * fx;
+    }
+    Availability::Available(income)
 }
 
 pub fn compute_period_amounts(
@@ -57,48 +85,39 @@ pub fn compute_period_amounts(
     end_fx_in: Option<Decimal>,
     is_sek_instrument: bool,
 ) -> PeriodAmounts {
-    // Resolve FX — SEK instruments always use 1; non-SEK require explicit values.
-    let (start_fx, end_fx) = if is_sek_instrument {
-        (Decimal::ONE, Decimal::ONE)
+    // An opening observation is required only for shares held before the period.
+    let has_opening_position = period.start_position.quantity > 0;
+    let start_fx = if is_sek_instrument || !has_opening_position {
+        Decimal::ONE
+    } else if let Some(rate) = start_fx_in {
+        rate
     } else {
-        let efx = match end_fx_in {
-            Some(f) => f,
-            None => {
-                return PeriodAmounts::unavailable(vec![ValuationReason::MissingEndFx]);
-            }
-        };
-        let sfx = if period.start_position.quantity > 0 {
-            match start_fx_in {
-                Some(f) => f,
-                None => {
-                    return PeriodAmounts::unavailable(vec![ValuationReason::MissingStartFx]);
-                }
-            }
-        } else {
-            // No pre-period position; start FX only needed for pre-period sells (none possible).
-            end_fx_in.unwrap_or(efx)
-        };
-        (sfx, efx)
+        return PeriodAmounts::unavailable(vec![ValuationReason::MissingStartFx]);
     };
-
-    // End price is only needed when shares remain at the end of the period.
-    let end_price = if period.end_position.quantity > 0 {
-        match end_price_native {
+    let start_price = if has_opening_position {
+        match start_price_native {
             Some(p) => p,
             None => {
-                return PeriodAmounts::unavailable(vec![ValuationReason::MissingEndPrice]);
+                return PeriodAmounts::unavailable(vec![ValuationReason::MissingStartPrice]);
             }
         }
     } else {
         Decimal::ZERO
     };
 
-    // start_price required when start_position has shares.
-    let start_price = if period.start_position.quantity > 0 {
-        match start_price_native {
+    let end_fx = if is_sek_instrument {
+        Decimal::ONE
+    } else if let Some(rate) = end_fx_in {
+        rate
+    } else {
+        return PeriodAmounts::unavailable(vec![ValuationReason::MissingEndFx]);
+    };
+    // End price is only needed when shares remain at the end of the period.
+    let end_price = if period.end_position.quantity > 0 {
+        match end_price_native {
             Some(p) => p,
             None => {
-                return PeriodAmounts::unavailable(vec![ValuationReason::MissingStartPrice]);
+                return PeriodAmounts::unavailable(vec![ValuationReason::MissingEndPrice]);
             }
         }
     } else {
@@ -113,10 +132,9 @@ pub fn compute_period_amounts(
     let begin_mv = adj_start_qty * start_price * start_fx;
     let end_mv = adj_end_qty * end_price * end_fx;
 
-    // Accumulate flows and capital-flow-at-constant-end-fx in one pass.
+    // Accumulate buy and sell flows at their trade rates and at constant end FX.
     let mut net_flows = Decimal::ZERO;
     let mut capital_flows_at_end_fx = Decimal::ZERO;
-    let mut income_total = Decimal::ZERO;
 
     for tx in &period.period_transactions {
         match tx.kind {
@@ -178,46 +196,18 @@ pub fn compute_period_amounts(
                 net_flows -= qty * p * f - tx.brokerage_base;
                 capital_flows_at_end_fx -= qty * p * end_fx - tx.brokerage_base;
             }
-            TransactionKind::Dividend => {
-                let p = match tx.dividend_per_share {
-                    Some(p) => p,
-                    None => {
-                        return PeriodAmounts::unavailable(vec![
-                            ValuationReason::MissingTransactionPrice {
-                                transaction_id: tx.id,
-                            },
-                        ]);
-                    }
-                };
-                let f = if is_sek_instrument {
-                    Decimal::ONE
-                } else {
-                    match tx.fx_rate_to_base {
-                        Some(f) => f,
-                        None => {
-                            return PeriodAmounts::unavailable(vec![
-                                ValuationReason::MissingTransactionFx {
-                                    transaction_id: tx.id,
-                                },
-                            ]);
-                        }
-                    }
-                };
-                let income = Decimal::from(tx.quantity) * p * f;
-                income_total += income;
-                // Dividend reduces net_flows (investor received cash), increasing total_return.
-                // capital_flows_at_end_fx is deliberately excluded so capital_gain stays
-                // a pure price-movement metric at constant FX.
-                net_flows -= income;
-            }
-            TransactionKind::Split => {}
+            TransactionKind::Dividend | TransactionKind::Split => {}
         }
     }
 
-    let total_return = end_mv - begin_mv - net_flows;
+    let income = match period_income(period, is_sek_instrument) {
+        Availability::Available(income) => income,
+        Availability::Unavailable { reasons } => return PeriodAmounts::unavailable(reasons),
+    };
+    // Dividends increase total return and leave the capital gain at constant FX.
+    let total_return = end_mv - begin_mv - net_flows + income;
     let capital_gain =
         (adj_end_qty * end_price - adj_start_qty * start_price) * end_fx - capital_flows_at_end_fx;
-    let income = income_total;
     let currency_gain = total_return - capital_gain - income;
 
     PeriodAmounts {

@@ -12,8 +12,8 @@ use crate::api::valuation::{
 use crate::db::{instruments, transactions};
 use crate::domain::{
     actual_period_cash_flows, compute_period_amounts, derive_position_performance,
-    period_cash_flows, reconstruct_period, summarize_holdings, value_position, Availability,
-    ValuationReason,
+    one_day_source_mismatch, period_cash_flows, period_income, reconstruct_period,
+    summarize_holdings, value_position, Availability, PeriodAmounts, ValuationReason,
 };
 use crate::state::AppState;
 
@@ -126,26 +126,36 @@ pub async fn list(
             || !period.period_transactions.is_empty()
             || period.end_position.quantity > 0;
         let performance_start_date = has_period_exposure.then_some(report_start_date);
-        let mut row_income_base: Availability<Decimal> = Availability::Available(Decimal::ZERO);
-        if has_period_exposure {
+        let row_income_base = if has_period_exposure {
             let period_inputs =
                 load_period_inputs(&state.pool, instrument, Some(report_start_date), end_date)
                     .await?;
             let is_sek = instrument.currency.eq_ignore_ascii_case(BASE_CURRENCY);
 
-            let start_price = period_inputs.start_price.map(|p| p.close);
-            let end_price = period_inputs.end_price.map(|p| p.close);
-            let start_fx = period_inputs.start_fx.map(|f| f.rate);
-            let end_fx = period_inputs.end_fx.map(|f| f.rate);
-
-            let period_amounts =
-                compute_period_amounts(&period, start_price, end_price, start_fx, end_fx, is_sek);
-            row_income_base = period_amounts.income_base.clone();
+            let period_amounts = if one_day_source_mismatch(
+                &period,
+                period_inputs.start_price.as_ref(),
+                period_inputs.end_price.as_ref(),
+            ) {
+                PeriodAmounts::unavailable(vec![ValuationReason::PreviousCloseSourceMismatch])
+            } else {
+                compute_period_amounts(
+                    &period,
+                    period_inputs.start_price.map(|price| price.close),
+                    period_inputs.end_price.map(|price| price.close),
+                    period_inputs.start_fx.map(|fx| fx.rate),
+                    period_inputs.end_fx.map(|fx| fx.rate),
+                    is_sek,
+                )
+            };
             let cash_flows = period_cash_flows(&period, is_sek);
             let actual_cash_flows = actual_period_cash_flows(&period, is_sek);
 
             perf_accum.add(&period_amounts, &cash_flows, &actual_cash_flows);
-        }
+            period_income(&period, is_sek)
+        } else {
+            Availability::Available(Decimal::ZERO)
+        };
 
         if performance.position.quantity == 0 {
             portfolio_waterfall_accum.add_closed(

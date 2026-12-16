@@ -63,7 +63,9 @@ async fn seed_june_fixture(state: &AppState) -> i64 {
     )
     .await;
     let fetched_at = crate::import::now_iso8601();
+    let opening_date = chrono::NaiveDate::from_ymd_opt(2026, 5, 29).unwrap();
     for (date, close) in [
+        (opening_date, dec!(10)),
         (
             chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
             dec!(10),
@@ -89,6 +91,7 @@ async fn seed_june_fixture(state: &AppState) -> i64 {
         .unwrap();
     }
     for date in [
+        opening_date,
         chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
         chrono::NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
     ] {
@@ -129,7 +132,7 @@ async fn gains_with_date_range_selectable_method() {
     let state = AppState::for_tests().await;
     seed_june_fixture(&state).await;
 
-    // default = xirr; buy on day 0 of 29-day period: cumulative = (1+annualized)^(29/365.25)-1 = 20.00%
+    // Default XIRR: opening value 10000 and end value 12000 with no in-period flows.
     let (_, body) = send(
         &state,
         "GET",
@@ -140,7 +143,7 @@ async fn gains_with_date_range_selectable_method() {
     assert_eq!(body["percentage_method"], "money_weighted");
     assert_available(&body["totals"]["total_return_percent"], "20.00");
 
-    // simple: 2000 / (0 + 10000) = 20.00%
+    // Simple: 2000 / (10000 + 0) = 20.00%.
     let (_, s) = send(
         &state,
         "GET",

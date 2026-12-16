@@ -185,7 +185,6 @@ async fn get(state: &AppState, uri: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "fixed by a strictly earlier opening close"]
 async fn today_on_a_monday_measures_from_fridays_close() {
     let state = monday_state().await;
     let holding = held_before_period(&state, "ZZBOUNDSEK", BASE_CURRENCY).await;
@@ -199,7 +198,6 @@ async fn today_on_a_monday_measures_from_fridays_close() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by a strictly earlier opening close"]
 async fn today_amount_is_reported_whatever_the_method() {
     let state = monday_state().await;
     let holding = held_before_period(&state, "ZZBOUNDSEK", BASE_CURRENCY).await;
@@ -255,7 +253,6 @@ async fn today_without_a_close_today_shows_no_price_movement() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by a strictly earlier opening exchange rate"]
 async fn todays_rate_moves_today_without_a_new_close() {
     let state = monday_state().await;
     let holding = held_before_period(&state, "ZZBOUNDUSD", "USD").await;
@@ -275,7 +272,6 @@ async fn todays_rate_moves_today_without_a_new_close() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by measuring today's close while carrying forward the last exchange rate"]
 async fn today_before_todays_rate_has_no_currency_effect() {
     let state = monday_state().await;
     let holding = held_before_period(&state, "ZZBOUNDUSD", "USD").await;
@@ -289,7 +285,6 @@ async fn today_before_todays_rate_has_no_currency_effect() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by a strictly earlier opening close"]
 async fn bounded_range_includes_its_first_days_move() {
     let state = monday_state().await;
     let holding = held_before_period(&state, "ZZBOUNDSEK", BASE_CURRENCY).await;
@@ -308,7 +303,6 @@ async fn bounded_range_includes_its_first_days_move() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by excluding holdings with no close before the period"]
 async fn missing_opening_observation_is_unavailable_not_zero() {
     let state = monday_state().await;
     no_opening_close_with_dividend(&state).await;
@@ -338,7 +332,6 @@ async fn missing_opening_observation_is_unavailable_not_zero() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by excluding holdings with no exchange rate before the period"]
 async fn missing_opening_rate_is_unavailable_not_zero() {
     let state = monday_state().await;
     let holding = held_before_period(&state, "ZZBOUNDUSD", "USD").await;
@@ -397,7 +390,6 @@ async fn first_day_purchase_is_a_flow_from_an_empty_opening() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by strictly earlier opening observations"]
 async fn today_equals_day_change_under_matching_observations() {
     let state = monday_state().await;
     let sek = held_before_period(&state, "ZZBOUNDSEK", BASE_CURRENCY).await;
@@ -417,7 +409,6 @@ async fn today_equals_day_change_under_matching_observations() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by excluding different close sources in a one-day period"]
 async fn today_across_two_sources_is_excluded_like_day_change() {
     let state = monday_state().await;
     let holding = source_change(&state, FRIDAY).await;
@@ -449,7 +440,6 @@ async fn longer_ranges_accept_a_source_change() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by using the same opening anchor as the chart"]
 async fn gain_chart_and_period_total_agree_for_complete_single_source_data() {
     const START: &str = "2026-06-10";
     const END: &str = "2026-06-15";
