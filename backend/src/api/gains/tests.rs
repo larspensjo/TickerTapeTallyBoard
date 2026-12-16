@@ -12,6 +12,7 @@ use tower::ServiceExt;
 
 mod gain_rows;
 mod percentage_method;
+mod period_boundaries;
 mod portfolio_waterfall;
 mod report_period;
 

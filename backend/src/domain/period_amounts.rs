@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 
 use super::performance::PeriodLedger;
 use super::transaction::TransactionKind;
-use super::valuation::{Availability, ValuationReason};
+use super::valuation::{Availability, PriceCandidate, ValuationReason};
 
 #[derive(Debug, Clone)]
 pub struct PeriodAmounts {
@@ -35,6 +35,18 @@ impl PeriodAmounts {
             total_return_base: Availability::Unavailable { reasons },
         }
     }
+}
+
+pub(crate) fn one_day_source_mismatch(
+    _period: &PeriodLedger,
+    _start_price: Option<&PriceCandidate>,
+    _end_price: Option<&PriceCandidate>,
+) -> bool {
+    unimplemented!("exclude one-day periods across different close sources")
+}
+
+pub(crate) fn period_income(_period: &PeriodLedger, _is_sek: bool) -> Availability<Decimal> {
+    unimplemented!("calculate period dividend income independently of opening valuation")
 }
 
 pub fn compute_period_amounts(
