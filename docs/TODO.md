@@ -86,3 +86,17 @@ Listed only. Not approved and not designed.
 - Stored dividend coverage is not cleared when an instrument's price-source symbol changes.
 - The data-readiness example tool prepares its price series separately from the domain
   module the app uses.
+
+## Ledger writes: small follow-ups
+
+- Two concurrent `POST /api/instruments` requests for the same exchange and symbol with
+  different ISINs can overwrite each other's ISIN: the backfill updates by id without
+  checking that the ISIN is still empty, and no unique index catches it. This is an
+  identity race, not a ledger-validity race. A likely fix is a guarded update (`… WHERE
+  id = ? AND isin IS NULL`) with a conflict answer. Import backfills are already
+  serialized inside the import write.
+- A begin or commit failure in a ledger write that is not a busy timeout is logged
+  without the operation that failed (for example which instrument a delete was for).
+  The busy path already logs it.
+- No test pins the details of the `instrument_not_deletable` refusal (`instrument_id`,
+  `reason`, `transactions`, `quantity`).
