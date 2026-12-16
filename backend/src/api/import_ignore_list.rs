@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::{extract::ApiJson, ApiError};
 use crate::db::import_ignore_list::{self, IgnoreOutcome};
 use crate::import::core::ignore_list::{normalize_isin, IgnoreEntry};
+use crate::ledger_writes::LedgerWrite;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -62,23 +63,22 @@ async fn save(state: &AppState, isin: &str, name: &str) -> Result<IgnoreEntry, A
 
     // Read back the saved entry in the same transaction so the response has the
     // first ignored day even when another ignore or un-ignore arrives concurrently.
-    let mut tx = state
-        .pool
-        .begin()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let mut write = LedgerWrite::begin(
+        &state.pool,
+        format!("PUT /api/import/avanza/ignore-list/{isin}"),
+    )
+    .await?;
     let outcome =
-        import_ignore_list::ignore_if_unused(&mut *tx, &isin, name, state.clock.today()).await?;
+        import_ignore_list::ignore_if_unused(write.conn(), &isin, name, state.clock.today())
+            .await?;
     if outcome == IgnoreOutcome::HasLedgerRows {
         return Err(ApiError::conflict(
             "ignore_has_ledger_rows",
             "This security has ledger transactions.",
         ));
     }
-    let entry = import_ignore_list::find(&mut *tx, &isin).await?;
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let entry = import_ignore_list::find(write.conn(), &isin).await?;
+    write.commit().await?;
     crate::engine_info!("PUT /api/import/avanza/ignore-list/{isin} saved");
     Ok(entry)
 }

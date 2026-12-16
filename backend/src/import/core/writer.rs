@@ -17,8 +17,7 @@ use crate::import::now_iso8601;
 use crate::import::plan_context::load_append_context;
 use crate::import::refresh_inputs::load_refresh_context_in_tx;
 use crate::import::validation::{reject_on_errors, resolve_conviction_choices, ConvictionChoices};
-use crate::ledger_writes::LedgerWrite;
-use crate::state::AppState;
+use crate::ledger_writes::{refuse_busy_before_write, LedgerWrite};
 
 fn identity_conflict(isin: &str, symbol: &str) -> ApiError {
     ApiError::new(
@@ -269,6 +268,31 @@ fn duplicate_conflict(batch_id: i64) -> ApiError {
     }))
 }
 
+/// Remove a batch only if all affected ledgers still derive without its rows.
+pub(crate) async fn rollback_batch(pool: &SqlitePool, batch_id: i64) -> Result<u64, ApiError> {
+    let mut write = LedgerWrite::begin(pool, format!("rollback import batch {batch_id}")).await?;
+    let conn = write.conn();
+    if import_batches::find_in_tx(conn, batch_id).await?.is_none() {
+        return Err(ApiError::not_found("import batch", batch_id));
+    }
+
+    let affected = transactions::instrument_ids_for_batch(conn, batch_id).await?;
+    let removed = transactions::delete_batch_in_tx(conn, batch_id).await?;
+
+    for instrument_id in affected {
+        let ledger = transactions::ledger_for_instrument_in_tx(conn, instrument_id).await?;
+        domain::derive_position(&ledger).map_err(ApiError::from)?;
+    }
+
+    let deleted = import_batches::delete_in_tx(conn, batch_id).await?;
+    if deleted == 0 {
+        return Err(ApiError::not_found("import batch", batch_id));
+    }
+
+    write.commit().await?;
+    Ok(removed)
+}
+
 async fn apply_conviction_to_other(
     tx: &mut sqlx::SqliteConnection,
     conviction_to_other_ids: &BTreeSet<i64>,
@@ -342,13 +366,20 @@ pub(crate) fn refresh_refusal_error(refusal: RefreshRefusal) -> ApiError {
 
 /// Apply the previewed Avanza changes to the latest batch in a single write.
 pub(crate) async fn refresh_batch(
-    state: &AppState,
+    pool: &SqlitePool,
     request: RefreshRequest<'_>,
 ) -> Result<AppliedRefresh, ApiError> {
     let source = "AVANZA";
     let expected_batch_id = request.batch_id;
+    let operation = format!("Avanza refresh batch={expected_batch_id}");
     // Pre-check: verify expected_batch_id is still the latest live batch for this source.
-    let latest = import_batches::find_latest_by_source(&state.pool, source).await?;
+    let mut precheck_conn = pool
+        .acquire()
+        .await
+        .map_err(|error| refuse_busy_before_write(error.into(), &operation))?;
+    let latest = import_batches::find_latest_by_source_in_tx(&mut precheck_conn, source)
+        .await
+        .map_err(|error| refuse_busy_before_write(error, &operation))?;
     let latest_id = match latest.as_ref().map(|b| b.id) {
         Some(id) => id,
         None => {
@@ -360,7 +391,9 @@ pub(crate) async fn refresh_batch(
         }
     };
     if latest_id != expected_batch_id {
-        let exists = import_batches::find(&state.pool, expected_batch_id).await?;
+        let exists = import_batches::find_in_tx(&mut precheck_conn, expected_batch_id)
+            .await
+            .map_err(|error| refuse_busy_before_write(error, &operation))?;
         let wrong_source = exists
             .as_ref()
             .is_some_and(|b| !b.source.eq_ignore_ascii_case(source));
@@ -384,14 +417,13 @@ pub(crate) async fn refresh_batch(
         })));
     }
 
-    let mut tx = state
-        .pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    // Return the single pre-check connection before starting the write.
+    drop(precheck_conn);
+    let mut write = LedgerWrite::begin(pool, operation).await?;
+    let conn = write.conn();
 
     // Verify batch still exists and has the correct source inside the transaction
-    let batch = import_batches::find_in_tx(&mut tx, expected_batch_id)
+    let batch = import_batches::find_in_tx(conn, expected_batch_id)
         .await?
         .ok_or_else(|| {
             ApiError::new(
@@ -414,7 +446,7 @@ pub(crate) async fn refresh_batch(
     // Re-verify inside the transaction that expected_batch_id is still the
     // latest live batch for this source, closing the TOCTOU window between the
     // pre-check above and this transaction.
-    let latest_in_tx_id = import_batches::find_latest_by_source_in_tx(&mut tx, source)
+    let latest_in_tx_id = import_batches::find_latest_by_source_in_tx(conn, source)
         .await?
         .map(|b| b.id);
     if latest_in_tx_id != Some(expected_batch_id) {
@@ -429,7 +461,7 @@ pub(crate) async fn refresh_batch(
         })));
     }
 
-    let context = load_refresh_context_in_tx(&mut tx, expected_batch_id).await?;
+    let context = load_refresh_context_in_tx(conn, expected_batch_id).await?;
     let plan = build_refresh_plan(
         request.prepared,
         &context.plan,
@@ -446,14 +478,12 @@ pub(crate) async fn refresh_batch(
     let conviction_to_other = resolve_conviction_choices(&closing, request.conviction)?;
     let diff = plan.changes.map_err(refresh_refusal_error)?;
 
-    apply_refresh_diff(&mut tx, expected_batch_id, source, &diff).await?;
-    apply_conviction_to_other(&mut tx, &conviction_to_other).await?;
-    import_batches::update_metadata_in_tx(&mut tx, expected_batch_id, &now_iso8601(), request.hash)
+    apply_refresh_diff(conn, expected_batch_id, source, &diff).await?;
+    apply_conviction_to_other(conn, &conviction_to_other).await?;
+    import_batches::update_metadata_in_tx(conn, expected_batch_id, &now_iso8601(), request.hash)
         .await?;
 
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    write.commit().await?;
 
     let removed = diff.removals.len();
     let redated = diff

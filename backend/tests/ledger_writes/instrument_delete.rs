@@ -8,7 +8,6 @@ use super::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn instrument_delete_waits_for_another_connections_write() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {

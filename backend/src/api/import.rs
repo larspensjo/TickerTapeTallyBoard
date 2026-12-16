@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::extract::ImportBody;
 use crate::api::instruments::ConvictionDto;
 use crate::api::ApiError;
-use crate::db::{import_batches, import_ignore_list, transactions, RepoError};
+use crate::db::{import_batches, import_ignore_list, RepoError};
 use crate::domain::{self, TransactionKind};
 use crate::import::avanza::mapper::to_prepared as avanza_prepared;
 use crate::import::avanza::parser::parse_report as parse_avanza_report;
@@ -27,7 +27,8 @@ use crate::import::core::plan::{
 };
 use crate::import::core::refresh_plan::{build_refresh_plan, RefreshAssetGroup, RefreshPlan};
 use crate::import::core::writer::{
-    append_batch, refresh_batch, refresh_refusal_error, AppendRequest, RefreshRequest,
+    append_batch, refresh_batch, refresh_refusal_error, rollback_batch, AppendRequest,
+    RefreshRequest,
 };
 use crate::import::plan_context::load_append_context;
 use crate::import::raw_file_hash;
@@ -293,33 +294,7 @@ pub async fn rollback(
     Path(batch_id): Path<i64>,
 ) -> Result<Json<RollbackResult>, ApiError> {
     crate::api::reject_demo_mutation(&state)?;
-
-    if import_batches::find(&state.pool, batch_id).await?.is_none() {
-        return Err(ApiError::not_found("import batch", batch_id));
-    }
-
-    let mut tx = state
-        .pool
-        .begin()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-
-    let affected = transactions::instrument_ids_for_batch(&mut tx, batch_id).await?;
-    let removed = transactions::delete_batch_in_tx(&mut tx, batch_id).await?;
-
-    for instrument_id in affected {
-        let ledger = transactions::ledger_for_instrument_in_tx(&mut tx, instrument_id).await?;
-        domain::derive_position(&ledger).map_err(ApiError::from)?;
-    }
-
-    let deleted = import_batches::delete_in_tx(&mut tx, batch_id).await?;
-    if deleted == 0 {
-        return Err(ApiError::not_found("import batch", batch_id));
-    }
-
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let removed = rollback_batch(&state.pool, batch_id).await?;
     Ok(Json(RollbackResult { batch_id, removed }))
 }
 
@@ -613,7 +588,7 @@ async fn avanza_commit_replace(
     let excluded = parse_asset_key_set(params.exclude.as_deref());
     let conviction = conviction_choices(params);
     let applied = refresh_batch(
-        state,
+        &state.pool,
         RefreshRequest {
             batch_id,
             hash: &raw_file_hash(bytes),

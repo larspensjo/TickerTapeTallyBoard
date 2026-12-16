@@ -609,7 +609,6 @@ async fn sharesight_preview_ignores_the_list() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn ignore_blocked_past_the_busy_timeout_is_refused_as_busy() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {

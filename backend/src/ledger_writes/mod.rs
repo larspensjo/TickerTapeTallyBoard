@@ -2,6 +2,7 @@ use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use crate::{api::ApiError, db::RepoError};
 
+pub mod instruments;
 pub mod transactions;
 
 const SQLITE_BUSY: i32 = 5;
@@ -34,6 +35,10 @@ impl LedgerWrite {
             .commit()
             .await
             .map_err(|error| map_write_error(error.into(), &self.operation, "commit"))
+    }
+
+    async fn rollback(self) -> Result<(), sqlx::Error> {
+        self.transaction.rollback().await
     }
 }
 

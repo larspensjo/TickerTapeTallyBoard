@@ -432,7 +432,6 @@ async fn identical_overlapping_sharesight_commits_record_one_batch() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn rollback_waits_for_another_connections_write_and_validates_after_it() {
     let csv = avanza_csv(&[STOCK_BUY]);
     let mut outcomes = Vec::new();
@@ -556,7 +555,6 @@ async fn refresh_while_locked(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn refresh_blocked_past_the_busy_timeout_is_refused_as_busy() {
     let mut outcomes = Vec::new();
     for mode in JournalMode::BOTH {
@@ -583,7 +581,6 @@ async fn refresh_blocked_past_the_busy_timeout_is_refused_as_busy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fixed by atomic ledger writes"]
 async fn refresh_whose_pre_check_cannot_read_is_refused_as_busy() {
     let (status, body, batch_unchanged, revision_unchanged, retry_status) =
         refresh_while_locked(JournalMode::Delete, LockKind::Exclusive).await;

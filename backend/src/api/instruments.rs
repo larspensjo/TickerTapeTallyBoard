@@ -3,13 +3,11 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::api::{error::ApiError, extract::ApiJson};
 use crate::db::instruments::{self, InstrumentRow, NewInstrument};
-use crate::db::{prices, provider_symbols, transactions};
-use crate::domain::derive_position;
 use crate::domain::ConvictionLevel;
+use crate::ledger_writes::instruments::delete_unused_instrument;
 use crate::state::AppState;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -177,90 +175,7 @@ pub async fn remove(
     Path(id): Path<i64>,
 ) -> Result<impl IntoResponse, ApiError> {
     crate::api::reject_demo_mutation(&state)?;
-
-    let instrument = instruments::find(&state.pool, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("instrument", id))?;
-    let mut tx = state.pool.begin().await.map_err(|error| {
-        ApiError::internal(format!(
-            "instrument delete: failed to begin transaction for instrument {}: {error}",
-            id
-        ))
-    })?;
-    let ledger = transactions::ledger_for_instrument_in_tx(&mut tx, id).await?;
-    let position = derive_position(&ledger).map_err(|error| {
-        ApiError::internal(format!(
-            "instrument delete: inconsistent stored ledger for instrument {}: {error:?}",
-            id
-        ))
-    })?;
-
-    if !ledger.is_empty() || position.quantity != 0 {
-        let reason = if !ledger.is_empty() {
-            "has_transactions"
-        } else {
-            "nonzero_quantity"
-        };
-        crate::engine_warn!(
-            "instrument delete rejected instrument_id={} symbol={} exchange={} transactions={} quantity={} reason={}",
-            instrument.id,
-            instrument.symbol,
-            instrument.exchange,
-            ledger.len(),
-            position.quantity,
-            reason
-        );
-        if let Err(error) = tx.rollback().await {
-            crate::engine_error!(
-                "instrument delete rollback failed instrument_id={} reason={} error={}",
-                instrument.id,
-                reason,
-                error
-            );
-        }
-        return Err(ApiError::conflict(
-            "instrument_not_deletable",
-            "Instrument can only be deleted when it has no transactions and zero quantity.",
-        )
-        .with_details(json!({
-            "instrument_id": instrument.id,
-            "reason": reason,
-            "transactions": ledger.len(),
-            "quantity": position.quantity,
-        })));
-    }
-
-    let provider_symbol_rows =
-        provider_symbols::delete_by_instrument_id_in_tx(&mut tx, instrument.id).await?;
-    let price_rows = prices::delete_by_instrument_id_in_tx(&mut tx, instrument.id).await?;
-    crate::db::fundamental_values::delete_by_instrument_in_tx(&mut tx, instrument.id).await?;
-    let deleted = instruments::delete_in_tx(&mut tx, instrument.id).await?;
-    if deleted == 0 {
-        if let Err(error) = tx.rollback().await {
-            crate::engine_error!(
-                "instrument delete rollback failed instrument_id={} error={}",
-                instrument.id,
-                error
-            );
-        }
-        return Err(ApiError::not_found("instrument", id));
-    }
-    tx.commit().await.map_err(|error| {
-        ApiError::internal(format!(
-            "instrument delete: failed to commit deletion for instrument {}: {error}",
-            id
-        ))
-    })?;
-
-    crate::engine_info!(
-        "instrument deleted instrument_id={} symbol={} exchange={} provider_symbol_rows={} price_rows={}",
-        instrument.id,
-        instrument.symbol,
-        instrument.exchange,
-        provider_symbol_rows,
-        price_rows
-    );
-
+    delete_unused_instrument(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

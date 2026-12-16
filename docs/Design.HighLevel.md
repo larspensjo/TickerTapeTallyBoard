@@ -72,6 +72,14 @@ re-reads the file-hash duplicate check, the instruments and their ledgers, the
 already-imported rows and the conviction choices, rebuilds the plan and writes only
 the rows that remain. The explicit duplicate override is unchanged.
 
+Import rollback and instrument deletion work this way too. An Avanza refresh already
+rechecked its batch, change token and conviction choices inside its write; a lock
+timeout there, including on the reads it makes before the lock, also answers
+`ledger_busy`. Writes that cannot change whether a ledger derives — conviction, price
+and company-figure source mappings, the import ignore list and market-data refresh
+results — are single statements or run under the market-data lease and keep their own
+transactions; the ignore list's lock timeout answers `ledger_busy` too.
+
 ### Data model (essentials)
 
 ```
@@ -231,7 +239,7 @@ imported-row edits made since the snapshot cannot be recovered from those source
 
 ### API surface (v1 sketch)
 REST/JSON: `GET/POST /api/transactions`, `GET /api/holdings` (derived), `GET /api/opportunities?window=7d|14d|30d` (held assets' recent share-price change over a backend-resolved window, plus evidence and a rule-based verdict for each fall), `GET /api/instruments`, `GET /api/portfolio/value-history`, `GET /api/instruments/:id/prices` (price history, plus the instrument's running average cost segments over its whole ledger and the open position's current native average), `POST /api/import/sharesight`, `PUT /api/import/avanza/ignore-list/{isin}`, `DELETE /api/import/avanza/ignore-list/{isin}`, `POST /api/prices/refresh`.
-Transaction creates, replacements, deletes, and import append commits can return `409 ledger_busy`. The request writes nothing and can be retried.
+Transaction creates, replacements, deletes, import append and Avanza refresh commits, import rollbacks, instrument deletes and ignore-list saves can return `409 ledger_busy`. The request writes nothing and can be retried.
 
 - The Transactions page requires explicit confirmation before deleting a transaction. The dialog shows the instrument, type, quantity and date. It focuses Cancel first, and Escape cancels.
 - Manual transaction entry and edits accept trade dates of today or earlier using the application's clock.
