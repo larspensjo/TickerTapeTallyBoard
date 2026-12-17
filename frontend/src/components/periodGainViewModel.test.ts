@@ -14,11 +14,13 @@ function pt(
   value: number,
   invested: number | null,
   incomplete = false,
+  income: number | null = 0,
 ): ValueHistoryPoint {
   return {
     date,
     value_base: String(value),
     invested_base: invested === null ? null : String(invested),
+    income_base: income === null ? null : String(income),
     incomplete,
     included_count: incomplete ? 1 : 2,
     excluded_count: incomplete ? 1 : 0,
@@ -575,6 +577,94 @@ describe("periodGainSeries — availability states", () => {
       { time: "2026-01-01", value: 0 },
       { time: "2026-01-02", value: 30 },
     ]);
+  });
+});
+
+describe("periodGainSeries — dividends", () => {
+  // Red before Plan.PeriodFigures Phase 7b: SEK line ends at 0, not 25: income is ignored.
+  it.fails("gain line counts dividends from their payment date", () => {
+    const gain = gainOf(
+      [
+        pt("2026-01-02", 100, 100, false, 10),
+        pt("2026-01-05", 100, 100, false, 10),
+        pt("2026-01-06", 100, 100, false, 35),
+      ],
+      "2026-01-05",
+      "2026-01-06",
+    );
+
+    expect(gain.sek.slice(1)).toEqual([
+      { time: "2026-01-05", value: 0 },
+      { time: "2026-01-06", value: 25 },
+    ]);
+  });
+
+  // Red before Plan.PeriodFigures Phase 7b: percent ends at 0, not 2.00: income is not in the link factor.
+  it.fails("percent line counts a dividend as return", () => {
+    const gain = gainOf(
+      [pt("2026-01-02", 100, 100), pt("2026-01-05", 100, 100, false, 2)],
+      "2026-01-05",
+      "2026-01-05",
+    );
+
+    expect(gain.percent.at(-1)?.value).toBeCloseTo(2, 6);
+  });
+
+  // Red before Plan.PeriodFigures Phase 7b: SEK line stays at -2: the payment is not counted.
+  it.fails("ex-dividend drop recovers on payment", () => {
+    const gain = gainOf(
+      [
+        pt("2026-01-02", 100, 100),
+        pt("2026-01-05", 98, 100),
+        pt("2026-01-06", 98, 100, false, 2),
+      ],
+      "2026-01-05",
+      "2026-01-06",
+    );
+
+    expect(gain.sek.slice(1)).toEqual([
+      { time: "2026-01-05", value: -2 },
+      { time: "2026-01-06", value: 0 },
+    ]);
+  });
+
+  // Red before Plan.PeriodFigures Phase 7b: line runs to 2026-01-07 instead of stopping on 2026-01-05.
+  it.fails("unavailable dividend stops the gain line and says why", () => {
+    const points = [
+      pt("2026-01-02", 100, 100),
+      pt("2026-01-05", 110, 100),
+      pt("2026-01-06", 120, 100, false, null),
+      pt("2026-01-07", 130, 100, false, null),
+    ];
+    const gain = gainOf(points, "2026-01-05", "2026-01-07");
+
+    expect(gain.status).toBe("available");
+    expect(gain.sek.at(-1)?.time).toBe("2026-01-05");
+    expect(gain.percent.at(-1)?.time).toBe("2026-01-05");
+    expect(gain).toMatchObject({
+      incomeUnavailableAfter: "2026-01-05",
+      investedUnavailableAfter: null,
+    });
+
+    const missingOpening = gainOf(points, "2026-01-07", "2026-01-07");
+    expect(missingOpening.status).toBe("missing_dividend_amount");
+    expect(missingOpening.sek).toEqual([]);
+    expect(missingOpening.percent).toEqual([]);
+  });
+
+  // Red before Plan.PeriodFigures Phase 7b: approximate is false: only invested is checked.
+  it.fails("income change across a skipped point marks the range approximate", () => {
+    const gain = gainOf(
+      [
+        pt("2026-01-02", 100, 100),
+        pt("2026-01-05", 60, 100, true, 2),
+        pt("2026-01-06", 100, 100, false, 2),
+      ],
+      "2026-01-05",
+      "2026-01-06",
+    );
+
+    expect(gain.approximate).toBe(true);
   });
 });
 

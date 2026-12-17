@@ -34,6 +34,7 @@ pub struct ValueHistoryPointResponse {
     date: String,
     value_base: String,
     invested_base: Option<String>,
+    income_base: Option<String>,
     incomplete: bool,
     included_count: usize,
     excluded_count: usize,
@@ -49,6 +50,7 @@ fn point_response(point: &ValueHistoryPoint) -> ValueHistoryPointResponse {
         date: point.date.format("%Y-%m-%d").to_string(),
         value_base: money_string(point.value_base),
         invested_base: point.invested_base.map(money_string),
+        income_base: point.income_base.map(money_string),
         incomplete: point.incomplete,
         included_count: point.included_count,
         excluded_count: point.excluded_count,
@@ -402,6 +404,35 @@ mod tests {
         assert_eq!(points[1]["value_base"], "1100.00");
         assert_eq!(points[0]["invested_base"], "1000.00");
         assert_eq!(points[1]["invested_base"], "1000.00");
+    }
+
+    #[tokio::test]
+    #[ignore = "Plan.PeriodFigures Phase 7b: serve cumulative dividend income"]
+    async fn value_history_serves_cumulative_income() {
+        let state = AppState::for_tests().await;
+        let id = instrument(&state, "ZZHISTDIV", BASE_CURRENCY).await;
+        enable_mapping(&state, id, true).await;
+        for transaction in [
+            json!({"instrument_id":id,"type":"Buy","trade_date":"2026-01-02",
+                   "quantity":10,"price":"100","currency":BASE_CURRENCY}),
+            json!({"instrument_id":id,"type":"Dividend","trade_date":"2026-01-05",
+                   "quantity":10,"dividend_per_share":"2.50","currency":BASE_CURRENCY}),
+        ] {
+            let (status, body) = send(&state, "POST", "/api/transactions", transaction).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+        seed_price(&state, id, d(2026, 1, 2), dec!(100), BASE_CURRENCY).await;
+        seed_price(&state, id, d(2026, 1, 5), dec!(100), BASE_CURRENCY).await;
+
+        let (status, body) = send(&state, "GET", "/api/portfolio/value-history", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let points = body["points"].as_array().expect("points");
+        let expected = [("2026-01-02", "0.00"), ("2026-01-05", "25.00")];
+        assert_eq!(points.len(), expected.len());
+        for (point, (date, income)) in points.iter().zip(expected) {
+            assert_eq!(point["date"], date);
+            assert_eq!(point.get("income_base"), Some(&json!(income)), "on {date}");
+        }
     }
 
     #[tokio::test]

@@ -260,6 +260,7 @@ describe("Dashboard chart panel", () => {
             date: "2026-05-31",
             value_base: "100.00",
             invested_base: "80.00",
+            income_base: "0.00",
             incomplete: false,
             included_count: 1,
             excluded_count: 0,
@@ -268,6 +269,7 @@ describe("Dashboard chart panel", () => {
             date: "2026-06-01",
             value_base: "110.00",
             invested_base: "80.00",
+            income_base: "0.00",
             incomplete: false,
             included_count: 1,
             excluded_count: 0,
@@ -276,6 +278,7 @@ describe("Dashboard chart panel", () => {
             date: "2026-09-12",
             value_base: "120.00",
             invested_base: "80.00",
+            income_base: "0.00",
             incomplete: false,
             included_count: 1,
             excluded_count: 0,
@@ -427,11 +430,13 @@ function historyPoint(
   value: string,
   invested: string | null,
   incomplete = false,
+  income: string | null = "0.00",
 ) {
   return {
     date,
     value_base: value,
     invested_base: invested,
+    income_base: income,
     incomplete,
     included_count: incomplete ? 1 : 2,
     excluded_count: incomplete ? 1 : 0,
@@ -835,32 +840,26 @@ describe("Dashboard gain view", () => {
     ).toBeTruthy();
   });
 
-  it("shows the dividend caveat only when the period received dividends", () => {
+  // Red before Plan.PeriodFigures Phase 7b: the caption still says "Dividends are not included here".
+  it.fails("omits the dividend caveat when the period received dividends", () => {
     mockHistory(
       [
         historyPoint("2026-05-31", "100.00", "80.00"),
-        historyPoint("2026-06-01", "110.00", "80.00"),
+        historyPoint("2026-06-01", "110.00", "80.00", false, "25.00"),
       ],
       "2025-01-01",
     );
-    mockGains({ start_date: "2026-06-01", end_date: "2026-06-01" });
-
-    renderDashboard();
-    showGain();
-    expect(screen.queryByText(/Dividends are not included here/)).toBeNull();
-
-    cleanup();
     useGains.mockReturnValue({
       data: gainsResponse(
         {
-          rows: [openRow("MSFT", "5000.00")],
+          rows: [openRow("ZZCHARTDIV", "5000.00")],
           report_period: { start_date: "2026-06-01", end_date: "2026-06-01" },
         },
         {
           ...emptyPeriod,
-          income_base: money("1200.00"),
-          taken_out_base: money("1200.00"),
-          total_return_base: money("1200.00"),
+          income_base: money("25.00"),
+          taken_out_base: money("25.00"),
+          total_return_base: money("35.00"),
         },
       ),
       isPending: false,
@@ -869,6 +868,15 @@ describe("Dashboard gain view", () => {
     });
 
     renderDashboard();
-    expect(screen.getByText(/Dividends are not included here/)).toBeTruthy();
+    showGain();
+    const chart = within(
+      screen.getByRole("region", { name: "Portfolio gain" }),
+    );
+    expect(chart.getByText(/Gain earned since the start/)).toBeTruthy();
+    expect(chart.queryByText(/Dividends are not included here/)).toBeNull();
+
+    fireEvent.click(chart.getByRole("button", { name: "Percent" }));
+    expect(chart.getByText(/How your holdings performed/)).toBeTruthy();
+    expect(chart.queryByText(/Dividends are not included here/)).toBeNull();
   });
 });

@@ -440,6 +440,7 @@ async fn longer_ranges_accept_a_source_change() {
 }
 
 #[tokio::test]
+#[ignore = "Plan.PeriodFigures Phase 7b: include dividends in the chart gain"]
 async fn gain_chart_and_period_total_agree_for_complete_single_source_data() {
     const START: &str = "2026-06-10";
     const END: &str = "2026-06-15";
@@ -494,9 +495,10 @@ async fn gain_chart_and_period_total_agree_for_complete_single_source_data() {
     assert_eq!(opening["date"], "2026-06-09");
     assert_eq!(opening["incomplete"], false);
     assert_eq!(end["incomplete"], false);
-    let gain_at = |point: &Value| money(&point["value_base"]) - money(&point["invested_base"]);
+    let gain_at = |point: &Value| {
+        money(&point["value_base"]) - money(&point["invested_base"]) + money(&point["income_base"])
+    };
     let chart_gain = gain_at(end) - gain_at(opening);
-    assert_eq!(chart_gain, dec!(384));
 
     let gains = get(
         &state,
@@ -506,11 +508,10 @@ async fn gain_chart_and_period_total_agree_for_complete_single_source_data() {
     let totals = &gains["totals"];
     assert_eq!(totals["excluded_rows"], 0);
     assert_available(&totals["income_base"], "60.00");
-    let gain_ex_income =
-        money(&totals["total_return_base"]["value"]) - money(&totals["income_base"]["value"]);
+    let period_gain = money(&totals["total_return_base"]["value"]);
     assert!(
-        (chart_gain - gain_ex_income).abs() <= dec!(0.02),
-        "value-history gain {chart_gain}, period gain excluding income {gain_ex_income}"
+        (chart_gain - period_gain).abs() <= dec!(0.02),
+        "value-history gain {chart_gain}, period gain {period_gain}"
     );
 }
 

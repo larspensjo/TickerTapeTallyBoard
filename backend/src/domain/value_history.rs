@@ -17,6 +17,7 @@ pub struct ValueHistoryPoint {
     pub date: NaiveDate,
     pub value_base: Decimal,
     pub invested_base: Option<Decimal>,
+    pub income_base: Option<Decimal>,
     pub incomplete: bool,
     pub included_count: usize,
     pub excluded_count: usize,
@@ -210,6 +211,7 @@ pub fn build_value_history(
             date,
             value_base,
             invested_base,
+            income_base: None,
             incomplete: excluded_count > 0,
             included_count,
             excluded_count,
@@ -338,6 +340,142 @@ mod tests {
             fx_rate_to_base,
             ..ledger_buy(id, date, qty, price)
         }
+    }
+
+    fn ledger_dividend(
+        id: i64,
+        date: NaiveDate,
+        qty: i64,
+        dividend_per_share: Decimal,
+        fx_rate_to_base: Option<Decimal>,
+    ) -> LedgerTransaction {
+        LedgerTransaction {
+            id,
+            trade_date: date,
+            kind: TransactionKind::Dividend,
+            quantity: qty,
+            price: None,
+            dividend_per_share: Some(dividend_per_share),
+            fx_rate_to_base,
+            brokerage_base: Decimal::ZERO,
+        }
+    }
+
+    #[test]
+    #[ignore = "Plan.PeriodFigures Phase 7b: accumulate executed dividends on payment dates"]
+    fn income_accumulates_dividends_from_their_payment_date() {
+        let opening = d(2026, 1, 2);
+        let sek_payment = d(2026, 1, 5);
+        let usd_payment = d(2026, 1, 6);
+        let after_payment = d(2026, 1, 7);
+        let sek = vh_instrument(
+            "SEK",
+            vec![
+                ledger_buy(1, opening, 5, dec!(100)),
+                ledger_dividend(3, sek_payment, 5, dec!(5), None),
+            ],
+            [opening, sek_payment, usd_payment, after_payment]
+                .into_iter()
+                .map(|date| price(date, dec!(100), "SEK"))
+                .collect(),
+            vec![],
+        );
+        let usd = vh_instrument(
+            "USD",
+            vec![
+                ledger_buy_fx(2, opening, 4, dec!(20), Some(dec!(10))),
+                ledger_dividend(4, usd_payment, 4, dec!(1.25), Some(dec!(12))),
+            ],
+            vec![price(opening, dec!(20), "USD")],
+            vec![
+                fx(opening, dec!(10), "USD", "SEK"),
+                fx(usd_payment, dec!(11), "USD", "SEK"),
+                fx(after_payment, dec!(13), "USD", "SEK"),
+            ],
+        );
+
+        let points = build_value_history(&[sek, usd], None, None).expect("derivable ledgers");
+        let expected = [
+            (opening, dec!(0)),
+            (sek_payment, dec!(25)),
+            (usd_payment, dec!(85)),
+            (after_payment, dec!(85)),
+        ];
+        assert_eq!(points.len(), expected.len());
+        for (point, (date, income)) in points.iter().zip(expected) {
+            assert_eq!(point.date, date);
+            assert_eq!(point.invested_base, Some(dec!(1300)), "on {date}");
+            assert_eq!(point.income_base, Some(income), "on {date}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Plan.PeriodFigures Phase 7b: propagate unavailable dividend income"]
+    fn income_unavailable_from_a_dividend_without_an_amount() {
+        let opening = d(2026, 1, 2);
+        let payment = d(2026, 1, 5);
+        let after_payment = d(2026, 1, 6);
+        let usd = vh_instrument(
+            "USD",
+            vec![
+                ledger_buy_fx(1, opening, 4, dec!(20), Some(dec!(10))),
+                ledger_dividend(2, payment, 4, dec!(1.25), None),
+            ],
+            vec![price(opening, dec!(20), "USD")],
+            [opening, payment, after_payment]
+                .into_iter()
+                .map(|date| fx(date, dec!(10), "USD", "SEK"))
+                .collect(),
+        );
+
+        let points = build_value_history(&[usd], None, None).expect("derivable ledger");
+        let expected = [
+            (opening, Some(dec!(0))),
+            (payment, None),
+            (after_payment, None),
+        ];
+        assert_eq!(points.len(), expected.len());
+        for (point, (date, income)) in points.iter().zip(expected) {
+            assert_eq!(point.date, date);
+            assert_eq!(point.invested_base, Some(dec!(800)), "on {date}");
+            assert_eq!(point.income_base, income, "on {date}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Plan.PeriodFigures Phase 7b: count dividends on sold-out holdings"]
+    fn dividend_after_the_holding_is_sold_out_still_counts() {
+        let opening = d(2026, 1, 2);
+        let sale = d(2026, 1, 5);
+        let payment = d(2026, 1, 6);
+        let sold = vh_instrument(
+            "SEK",
+            vec![
+                ledger_buy(1, opening, 5, dec!(100)),
+                ledger_sell(3, sale, 5, dec!(110)),
+                ledger_dividend(4, payment, 5, dec!(5), None),
+            ],
+            vec![price(opening, dec!(100), "SEK")],
+            vec![],
+        );
+        let held = vh_instrument(
+            "SEK",
+            vec![ledger_buy(2, opening, 10, dec!(20))],
+            [opening, sale, payment]
+                .into_iter()
+                .map(|date| price(date, dec!(20), "SEK"))
+                .collect(),
+            vec![],
+        );
+
+        let points = build_value_history(&[sold, held], None, None).expect("derivable ledgers");
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[1].date, sale);
+        assert_eq!(points[1].included_count, 1);
+        assert_eq!(points[1].income_base, Some(dec!(0)));
+        assert_eq!(points[2].date, payment);
+        assert_eq!(points[2].included_count, 1);
+        assert_eq!(points[2].income_base, Some(dec!(25)));
     }
 
     #[test]
