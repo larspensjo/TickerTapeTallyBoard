@@ -150,8 +150,7 @@ it("total row shows the method-named percent", async () => {
   expect(panel.getByText(/\bSimple\b/)).toBeInTheDocument();
 });
 
-// Red before Plan.PeriodFigures Phase 8b: the flows render as chart rows, not one summary line.
-it.fails("breakdown shows money moved as one line", async () => {
+it("breakdown shows money moved as one line", async () => {
   stubFetch();
   renderDashboard();
   const panel = within(
@@ -162,7 +161,7 @@ it.fails("breakdown shows money moved as one line", async () => {
 
   const summary = panel.getByText(matchesMoneyMovedSummary);
   expect(summary.textContent).toMatch(
-    /Value at start\s*[:=]?\s*100\.00.*Bought\s*[:=]?\s*\+?50\.00.*Taken out \(sales, dividends\)\s*[:=]?\s*\+?41\.00.*Value at end\s*[:=]?\s*138\.00/s,
+    /Value at start\s*[:=]?\s*100\.00.*Bought\s*[:=]?\s*50\.00.*Taken out \(sales, dividends\)\s*[:=]?\s*41\.00.*Value at end\s*[:=]?\s*138\.00/s,
   );
   expect(
     panel.queryAllByText("Bought").filter((label) => !summary.contains(label)),
@@ -181,4 +180,5 @@ it("nothing valued still shows the incomplete count", async () => {
     panel.getByText("No valued holdings in this interval."),
   ).toBeInTheDocument();
   expect(panel.getByText("2 incomplete")).toBeInTheDocument();
+  expect(panel.queryByText(/Value at start/)).toBeNull();
 });

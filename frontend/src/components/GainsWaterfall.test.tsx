@@ -137,7 +137,7 @@ describe("GainsWaterfall", () => {
   });
 });
 
-it("marks positive gain amounts with a plus and leaves levels and losses unsigned", () => {
+it("marks positive gain amounts with a plus and leaves losses unsigned", () => {
   const block = periodBlock();
   render(
     <GainsWaterfall
@@ -159,7 +159,4 @@ it("marks positive gain amounts with a plus and leaves levels and losses unsigne
   expect(amount("+11.00")).toHaveLength(1);
   expect(amount("+29.00")).toHaveLength(1);
   expect(amount("-7.00")).toHaveLength(1);
-  expect(amount("100.00")).toHaveLength(1);
-  expect(amount("+100.00")).toHaveLength(0);
-  expect(amount("+138.00")).toHaveLength(0);
 });

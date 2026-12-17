@@ -33,8 +33,7 @@ function tokenColour(token: string): string {
   return colour;
 }
 
-// Red before Plan.PeriodFigures Phase 8b: there is no money summary line.
-it.fails("keeps rounding neutral, gain amounts signed and the money summary muted", async () => {
+it("keeps rounding neutral, gain amounts signed and the money summary muted", async () => {
   const gain = periodBlock({ total_return_base: money("29.01") });
   const loss = periodBlock({
     price_effect_base: money("-30.00"),

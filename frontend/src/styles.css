@@ -2534,6 +2534,20 @@ th.number-head .sort-button {
   margin-left: auto;
 }
 
+.wf-flow-summary {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.wf-flow-summary span .number {
+  color: inherit;
+  font-size: inherit;
+}
+
 /* Gains breakdown waterfall */
 .gains-waterfall {
   container-type: inline-size;

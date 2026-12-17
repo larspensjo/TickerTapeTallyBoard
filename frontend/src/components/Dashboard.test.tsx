@@ -374,7 +374,9 @@ describe("Dashboard chart panel", () => {
     expect(
       screen.getByRole("heading", { name: "Portfolio gains, all time" }),
     ).toBeTruthy();
-    expect(screen.getByText("Taken out (sales, dividends)")).toBeTruthy();
+    expect(
+      screen.getByText(/Taken out \(sales, dividends\)/, { selector: "span" }),
+    ).toHaveTextContent("1,250.00");
     expect(
       screen.queryByText("No valued holdings in this interval."),
     ).toBeNull();

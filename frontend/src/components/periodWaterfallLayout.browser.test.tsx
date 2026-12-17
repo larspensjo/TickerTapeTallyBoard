@@ -36,8 +36,7 @@ function textRects(element: HTMLElement): DOMRect[] {
   return Array.from(range.getClientRects());
 }
 
-// Red before Plan.PeriodFigures Phase 8b: there is no money summary line or step percent.
-it.fails("fits the percent column and wraps the money summary and caption in a 420 px panel", async () => {
+it("fits the percent column and wraps the money summary and caption in a 420 px panel", async () => {
   await page.viewport(800, 900);
   const block = periodBlock({
     start_value_base: money("6252064.93"),

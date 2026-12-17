@@ -30,7 +30,10 @@ import {
 import { loadReturnMethod } from "./returnMethodPreference";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { useAppMode } from "./useAppMode";
-import { formatGroupedNumber } from "./valuationDisplay";
+import {
+  formatGroupedNumber,
+  SummaryAvailabilityValue,
+} from "./valuationDisplay";
 import { periodWaterfallView } from "./waterfallViewModel";
 
 export interface DashboardProps {
@@ -530,19 +533,39 @@ function PortfolioWaterfallPanel({
     );
   }
 
-  if (data?.period_waterfall.total_return_base.status !== "available") {
+  const view = data
+    ? periodWaterfallView(
+        data.period_waterfall,
+        data.totals,
+        data.percentage_method,
+        data.display_percent_kind,
+      )
+    : null;
+  const flowSummary = view?.flowSummary.length ? (
+    <p className="wf-flow-summary">
+      {view.flowSummary.map(({ key, label, value }, index) => (
+        <span key={key}>
+          {index > 0 ? " · " : null}
+          {label} <SummaryAvailabilityValue value={value} tone="plain" />
+        </span>
+      ))}
+    </p>
+  ) : null;
+
+  if (
+    !view ||
+    data?.period_waterfall.total_return_base.status !== "available"
+  ) {
     return panel(
-      <p className="board-state muted">No valued holdings in this interval.</p>,
+      <>
+        {flowSummary}
+        <p className="board-state muted">
+          No valued holdings in this interval.
+        </p>
+      </>,
       headerRight,
     );
   }
-
-  const view = periodWaterfallView(
-    data.period_waterfall,
-    data.totals,
-    data.percentage_method,
-    data.display_percent_kind,
-  );
 
   return (
     <GainsWaterfall
@@ -550,6 +573,7 @@ function PortfolioWaterfallPanel({
       title={title}
       className="panel dashboard-waterfall"
       headerRight={headerRight}
+      headerBelow={flowSummary}
       percentHeading={view.percentHeading}
       caption={view.caption}
     />

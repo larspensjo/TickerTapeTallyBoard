@@ -10,8 +10,7 @@ import { periodWaterfallView } from "./waterfallViewModel";
 const gainStepKeys = ["price", "fx", "income", "brokerage"];
 
 describe("periodWaterfallView", () => {
-  // Red before Plan.PeriodFigures Phase 8b: rows still include start, bought, taken out and end, and the ladder starts at start plus bought.
-  it.fails("gain steps run from zero to total return", () => {
+  it("gain steps run from zero to total return", () => {
     const block = periodBlock();
     const { rows } = periodWaterfallView(
       block,
@@ -50,8 +49,7 @@ describe("periodWaterfallView", () => {
     ).toEqual(gainSegments);
   });
 
-  // Red before Plan.PeriodFigures Phase 8b: flowSummary is empty.
-  it.fails("money moved is one summary, not rows", () => {
+  it("money moved is one summary, not rows", () => {
     const block = periodBlock();
     const { flowSummary } = periodWaterfallView(
       block,
@@ -72,13 +70,18 @@ describe("periodWaterfallView", () => {
     ]);
   });
 
-  // Red before Plan.PeriodFigures Phase 8b: gain rounding is only a stacked segment and cash rounding is a ladder row.
-  it.fails("rounding stays visible", () => {
+  it("rounding stays visible", () => {
     const exact = periodBlock();
     const view = (block: typeof exact) =>
       periodWaterfallView(block, periodTotals(block), "simple", "absolute");
 
-    const gainRounding = view({ ...exact, total_return_base: money("29.01") });
+    // Gain rounding only: Total return 29.01 reconciles 100 + 50 + 29.01 - 41
+    // with the end value, so the cent appears once, among the bars.
+    const gainRounding = view({
+      ...exact,
+      total_return_base: money("29.01"),
+      end_value_base: money("138.01"),
+    });
     expect(gainRounding.rows.at(-2)).toMatchObject({
       key: "rounding",
       label: "Rounding",
@@ -112,6 +115,15 @@ describe("periodWaterfallView", () => {
     expect(flowRounding.rows.some(({ key }) => key === "rounding")).toBe(false);
     expect(flowRounding.rows.at(-1)?.stackedSegments).toHaveLength(4);
 
+    // A Total return that does not reconcile with the end value shows the
+    // money-moved difference in the summary.
+    const unreconciled = view({ ...exact, total_return_base: money("29.01") });
+    expect(unreconciled.flowSummary.at(-1)).toEqual({
+      key: "rounding",
+      label: "Rounding",
+      value: money("-0.01"),
+    });
+
     const noRounding = view(exact);
     expect(noRounding.rows.some(({ key }) => key === "rounding")).toBe(false);
     expect(noRounding.flowSummary.some(({ key }) => key === "rounding")).toBe(
@@ -120,8 +132,7 @@ describe("periodWaterfallView", () => {
     expect(noRounding.rows.at(-1)?.stackedSegments).toHaveLength(4);
   });
 
-  // Red before Plan.PeriodFigures Phase 8b: every step percent is null and the caption omits the base.
-  it.fails("each gain step has a percent of start plus bought", () => {
+  it("each gain step has a percent of start plus bought", () => {
     const block = periodBlock({
       start_value_base: money("6252064.93"),
       bought_base: money("0.00"),
@@ -176,7 +187,12 @@ describe("periodWaterfallView", () => {
     ]) {
       const block = periodBlock({ start_value_base: start });
       const totals = periodTotals(block);
-      const { rows } = periodWaterfallView(block, totals, "simple", "absolute");
+      const { rows, caption } = periodWaterfallView(
+        block,
+        totals,
+        "simple",
+        "absolute",
+      );
 
       expect(
         gainStepKeys.map(
@@ -184,11 +200,32 @@ describe("periodWaterfallView", () => {
         ),
       ).toEqual([null, null, null, null]);
       expect(rows.at(-1)?.percent).toEqual(totals.total_return_percent);
+      expect(caption).toMatch(
+        /^Step % needs a positive value at start plus bought\. Total return %/,
+      );
     }
   });
 
-  // Red before Plan.PeriodFigures Phase 8b: the domain includes the portfolio value levels.
-  it.fails("the bar domain spans only the gains", () => {
+  it("an all-unavailable money summary is left out", () => {
+    const block = unavailablePeriodBlock();
+    const { flowSummary } = periodWaterfallView(
+      block,
+      periodTotals(block),
+      "simple",
+      "absolute",
+    );
+    expect(flowSummary).toEqual([]);
+
+    const partly = periodBlock({
+      bought_base: unavailablePeriodBlock().bought_base,
+    });
+    expect(
+      periodWaterfallView(partly, periodTotals(partly), "simple", "absolute")
+        .flowSummary.length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("the bar domain spans only the gains", () => {
     const block = periodBlock({
       price_effect_base: money("-8.00"),
       fx_effect_base: money("14.00"),

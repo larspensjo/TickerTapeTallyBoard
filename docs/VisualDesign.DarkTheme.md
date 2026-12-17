@@ -253,12 +253,15 @@ controls.
 
 **Period gains breakdown** — the Dashboard heading names the displayed period.
 While a new range loads and the previous rows are visible, the heading reads
-“Portfolio gains” with a neutral “Updating” chip. Bought, Taken out, and any
-Rounding entry use `--wf-bar-subtotal` for their bars and plain signed amounts.
-The Rounding segment in the total bar uses the same fill. Green and red are
-reserved for gain effects and the signed total amounts. The “% return” column
-shows the total percentage and the muted caption below the bars names its
-return method and whether it is annualised.
+“Portfolio gains” with a neutral “Updating” chip. The bars start at zero and show
+the gain steps and Total return. The Rounding bar and its segment in Total return
+use `--wf-bar-subtotal` with a plain signed amount. Gain effects and the total use
+signed colours. One small `--text-muted` line under the heading shows the start
+value, bought amount, positive amount taken out, and end value, plus any rounding
+needed to reconcile them. It wraps in narrow panels. In the “% return” column,
+each gain step shows its percent of the start value plus the bought amount.
+Total return uses the method chosen on Gains. The muted caption names the step
+base and the total return method, including annualisation when applicable.
 
 **Opportunities table** — the density spec above, read-only, no column-header
 sorting. The panel header carries two segmented controls: the window ("1 week",

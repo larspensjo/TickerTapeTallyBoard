@@ -6,6 +6,7 @@ import type {
   PercentValue,
   PeriodWaterfall,
 } from "../api/types";
+import { formatGroupedNumber } from "./valuationDisplay";
 
 export type WaterfallKind =
   | "base"
@@ -752,18 +753,30 @@ function periodCents(value: MoneyValue): bigint | null {
     : null;
 }
 
-function periodMoney(cents: bigint) {
-  const magnitude = cents < 0n ? -cents : cents;
+function periodDecimal(hundredths: bigint) {
+  const magnitude = hundredths < 0n ? -hundredths : hundredths;
   const digits = magnitude.toString().padStart(3, "0");
   return {
     status: "available" as const,
-    value: `${cents < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`,
+    value: `${hundredths < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`,
   };
 }
 
 function negatePeriodMoney(value: MoneyValue): MoneyValue {
   const cents = periodCents(value);
-  return cents === null ? value : periodMoney(-cents);
+  return cents === null ? value : periodDecimal(-cents);
+}
+
+function periodStepPercent(
+  amount: bigint | null,
+  base: bigint | null,
+): PercentValue | null {
+  if (amount === null || base === null || base <= 0n) return null;
+
+  // Scale to hundredths of a percent and round to the nearest, with ties away from zero.
+  const magnitude = amount < 0n ? -amount : amount;
+  const hundredths = (magnitude * 10_000n + base / 2n) / base;
+  return periodDecimal(amount < 0n ? -hundredths : hundredths);
 }
 
 function periodSpan(
@@ -786,10 +799,25 @@ export function periodWaterfallView(
   percentageMethod: GainsResponse["percentage_method"],
   displayPercentKind: GainsResponse["display_percent_kind"],
 ): PeriodWaterfallView {
-  const rows = [
-    levelRow("start", "Value at start", "base", block.start_value_base),
+  const start = periodCents(block.start_value_base);
+  const bought = periodCents(block.bought_base);
+  const takenOut = periodCents(block.taken_out_base);
+  const end = periodCents(block.end_value_base);
+  const total = periodCents(block.total_return_base);
+  const stepBase = start === null || bought === null ? null : start + bought;
+  const flowSummary: PeriodWaterfallView["flowSummary"] = [
+    { key: "start", label: "Value at start", value: block.start_value_base },
+    { key: "bought", label: "Bought", value: block.bought_base },
+    {
+      key: "taken-out",
+      label: "Taken out (sales, dividends)",
+      value: block.taken_out_base,
+    },
+    { key: "end", label: "Value at end", value: block.end_value_base },
   ];
-  let running = periodCents(block.start_value_base);
+
+  const rows: WaterfallRow[] = [];
+  let running: bigint | null = 0n;
 
   function pushStep(
     key: string,
@@ -806,54 +834,55 @@ export function periodWaterfallView(
       value,
       direction:
         kind === "effect" && cents !== null ? directionOf(Number(cents)) : null,
-      percent: null,
+      percent: kind === "effect" ? periodStepPercent(cents, stepBase) : null,
       span:
         running === null || next === null ? null : periodSpan(running, next),
     });
     running = next;
+    return next;
   }
 
-  pushStep("bought", "Bought", "flow", block.bought_base);
-  const totalBase = running;
-  const firstGainRow = rows.length;
   pushStep("price", "Price effect", "effect", block.price_effect_base);
   pushStep("fx", "FX effect", "effect", block.fx_effect_base);
   pushStep("income", "Dividends", "effect", block.income_base);
-  pushStep(
+  const gainsEnd = pushStep(
     "brokerage",
     "Brokerage costs",
     "effect",
     negatePeriodMoney(block.brokerage_base),
   );
-  const gainsEnd = running;
-  const gainSteps = rows.slice(firstGainRow);
 
-  pushStep(
-    "taken-out",
-    "Taken out (sales, dividends)",
-    "flow",
-    negatePeriodMoney(block.taken_out_base),
-  );
-  const end = periodCents(block.end_value_base);
-  if (end !== null && running !== null && end !== running) {
-    pushStep("rounding", "Rounding", "flow", periodMoney(end - running));
+  // Reconcile the money moved with the displayed Total return, so a cent of
+  // gain rounding (shown among the bars) is not shown here a second time.
+  const shownGain = total ?? gainsEnd;
+  if (
+    stepBase !== null &&
+    shownGain !== null &&
+    takenOut !== null &&
+    end !== null
+  ) {
+    const residual = end - (stepBase + shownGain - takenOut);
+    if (residual !== 0n) {
+      flowSummary.push({
+        key: "rounding",
+        label: "Rounding",
+        value: periodDecimal(residual),
+      });
+    }
   }
-  rows.push(levelRow("end", "Value at end", "subtotal", block.end_value_base));
 
-  const total = periodCents(block.total_return_base);
-  const totalEnd =
-    totalBase === null || total === null ? null : totalBase + total;
   let stackedSegments: StackedSegment[] | undefined;
-  if (gainsEnd !== null && totalEnd !== null) {
-    stackedSegments = gainSteps.flatMap(({ key, direction, span }) =>
+  if (gainsEnd !== null && total !== null) {
+    stackedSegments = rows.flatMap(({ key, direction, span }) =>
       span ? [{ key, direction, span }] : [],
     );
-    if (totalEnd !== gainsEnd) {
-      const rounding = periodMoney(totalEnd - gainsEnd);
+    if (total !== gainsEnd) {
+      const rounding = periodDecimal(total - gainsEnd);
+      pushStep("rounding", "Rounding", "flow", rounding);
       stackedSegments.push({
         key: "rounding",
         direction: null,
-        span: periodSpan(gainsEnd, totalEnd),
+        span: periodSpan(gainsEnd, total),
         description: `Rounding ${rounding.value} ${CURRENCY}`,
       });
     }
@@ -865,13 +894,14 @@ export function periodWaterfallView(
     value: block.total_return_base,
     direction: total === null ? null : directionOf(Number(total)),
     percent: totals.total_return_percent,
-    span:
-      totalBase === null || totalEnd === null
-        ? null
-        : periodSpan(totalBase, totalEnd),
+    span: total === null ? null : periodSpan(0n, total),
     stackedSegments,
   });
 
+  const stepCaption =
+    stepBase === null || stepBase <= 0n
+      ? "Step % needs a positive value at start plus bought."
+      : `Step % is of value at start plus bought (${formatGroupedNumber(periodDecimal(stepBase).value)} ${CURRENCY}).`;
   const method = RETURN_METHOD_NAMES[percentageMethod];
   const annualised = displayPercentKind === "annualised" ? ", annualised" : "";
   return {
@@ -879,8 +909,12 @@ export function periodWaterfallView(
     currency: CURRENCY,
     rows,
     ...computeDomain(rows),
-    flowSummary: [],
+    // Nothing to say when every amount is unavailable: the panel's empty state
+    // and incomplete count already explain it.
+    flowSummary: flowSummary.every(({ value }) => value.status !== "available")
+      ? []
+      : flowSummary,
     percentHeading: "% return",
-    caption: `Total return % is ${method}${annualised}, as on Gains.`,
+    caption: `${stepCaption} Total return % is ${method}${annualised}, as on Gains.`,
   };
 }

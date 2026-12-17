@@ -245,6 +245,7 @@ export function GainsWaterfall({
   title = "Gains breakdown",
   className = "panel asset-panel",
   headerRight,
+  headerBelow,
   percentHeading = "% of cost",
   caption,
 }: {
@@ -252,6 +253,7 @@ export function GainsWaterfall({
   title?: string;
   className?: string;
   headerRight?: ReactNode;
+  headerBelow?: ReactNode;
   percentHeading?: string;
   caption?: string;
 }) {
@@ -266,6 +268,7 @@ export function GainsWaterfall({
           <div className="gains-waterfall-header-right">{headerRight}</div>
         ) : null}
       </div>
+      {headerBelow}
       <div className="wf-head">
         <span className="wf-col-amount">{view.currency}</span>
         <span className="wf-col-pct">{percentHeading}</span>
