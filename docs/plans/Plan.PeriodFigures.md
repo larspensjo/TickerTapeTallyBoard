@@ -1257,6 +1257,117 @@ follow-ups`.
 
 **Verification:** documentation only, plus the human test and the capture report.
 
+---
+
+### Phase 7 — The gain chart includes dividends (added 2026-12-17)
+
+**Why.** Lars's real-data check showed the Dashboard gain chart ending at 189K beside
+a "Portfolio gains" breakdown of 190.3K for the same 7D range. The difference is the
+period's dividends: the chart plots value minus net invested capital, so a dividend
+(cash paid out of the portfolio) never appears as gain. The 2026-09-24 entry "The Gain
+Chart's Percentage Is Its Own Measure" accepted this as a captioned limitation. Lars
+decided on 2026-12-17 that the chart shall include dividends, because total gain is what
+he cares about.
+
+**Rule.**
+
+- A dividend counts as gain on its ledger date (the payment date), at its executed
+  amount: quantity × dividend per share × the dividend's own rate (1 for SEK). This is
+  the same amount and date the period totals and breakdown use (`executed_dividend_base`).
+- **SEK line:** gain at a point = (value − opening value) − (invested − opening invested)
+  + (income − opening income), where income is cumulative dividends received. With every
+  endpoint fully measured, the line's last point equals the period total within
+  rounding.
+- **Percent line:** still the chained daily time-weighted return. A link's dividends
+  count as return: factor = (value + income received in the link − flow) ÷ previous
+  value. The start-of-period fallback becomes (value + income received) ÷ (previous
+  value + flow). A change in income across a skipped (unmeasured) point marks the range
+  approximate, like a skipped trade.
+- **Missing inputs:** a dividend whose amount cannot be formed (no dividend per share, or
+  a non-SEK dividend without a rate) makes income unavailable from its date onwards, like
+  a trade without a rate makes invested capital unavailable. The gain line stops at the
+  last point before it, and the note names the cause (a dividend, not a trade). An
+  unavailable opening income makes the period's gain unavailable with its own status and
+  message. Never treat a missing dividend as zero.
+- **Dividends of positions no longer held** still count: a dividend paid after the
+  holding was sold out (ex-date before the sale) is income on its payment date.
+- **Unchanged:** the value view and its net-invested-capital line, the breakdown, Gains
+  and every backend total.
+- **Visible consequence (accepted):** the price falls at the ex-date while the dividend
+  counts from the payment date, so the line dips briefly and recovers on payment.
+
+**Shape.**
+
+- **Backend.** `domain/value_history.rs`: `ValueHistoryPoint` gains
+  `income_base: Option<Decimal>`, cumulative over all instruments in the inputs (check
+  that `api/portfolio.rs` passes instruments that are no longer held; if not, include
+  any instrument with ledger dividends). Reuse `executed_dividend_base` (widen its
+  visibility as needed); do not write a fourth dividend calculation. `api/portfolio.rs`
+  serialises `income_base` as a money string or null.
+- **Frontend.** `api/types.ts`: `income_base: string | null` on `ValueHistoryPoint`.
+  `portfolioValueViewModel.ts` `periodGainSeries` applies the rule above. Remove
+  `dividendCaveatApplies` and the chart caption's "Dividends are not included here…"
+  sentence (SEK and percent views). The gain-unavailable note and the unavailable-status
+  message distinguish a dividend from a trade.
+
+### Phase 7a — Failing tests for dividends in the gain chart (Codex; Claude runs)
+
+Backend tests are `#[ignore = "Plan.PeriodFigures Phase 7b: …"]`; frontend red tests are
+marked `it.fails` by Claude after the red run. Scaffolding: `income_base` on the backend
+point (always `None` until 7b, so the API test fails on its value, not on a missing
+field) and on the frontend type; the frontend fixtures that build value-history points
+gain `income_base` (mechanical, listed in the commit).
+
+| Test | Asserts | Planted fault after the fix |
+|---|---|---|
+| Domain: `income_accumulates_dividends_from_their_payment_date` | SEK and USD dividends: income is 0 before the payment date and the cumulative executed amount on and after it; the USD dividend uses its own trade rate, not the day's rate. Invested is unchanged by dividends. | Use the point date's FX rate. |
+| Domain: `income_unavailable_from_a_dividend_without_an_amount` | A USD dividend without a rate: income available before its date, `None` from it; invested still available. | Skip the dividend (treat as zero). |
+| Domain: `dividend_after_the_holding_is_sold_out_still_counts` | Full sale, then a dividend paid later: income includes it from its payment date. | Count only dividends of held positions. |
+| API: `value_history_serves_cumulative_income` | Response points carry `income_base` money strings ("0.00", then the amount). | Omit the field from serialisation. |
+| API (changed on purpose): `gain_chart_and_period_total_agree_for_complete_single_source_data` | The chart gain now includes income and agrees with the full period total (with dividends), within 0.02. | Leave income out of the chart gain. |
+| View-model: `gain line counts dividends from their payment date` | Flat value, income steps by 25: the SEK line ends at 25. | Ignore income. |
+| View-model: `percent line counts a dividend as return` | Value 100 → 100 with 2 of income in the link: the percent line ends at 2.00. | Leave income out of the link factor. |
+| View-model: `ex-dividend drop recovers on payment` | Value drops by 2 at the ex-date, income +2 at payment: SEK line −2 then 0. | Count income from the ex-date. |
+| View-model: `unavailable dividend stops the gain line and says why` | Income null from a date: the line stops at the last point before it, and the reported cause is a dividend. Unavailable opening income gives the dividend status, not `missing_trade_fx`. | Report it as a trade. |
+| View-model: `income change across a skipped point marks the range approximate` | An unmeasured point between two measured ones carries an income change: `approximate` is true. | Check only invested. |
+| Component (role/text, changed on purpose): the existing caveat test in `Dashboard.test.tsx` | With period dividends, the chart caption no longer says "Dividends are not included here". | Restore the caveat. |
+
+**Red runs.** Claude runs the backend tests (each ignored test with `--ignored --exact`)
+and `npm.cmd test`, records each red reason, marks red frontend tests `it.fails`, then
+the backend and frontend check sets.
+
+Commit: `Plan.PeriodFigures Phase 7a: Failing tests for dividends in the gain chart`.
+
+### Phase 7b — The gain chart counts dividends (Codex; Claude runs)
+
+**Work.** Implement the rule and shape above; remove every 7a ignore and `it.fails`.
+Docs (Codex may edit; never the decision log):
+
+- `docs/Design.HighLevel.md` "Period figures": the gain chart counts dividends on their
+  payment date; the agreement bullet under "Legitimate differences" now includes
+  dividends; add the ex-date dip.
+- Version: both manifests → **0.40.0** (0.39.0 is already in Lars's release build),
+  with `Cargo.lock` and the two root lines of `frontend/package-lock.json` only (the
+  unrelated pending lockfile diff stays out of the commit).
+
+**Verification:** the backend and frontend check sets, `npm.cmd run test:browser`, the
+workspace clippy (manifest changed), every 7a planted fault red then reverted, a demo
+Dashboard look at a range containing a demo dividend (gain chart end equals breakdown
+total), and a fresh Claude review of the combined 7a + 7b change.
+
+Commit: `Plan.PeriodFigures Phase 7b: The gain chart counts dividends`.
+
+**Decision log (after Lars's yes to the exact text, short form):**
+
+```
+## 2026-12-17 - The gain chart counts dividends — reverses part of 2026-09-24 The Gain Chart's Percentage Is Its Own Measure
+Decision: The Dashboard gain chart counts each dividend as gain on its payment date, in both the SEK and the percentage line.
+Context: Ex-dividend, the chart read low under a "Portfolio gains" heading and disagreed with the breakdown beside it.
+Consequences: The line dips at an ex-date and recovers on payment; a dividend without an amount or rate stops the line from its date.
+```
+
+**Human testing:** after the rebuild, the 7D gain chart ends at the breakdown's total.
+
 ## Documents to update
 
 | Document | Change | Phase |
