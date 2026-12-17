@@ -278,3 +278,83 @@ async fn gains_xirr_zero_total_return_with_nonzero_components() {
     assert_unavailable_status(&body["totals"]["capital_gain_percent"]);
     assert_unavailable_status(&body["totals"]["currency_gain_percent"]);
 }
+
+async fn buy_msft(state: &AppState, instrument_id: i64, trade_date: &str, price: &str) {
+    let (status, body) = send(
+        state,
+        "POST",
+        "/api/transactions",
+        json!({"instrument_id":instrument_id,"type":"Buy","trade_date":trade_date,
+               "quantity":100,"price":price,"currency":"USD","fx_rate_to_base":"10"}),
+    )
+    .await;
+    assert!(status.is_success(), "buy failed: {status} {body}");
+}
+
+async fn total_return_percent(state: &AppState, query: &str) -> serde_json::Value {
+    let (status, body) = send(state, "GET", &format!("/api/gains?{query}"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["totals"]["total_return_percent"].clone()
+}
+
+// A one-day period opens at the previous close: its clock starts there, so it is one day
+// long rather than zero.
+#[tokio::test]
+#[ignore = "red: a one-day period is zero days long, so money-weighted is unavailable"]
+async fn one_day_period_has_a_money_weighted_percent() {
+    let state = AppState::for_tests().await;
+    seed_june_fixture(&state).await;
+    let percent = total_return_percent(&state, "start_date=2026-06-30&end_date=2026-06-30").await;
+    assert_available(&percent, "20.00");
+}
+
+#[tokio::test]
+#[ignore = "red: a one-day period is zero days long, so Modified Dietz is unavailable"]
+async fn one_day_period_has_a_modified_dietz_percent() {
+    let state = AppState::for_tests().await;
+    seed_june_fixture(&state).await;
+    let percent = total_return_percent(
+        &state,
+        "start_date=2026-06-30&end_date=2026-06-30&method=modified_dietz",
+    )
+    .await;
+    assert_available(&percent, "20.00");
+}
+
+// Opening 10,000; a buy of 12,000 on the day sits at the period's end, so it is neutral:
+// 24,000 at the end is the opening's 20% plus the buy.
+#[tokio::test]
+#[ignore = "red: a one-day period is zero days long, so money-weighted is unavailable"]
+async fn a_buy_on_the_day_leaves_todays_percent_unchanged() {
+    let state = AppState::for_tests().await;
+    let instrument_id = seed_june_fixture(&state).await;
+    buy_msft(&state, instrument_id, "2026-06-30", "12").await;
+    let percent = total_return_percent(&state, "start_date=2026-06-30&end_date=2026-06-30").await;
+    assert_available(&percent, "20.00");
+}
+
+// 1-30 June is 30 days from the opening close; a buy on 1 June is one day in, so its
+// Modified Dietz weight is 29/30: 4,000 / (10,000 + 29/30 x 10,000) = 20.34%.
+#[tokio::test]
+#[ignore = "red: a first-day buy gets full weight (20.00, not 20.34)"]
+async fn a_first_day_buy_counts_one_day_into_the_period() {
+    let state = AppState::for_tests().await;
+    let instrument_id = seed_june_fixture(&state).await;
+    buy_msft(&state, instrument_id, "2026-06-01", "10").await;
+    let percent = total_return_percent(
+        &state,
+        "start_date=2026-06-01&end_date=2026-06-30&method=modified_dietz",
+    )
+    .await;
+    assert_available(&percent, "20.34");
+}
+
+// "All" holds nothing before its first trade, so it keeps counting from that trade: a
+// 10,000 buy on 1 January worth 12,000 on 30 June is exactly 20%.
+#[tokio::test]
+async fn all_keeps_counting_from_the_first_trade() {
+    let state = AppState::for_tests().await;
+    seed_june_fixture(&state).await;
+    let percent = total_return_percent(&state, "end_date=2026-06-30").await;
+    assert_available(&percent, "20.00");
+}

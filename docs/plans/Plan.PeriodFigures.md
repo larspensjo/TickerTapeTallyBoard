@@ -1441,6 +1441,53 @@ commitment, propose a short entry for Lars's yes.
 
 **Human testing:** Lars compares the rebuilt "All" breakdown with the earlier picture.
 
+### Phase 9 — Today has a money-weighted percentage (added 2026-12-17)
+
+**Why.** Today's total return shows "n/a" with the money-weighted and Modified Dietz
+methods. Both measure a period's length from its first day to its last, which is zero
+days for a one-day period, so they refuse. The opening value is the close *before* the
+first day, so the period's clock should start there too.
+
+**Design (backend only; `api/gains.rs`, `api/gains/performance.rs`).**
+
+- A period with a chosen start measures its length from the day before its first day:
+  Today is one day long, a range from 1 June to 30 June is 30 days, and a trade on the
+  first day sits one day into the period. Money-weighted and Modified Dietz both use it,
+  and Modified Dietz's annualisation threshold counts the same days.
+- "All" has no opening (nothing is held before the first trade), so it keeps counting
+  from the first trade; its figures do not change.
+- Simple is unaffected. No frontend change: the Dashboard and Gains show the percentage
+  the API returns.
+
+### Phase 9a — Failing tests for the period clock (Claude)
+
+| Test (`api/gains/tests/percentage_method.rs`) | Asserts | Planted fault after the fix |
+|---|---|---|
+| `one_day_period_has_a_money_weighted_percent` | Opening 10,000, end 12,000, start = end = 30 June → money-weighted "20.00". | Count from the first day again. |
+| `one_day_period_has_a_modified_dietz_percent` | Same fixture, Modified Dietz → "20.00". | Leave Modified Dietz on the old clock. |
+| `a_buy_on_the_day_leaves_todays_percent_unchanged` | One-day period with a buy on that day → money-weighted "20.00" (the buy is at the period's end). | Place first-day flows at the opening. |
+| `a_first_day_buy_counts_one_day_into_the_period` | Opening 10,000; buy 10,000 on 1 June; end 24,000 for 1–30 June → Modified Dietz "20.34" (weight 29/30), not "20.00". | Count from the first day again. |
+| `all_keeps_counting_from_the_first_trade` (guard, green before) | "All" with a buy of 10,000 on 1 January worth 12,000 on 30 June → money-weighted "20.00". | Count "All" from the day before its first trade. |
+
+Red tests are marked `#[ignore]` with the red reason. Commit:
+`Plan.PeriodFigures Phase 9a: Failing tests for the period clock`.
+
+### Phase 9b — Periods count from the opening close (Claude)
+
+Implement; remove the `#[ignore]`s. Docs: the "Opening and end" bullet in
+`docs/Design.HighLevel.md`. Backend version → **0.42.0** (frontend stays 0.41.0;
+workspace version and `Cargo.lock` only).
+
+**Verification:** the five tests, full backend tests, backend clippy and fmt, each planted
+fault red then reverted, and a fresh Claude review.
+
+**Decision log:** none expected; this follows from "Period figures open at the last close
+before the period".
+
+**Human testing:** Lars checks Today's percentage on the Dashboard after a rebuild.
+
+Commit: `Plan.PeriodFigures Phase 9b: Periods count from the opening close`.
+
 ## Documents to update
 
 | Document | Change | Phase |
