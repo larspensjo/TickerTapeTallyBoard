@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gainsResponse, syntheticGain } from "../test/periodWaterfallFixtures";
 import { GainsPage } from "./GainsPage";
 
 const useGains = vi.fn();
@@ -63,4 +70,38 @@ describe("GainsPage empty state", () => {
       }
     },
   );
+});
+
+it("changing the method on Gains is saved in the stored format", () => {
+  const key = "gains.returnMethod";
+  localStorage.removeItem(key);
+  useAppMode.mockReturnValue({ canMutate: true });
+  useGains.mockReturnValue({
+    data: gainsResponse({ rows: [syntheticGain()] }),
+    isPending: false,
+    isError: false,
+  });
+
+  try {
+    render(
+      <MemoryRouter>
+        <GainsPage
+          selectedDatePreset="ytd"
+          customRange={{ startDate: null, endDate: null }}
+          valuationDate="2026-09-12"
+          onDatePresetChange={vi.fn()}
+          onDateRangeChange={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const method = screen.getByRole("combobox", { name: "Return method" });
+    const simple = within(method).getByRole<HTMLOptionElement>("option", {
+      name: "Simple",
+    });
+    fireEvent.change(method, { target: { value: simple.value } });
+    expect(localStorage.getItem(key)).toBe("simple");
+  } finally {
+    localStorage.removeItem(key);
+  }
 });

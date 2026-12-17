@@ -297,6 +297,19 @@ export interface GainsTotals {
   excluded_rows: number;
 }
 
+export interface PeriodWaterfall {
+  start_value_base: MoneyValue;
+  bought_base: MoneyValue;
+  price_effect_base: MoneyValue;
+  fx_effect_base: MoneyValue;
+  income_base: MoneyValue;
+  brokerage_base: MoneyValue;
+  taken_out_base: MoneyValue;
+  end_value_base: MoneyValue;
+  total_return_base: MoneyValue;
+  excluded_rows: number;
+}
+
 export interface PortfolioWaterfall {
   cost_basis_base: MoneyValue;
   held_fee_component_base: MoneyValue;
@@ -372,6 +385,7 @@ export interface GainsResponse {
   summary: GainsSummary;
   totals: GainsTotals;
   rows: GainsRow[];
+  period_waterfall?: PeriodWaterfall;
   portfolio_waterfall: PortfolioWaterfall;
   report_period: ReportPeriod;
   percentage_method: "money_weighted" | "simple" | "modified_dietz";

@@ -1,7 +1,10 @@
 import type {
+  GainsResponse,
   GainsRow,
+  GainsTotals,
   MoneyValue,
   PercentValue,
+  PeriodWaterfall,
   PortfolioWaterfall,
 } from "../api/types";
 
@@ -56,6 +59,11 @@ export interface WaterfallView {
   /** Normalized geometry domain (base-currency units); minValue ≤ 0 ≤ maxValue. */
   minValue: number;
   maxValue: number;
+}
+
+export interface PeriodWaterfallView extends WaterfallView {
+  percentHeading: string;
+  caption: string;
 }
 
 const CURRENCY = "SEK";
@@ -756,4 +764,13 @@ export function waterfallView(gain: GainsRow): WaterfallView {
   return gain.position_status === "closed"
     ? closedWaterfall(gain)
     : openWaterfall(gain);
+}
+
+export function periodWaterfallView(
+  _block: PeriodWaterfall,
+  _totals: GainsTotals,
+  _percentageMethod: GainsResponse["percentage_method"],
+  _displayPercentKind: GainsResponse["display_percent_kind"],
+): PeriodWaterfallView {
+  throw new Error("not implemented");
 }

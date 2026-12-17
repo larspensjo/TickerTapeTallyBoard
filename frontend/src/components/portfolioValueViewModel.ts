@@ -1,6 +1,7 @@
 import type {
   DateRange,
   GainsPeriod,
+  GainsResponse,
   ValueHistoryPoint,
   ValueHistoryResponse,
 } from "../api/types";
@@ -410,6 +411,16 @@ function periodName(period: ChartHeadingPeriod): string {
     return `${period.startDate} to ${period.endDate}`;
   }
   return "custom range";
+}
+
+export function periodHeading(_period: ChartHeadingPeriod | null): string {
+  throw new Error("not implemented");
+}
+
+export function periodDividendCaveatApplies(
+  _data: Pick<GainsResponse, "period_waterfall"> | undefined,
+): boolean {
+  throw new Error("not implemented");
 }
 
 /**

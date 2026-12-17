@@ -14,6 +14,17 @@ function storage(): Storage | null {
   }
 }
 
+export function loadRawSetting<T>(
+  _key: string,
+  _parse: (raw: string | null) => T,
+): T {
+  throw new Error("not implemented");
+}
+
+export function saveRawSetting(_key: string, _value: string): void {
+  throw new Error("not implemented");
+}
+
 /**
  * Read a JSON-serialized setting, returning `fallback` when the key is absent,
  * unparseable, or fails `isValid`.

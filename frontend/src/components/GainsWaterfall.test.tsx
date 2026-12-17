@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { syntheticGain } from "../test/periodWaterfallFixtures";
 import { GainsWaterfall } from "./GainsWaterfall";
-import type { WaterfallView } from "./waterfallViewModel";
+import { type WaterfallView, waterfallView } from "./waterfallViewModel";
+
+afterEach(cleanup);
 
 const view: WaterfallView = {
   mode: "open",
@@ -51,6 +54,15 @@ const view: WaterfallView = {
 };
 
 describe("GainsWaterfall", () => {
+  it("asset breakdown still shows % of cost", () => {
+    render(<GainsWaterfall view={waterfallView(syntheticGain())} />);
+
+    const panel = within(
+      screen.getByRole("region", { name: "Gains breakdown" }),
+    );
+    expect(panel.getByText("% of cost")).toBeInTheDocument();
+  });
+
   it("renders each row label, the currency header, and the income placeholder", () => {
     render(
       <GainsWaterfall

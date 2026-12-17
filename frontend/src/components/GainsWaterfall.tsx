@@ -225,6 +225,8 @@ export function GainsWaterfall({
   title?: string;
   className?: string;
   headerRight?: ReactNode;
+  percentHeading?: string;
+  caption?: string;
 }) {
   const rootClassName = [className, "gains-waterfall"]
     .filter(Boolean)
