@@ -16,7 +16,7 @@ pub(super) struct DayChange {
 }
 
 pub(super) fn compute(
-    quantities: (Decimal, Decimal),
+    quantities: (Option<Decimal>, Option<Decimal>),
     native_currency: &str,
     valuation_date: NaiveDate,
     latest_price: &super::availability::Availability<PriceSnapshot>,
@@ -44,8 +44,13 @@ pub(super) fn compute(
 
     let previous_fx = fx_snapshot(native_currency, valuation_date, previous_fx, true);
 
-    let previous_market_value_base = match (previous_price.as_ref(), previous_fx.as_ref()) {
-        (Some(price), Some(fx)) => {
+    let previous_market_value_base = match (
+        previous_price.as_ref(),
+        previous_fx.as_ref(),
+        previous_quantity,
+    ) {
+        (Some(_), _, None) => Availability::unavailable(ValuationReason::SplitScaleUnknown),
+        (Some(price), Some(fx), Some(previous_quantity)) => {
             Availability::available(price.close * fx.rate * previous_quantity)
         }
         _ => {
@@ -61,8 +66,20 @@ pub(super) fn compute(
         previous_price.as_ref(),
         latest_fx.as_ref(),
         previous_fx.as_ref(),
+        latest_quantity,
+        previous_quantity,
     ) {
-        (Some(latest), Some(previous), Some(latest_fx), Some(previous_fx)) => {
+        (Some(_), _, _, _, None, _) | (_, Some(_), _, _, _, None) => {
+            Availability::unavailable(ValuationReason::SplitScaleUnknown)
+        }
+        (
+            Some(latest),
+            Some(previous),
+            Some(latest_fx),
+            Some(previous_fx),
+            Some(latest_quantity),
+            Some(previous_quantity),
+        ) => {
             let latest_value = latest.close * latest_fx.rate;
             let previous_value = previous.close * previous_fx.rate;
             let change = if latest_quantity == previous_quantity {

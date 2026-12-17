@@ -20,13 +20,23 @@ impl ProviderCode {
 /// Resolves date-ascending price series ordered from highest to lowest
 /// precedence. The first series supplying a date wins that date.
 pub fn resolve_price_series(series_by_precedence: &[&[PriceCandidate]]) -> Vec<PriceCandidate> {
+    resolve_series_by_date(
+        series_by_precedence.iter().flat_map(|series| series.iter()),
+        |candidate| candidate.date,
+    )
+    .into_iter()
+    .cloned()
+    .collect()
+}
+
+/// Preserve the winning row's provenance when resolving a valuation series.
+pub(crate) fn resolve_series_by_date<T>(
+    candidates: impl IntoIterator<Item = T>,
+    date: impl Fn(&T) -> NaiveDate,
+) -> Vec<T> {
     let mut resolved = BTreeMap::new();
-    for series in series_by_precedence {
-        for candidate in *series {
-            resolved
-                .entry(candidate.date)
-                .or_insert_with(|| candidate.clone());
-        }
+    for candidate in candidates {
+        resolved.entry(date(&candidate)).or_insert(candidate);
     }
     resolved.into_values().collect()
 }

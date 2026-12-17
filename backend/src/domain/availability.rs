@@ -4,6 +4,7 @@ use rust_decimal::Decimal;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValuationReason {
     MissingPrice,
+    SplitScaleUnknown,
     MissingFx,
     MissingPreviousClose,
     PreviousCloseSourceMismatch,

@@ -48,10 +48,12 @@ pub use position::{
     derive_position, derive_position_performance, BaseAmount, BaseCostBasis, Position,
     PositionPerformance, RealizedGain, UnavailableReason,
 };
-pub(crate) use price_resolution::pick_latest_on_or_before_by_date;
 pub use price_resolution::{
     pick_latest_on_or_before, pick_previous_before, resolve_price_series, ProviderCode,
 };
+pub(crate) use price_resolution::{pick_latest_on_or_before_by_date, resolve_series_by_date};
+pub use price_scale::ValuationPrice;
+pub(crate) use price_scale::{split_steps, SplitStep};
 #[allow(unused_imports)]
 pub use rebalance::{
     build_ladder, CandidateBalance, PlannedTrade, RankBy, RebalanceCandidate, RebalanceLadder,

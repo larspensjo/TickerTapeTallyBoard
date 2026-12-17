@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::api::error::ApiError;
 use crate::api::valuation::{money_string, BASE_CURRENCY};
 use crate::db::{fx_rates, instruments, transactions};
-use crate::domain::{build_value_history, FxCandidate, ValueHistoryInstrument, ValueHistoryPoint};
+use crate::domain::{
+    build_value_history, split_steps, FxCandidate, ValueHistoryInstrument, ValueHistoryPoint,
+};
 use crate::market_data::effective_prices;
 use crate::providers::BASE_FX_PROVIDER;
 use crate::state::AppState;
@@ -100,14 +102,18 @@ pub async fn value_history(
             continue;
         }
 
-        let prices = effective_prices::effective_series(
+        let steps: Vec<_> = split_steps(&ledger, 0).collect();
+        let prices = effective_prices::valuation_series(
             &state.pool,
             instrument.id,
             &instrument.currency,
             None,
             None,
         )
-        .await?;
+        .await?
+        .into_iter()
+        .map(|close| close.into_price(&steps))
+        .collect();
 
         let is_base = instrument.currency.eq_ignore_ascii_case(BASE_CURRENCY);
         let fx_rates: Vec<FxCandidate> = if is_base {
@@ -314,7 +320,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the date-aware price scale"]
     async fn value_history_restates_closes_fetched_before_a_split() {
         use crate::api::test_support::split;
 
@@ -336,6 +341,36 @@ mod tests {
             assert_eq!(point["date"], date);
             assert_eq!(point["value_base"], value, "{date}");
             assert_eq!(point["incomplete"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_scale_excludes_only_the_affected_history_contribution() {
+        use crate::api::test_support::split;
+        use crate::providers::MarketDataProvider::Yahoo;
+
+        let (state, holding) = split::before_refresh().await;
+        holding.close(&state, 12, 100, "invalid").await;
+        holding.close(&state, 16, 51, split::AFTER).await;
+        let other = split::Holding::buy(&state, "ZZOTHER", "10", Yahoo).await;
+        other.close(&state, 12, 12, "invalid").await;
+        other.close(&state, 15, 14, split::AFTER).await;
+
+        let (status, body) = send(&state, "GET", "/api/portfolio/value-history", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let points = body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 3);
+        let expected = [
+            ("2026-06-12", "60.00", true),
+            ("2026-06-15", "70.00", true),
+            ("2026-06-16", "580.00", false),
+        ];
+        for (point, (day, expected, partial)) in points.iter().zip(expected) {
+            assert_eq!(point["date"], day);
+            assert_eq!(point["value_base"], expected);
+            assert_eq!(point["incomplete"], partial);
+            assert_eq!(point["excluded_count"], usize::from(partial));
+            assert_eq!(point["included_count"], 2 - usize::from(partial));
         }
     }
 

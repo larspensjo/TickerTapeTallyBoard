@@ -1,17 +1,19 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
+use super::split_restatement::split_fetch_is_stale;
 use super::transaction::{LedgerTransaction, TransactionKind};
+use super::PriceCandidate;
 
 #[derive(Clone, Copy)]
-pub(super) struct SplitStep {
-    pub(super) date: NaiveDate,
-    ratio: Decimal,
+pub(crate) struct SplitStep {
+    pub(crate) date: NaiveDate,
+    pub(super) ratio: Decimal,
 }
 
 /// Compute split ratios from transactions in ledger order, starting with the
 /// quantity held before the first transaction. A split while flat has no ratio.
-pub(super) fn split_steps(
+pub(crate) fn split_steps(
     transactions: &[LedgerTransaction],
     mut quantity: i64,
 ) -> impl Iterator<Item = SplitStep> + '_ {
@@ -33,23 +35,54 @@ pub(super) fn split_steps(
     })
 }
 
-/// Use the splits that the ledger position has yet to reflect when closes are
-/// already on the latest split scale.
-pub(super) fn latest_price_scale(steps: impl Iterator<Item = SplitStep>) -> Decimal {
-    steps.fold(Decimal::ONE, |scale, step| scale * step.ratio)
+/// A winning close and the provenance needed to value ledger shares.
+#[derive(Clone, Debug)]
+pub struct ValuationPrice {
+    pub candidate: PriceCandidate,
+    pub fetched_on: Option<NaiveDate>,
+    pub restates_history: bool,
+}
+
+impl ValuationPrice {
+    pub(crate) fn scale(&self, steps: &[SplitStep], ledger_date: NaiveDate) -> Option<Decimal> {
+        close_price_scale(
+            self.candidate.date,
+            self.fetched_on,
+            self.restates_history,
+            steps,
+            ledger_date,
+        )
+    }
 }
 
 /// Scale from ledger shares to the shares represented by this close.
-/// A missing UTC fetch date means unreadable provenance. A missing result
-/// means the scale cannot be determined for this valuation.
+/// Fetch provenance is only required for splits later than the close.
+/// A missing result means the scale cannot be determined for this valuation.
 pub(super) fn close_price_scale(
-    _close_date: NaiveDate,
-    _fetched_on: Option<NaiveDate>,
-    _restates_history: bool,
-    _steps: &[SplitStep],
-    _ledger_date: NaiveDate,
+    close_date: NaiveDate,
+    fetched_on: Option<NaiveDate>,
+    restates_history: bool,
+    steps: &[SplitStep],
+    ledger_date: NaiveDate,
 ) -> Option<Decimal> {
-    unimplemented!("value a close on its split scale at the effective ledger date")
+    let mut scale = Decimal::ONE;
+    for step in steps {
+        if close_date >= step.date {
+            continue;
+        }
+        if split_fetch_is_stale(fetched_on?, step.date) {
+            // The ledger may already count shares the close does not reflect.
+            if step.date <= ledger_date {
+                scale /= step.ratio;
+            }
+        } else if !restates_history {
+            return None;
+        } else if step.date > ledger_date {
+            // The close has been restated ahead of the ledger quantity.
+            scale *= step.ratio;
+        }
+    }
+    Some(scale)
 }
 
 /// Express a ledger quantity on the scale of the close used to value it.
@@ -75,7 +108,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn close_dated_on_or_after_a_split_reflects_it() {
         for day in [15, 16] {
             assert_eq!(
@@ -86,7 +118,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn close_fetched_on_or_before_a_split_is_pre_split() {
         for day in [15, 12] {
             assert_eq!(
@@ -97,7 +128,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn restating_source_fetched_after_a_split_reflects_it() {
         assert_eq!(
             close_price_scale(june(12), Some(june(16)), true, &two_for_one(), june(12)),
@@ -106,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn non_restating_source_fetched_after_a_split_is_unknown() {
         assert_eq!(
             close_price_scale(june(12), Some(june(16)), false, &two_for_one(), june(12)),
@@ -115,7 +144,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn unreadable_fetch_time_is_unknown_only_when_a_split_follows() {
         let steps = two_for_one();
         assert_eq!(
@@ -133,7 +161,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn carry_forward_across_a_split_divides_by_its_ratio() {
         for day in [15, 16] {
             assert_eq!(
@@ -144,7 +171,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn two_successive_splits_with_different_fetch_dates() {
         // 5 → 15 → 30. Both closes already reflect the first split.
         let ledger = [split_tx(1, "2026-06-08", 10), split_tx(2, "2026-06-15", 15)];
@@ -160,7 +186,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn split_on_the_first_reporting_day() {
         let opening = june(15).pred_opt().unwrap();
         for (fetched, scale) in [(12, dec!(1)), (16, dec!(2))] {
@@ -172,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn reverse_split_and_odd_ratio_give_exact_decimals() {
         // The ratio comes from a later holding of ten, while only five
         // shares were held on the valuation date.
@@ -188,7 +212,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn split_while_nothing_was_held_has_no_ratio() {
         let ledger = [split_tx(1, "2026-06-15", 7)];
         let steps: Vec<_> = split_steps(&ledger, 0).collect();

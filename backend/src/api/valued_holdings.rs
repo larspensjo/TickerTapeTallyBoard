@@ -5,12 +5,11 @@ use rust_decimal::Decimal;
 use sqlx::sqlite::SqlitePool;
 
 use crate::api::error::ApiError;
-use crate::api::valuation::load_valuation_inputs;
+use crate::api::valuation::load_position_inputs;
 use crate::db::{instruments, transactions};
 use crate::domain::{
-    derive_position, value_position, Availability, ConvictionLevel, ConvictionTargetInput,
-    FxSnapshot, LedgerTransaction, MarketValueState, Position, PriceSnapshot, ValuationReason,
-    ValuedHolding,
+    derive_position, split_steps, Availability, ConvictionLevel, ConvictionTargetInput, FxSnapshot,
+    LedgerTransaction, MarketValueState, Position, PriceSnapshot, ValuationReason, ValuedHolding,
 };
 
 #[derive(Debug)]
@@ -20,6 +19,8 @@ pub(crate) struct ValuedOpenHolding {
     pub(crate) ledger: Vec<LedgerTransaction>,
     pub(crate) conviction: ConvictionLevel,
     pub(crate) valuation: Option<ValuedHolding>,
+    /// Latest native close expressed per ledger share, independent of FX.
+    pub(crate) price_per_share: Option<Decimal>,
 }
 
 impl ValuedOpenHolding {
@@ -59,8 +60,8 @@ impl ValuedOpenHolding {
     }
 
     pub(crate) fn has_positive_price(&self) -> bool {
-        self.latest_price_snapshot()
-            .is_some_and(|snapshot| snapshot.close > Decimal::ZERO)
+        self.price_per_share
+            .is_some_and(|price| price > Decimal::ZERO)
     }
 }
 
@@ -89,19 +90,14 @@ pub async fn load_valued_holdings(
                 instrument.id
             ))
         })?;
-        let valuation_inputs = load_valuation_inputs(pool, instrument, valuation_date).await?;
-        let valuation = if valuation_inputs.has_price_coverage {
-            Some(value_position(
-                &position,
-                &instrument.currency,
-                valuation_date,
-                valuation_inputs.latest_price,
-                valuation_inputs.previous_price,
-                valuation_inputs.latest_fx,
-                valuation_inputs.previous_fx,
-            ))
+        let steps: Vec<_> = split_steps(&ledger, 0).collect();
+        let inputs = load_position_inputs(pool, instrument, valuation_date, &steps, true).await?;
+        let (valuation, price_per_share) = if inputs.has_price_coverage {
+            let (valuation, price) =
+                inputs.value(&position, &instrument.currency, valuation_date, &steps);
+            (Some(valuation), price)
         } else {
-            None
+            (None, None)
         };
 
         let conviction = ConvictionLevel::from_db_str(&instrument.conviction).ok_or_else(|| {
@@ -117,6 +113,7 @@ pub async fn load_valued_holdings(
             ledger,
             conviction,
             valuation,
+            price_per_share,
         });
     }
 

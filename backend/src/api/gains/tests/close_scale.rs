@@ -15,7 +15,6 @@ async fn gains(state: &AppState, start: u32, end: u32) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the date-aware price scale"]
 async fn post_period_split_with_a_close_fetched_before_it() {
     let state = split::state().await;
     let holding = Holding::buy(&state, "ZZPOST", "10", Yahoo).await;
@@ -29,7 +28,6 @@ async fn post_period_split_with_a_close_fetched_before_it() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the date-aware price scale"]
 async fn in_period_split_with_a_stale_opening_close() {
     let (state, holding) = split::before_refresh().await;
     holding.close(&state, 16, 51, AFTER).await;
@@ -42,7 +40,6 @@ async fn in_period_split_with_a_stale_opening_close() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the date-aware price scale"]
 async fn split_on_the_first_reporting_day() {
     for (fetched_at, opening) in [(AFTER, 50), (BEFORE, 100)] {
         let state = split::state().await;
@@ -60,7 +57,6 @@ async fn split_on_the_first_reporting_day() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the date-aware price scale"]
 async fn unknown_scale_excludes_the_row_with_a_reason() {
     let state = split::state().await;
     let unknown = Holding::buy(&state, "ZZUNKNOWN", "10", Yahoo).await;
@@ -86,5 +82,33 @@ async fn unknown_scale_excludes_the_row_with_a_reason() {
         &row(unknown.id)["market_value_base"],
         &["split_scale_unknown"],
     );
+    assert_available(&row(known.id)["market_value_base"], "70.00");
+}
+
+#[tokio::test]
+async fn unknown_opening_scale_excludes_the_row_from_period_totals() {
+    let state = split::state().await;
+    let unknown = Holding::buy(&state, "ZZOPENUNKNOWN", "10", Yahoo).await;
+    let known = Holding::buy(&state, "ZZOPENKNOWN", "10", Yahoo).await;
+    unknown.split(&state).await;
+    let opening = unknown.close(&state, 12, 12, BEFORE).await;
+    unknown.close(&state, 16, 6, AFTER).await;
+    known.close(&state, 12, 12, BEFORE).await;
+    known.close(&state, 16, 14, AFTER).await;
+    let update = sqlx::query("UPDATE prices SET fetched_at = 'unreadable' WHERE id = ?")
+        .bind(opening)
+        .execute(&state.pool)
+        .await
+        .expect("corrupt only the split holding's opening close");
+    assert_eq!(update.rows_affected(), 1);
+
+    // The June 15 split follows the opening close, so its unreadable fetch
+    // time leaves the opening scale unknown. The end close is post-split.
+    let body = gains(&state, 13, 16).await;
+    assert_eq!(body["totals"]["excluded_rows"], 1);
+    assert_available(&body["totals"]["total_return_base"], "10.00");
+    let rows = body["rows"].as_array().expect("gains rows");
+    let row = |id: i64| rows.iter().find(|r| r["instrument"]["id"] == id).unwrap();
+    assert_available(&row(unknown.id)["market_value_base"], "60.00");
     assert_available(&row(known.id)["market_value_base"], "70.00");
 }

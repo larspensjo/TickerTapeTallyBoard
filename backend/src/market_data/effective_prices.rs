@@ -4,8 +4,8 @@ use sqlx::sqlite::SqlitePool;
 use crate::{
     db::{prices, provider_symbols, RepoError},
     domain::{
-        pick_latest_on_or_before_by_date, pick_previous_before, resolve_price_series,
-        PriceCandidate, ProviderCode,
+        pick_latest_on_or_before_by_date, resolve_series_by_date, PriceCandidate, ProviderCode,
+        SplitStep, ValuationPrice,
     },
     providers::{MarketDataProvider, PRICE_PROVIDER_PRECEDENCE},
 };
@@ -42,6 +42,53 @@ pub async fn has_price_coverage(pool: &SqlitePool, instrument_id: i64) -> Result
     Ok(!enabled_price_sources(pool, instrument_id).await?.is_empty())
 }
 
+/// Keep provenance attached to the winning row until the ledger tells us
+/// whether its fetch date matters. Quarter closes have a separate, eager read.
+pub(crate) struct ValuationClose {
+    pub candidate: PriceCandidate,
+    provider: MarketDataProvider,
+    fetched_at: String,
+    instrument_id: i64,
+    row_id: i64,
+}
+
+impl ValuationClose {
+    fn new((row, candidate): (prices::PriceRow, PriceCandidate)) -> Self {
+        Self {
+            candidate,
+            provider: row.provider,
+            fetched_at: row.fetched_at,
+            instrument_id: row.instrument_id,
+            row_id: row.id,
+        }
+    }
+
+    pub(crate) fn into_price(self, steps: &[SplitStep]) -> ValuationPrice {
+        let fetched_on = steps
+            .iter()
+            .find(|step| step.date > self.candidate.date)
+            .and_then(|step| self.fetch_date(step.date));
+        ValuationPrice {
+            candidate: self.candidate,
+            fetched_on,
+            restates_history: self.provider.restates_history_for_valuation(),
+        }
+    }
+
+    fn fetch_date(&self, split_date: NaiveDate) -> Option<NaiveDate> {
+        match DateTime::parse_from_rfc3339(&self.fetched_at) {
+            Ok(time) => Some(time.with_timezone(&Utc).date_naive()),
+            Err(error) => {
+                crate::engine_warn!(
+                    "unreadable price fetch time instrument_id={} row_id={} close_date={} provider={} split_date={split_date} error={error}",
+                    self.instrument_id, self.row_id, self.candidate.date, self.provider
+                );
+                None
+            }
+        }
+    }
+}
+
 pub async fn effective_series(
     pool: &SqlitePool,
     instrument_id: i64,
@@ -49,20 +96,36 @@ pub async fn effective_series(
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
 ) -> Result<Vec<PriceCandidate>, RepoError> {
+    Ok(
+        valuation_series(pool, instrument_id, instrument_currency, from, to)
+            .await?
+            .into_iter()
+            .map(|close| close.candidate)
+            .collect(),
+    )
+}
+
+pub(crate) async fn valuation_series(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    instrument_currency: &str,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> Result<Vec<ValuationClose>, RepoError> {
     let sources = enabled_price_sources(pool, instrument_id).await?;
-    let mut series = Vec::with_capacity(sources.len());
+    let mut candidates = Vec::new();
     for source in &sources {
         let rows =
             prices::list_for_instrument_in_range(pool, instrument_id, source.provider, from, to)
                 .await?;
-        series.push(
-            rows.into_iter()
-                .map(|row| price_candidate(instrument_id, Some(instrument_currency), &row))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        for row in rows {
+            let candidate = price_candidate(instrument_id, Some(instrument_currency), &row)?;
+            candidates.push(ValuationClose::new((row, candidate)));
+        }
     }
-    let slices: Vec<&[PriceCandidate]> = series.iter().map(Vec::as_slice).collect();
-    Ok(resolve_price_series(&slices))
+    Ok(resolve_series_by_date(candidates, |close| {
+        close.candidate.date
+    }))
 }
 
 pub async fn effective_latest_on_or_before(
@@ -70,12 +133,22 @@ pub async fn effective_latest_on_or_before(
     instrument_id: i64,
     date: NaiveDate,
 ) -> Result<Option<PriceCandidate>, RepoError> {
+    Ok(valuation_on_or_before(pool, instrument_id, date)
+        .await?
+        .map(|close| close.candidate))
+}
+
+pub(crate) async fn valuation_on_or_before(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    date: NaiveDate,
+) -> Result<Option<ValuationClose>, RepoError> {
     let sources = enabled_price_sources(pool, instrument_id).await?;
     Ok(winning_close(pool, instrument_id, date, &sources, |row| {
         price_candidate(instrument_id, None, row)
     })
     .await?
-    .map(|(_, candidate)| candidate))
+    .map(ValuationClose::new))
 }
 
 pub(crate) struct QuarterClose {
@@ -142,17 +215,30 @@ pub async fn effective_previous_before(
     instrument_id: i64,
     before_date: NaiveDate,
 ) -> Result<Option<PriceCandidate>, RepoError> {
+    Ok(valuation_before(pool, instrument_id, before_date)
+        .await?
+        .map(|close| close.candidate))
+}
+
+/// Strictly before either the period start or the latest observation.
+pub(crate) async fn valuation_before(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    before_date: NaiveDate,
+) -> Result<Option<ValuationClose>, RepoError> {
     let sources = enabled_price_sources(pool, instrument_id).await?;
     let mut candidates = Vec::with_capacity(sources.len());
     for source in &sources {
-        let candidate =
-            prices::find_previous_before(pool, instrument_id, source.provider, before_date)
-                .await?
-                .map(|row| price_candidate(instrument_id, None, &row))
-                .transpose()?;
-        candidates.push(candidate);
+        if let Some(row) =
+            prices::find_previous_before(pool, instrument_id, source.provider, before_date).await?
+        {
+            let candidate = price_candidate(instrument_id, None, &row)?;
+            candidates.push(ValuationClose::new((row, candidate)));
+        }
     }
-    Ok(pick_previous_before(&candidates))
+    Ok(pick_latest_on_or_before_by_date(candidates, |close| {
+        close.candidate.date
+    }))
 }
 
 fn price_candidate(

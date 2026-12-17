@@ -50,8 +50,8 @@ pub fn value_position(
         position,
         native_currency,
         valuation_date,
-        (latest_price, Decimal::ONE),
-        (previous_price, Decimal::ONE),
+        (latest_price, Some(Decimal::ONE)),
+        (previous_price, Some(Decimal::ONE)),
         latest_fx,
         previous_fx,
     )
@@ -61,8 +61,8 @@ pub(crate) fn value_position_with_scale(
     position: &Position,
     native_currency: &str,
     valuation_date: NaiveDate,
-    latest: (Option<PriceCandidate>, Decimal),
-    previous: (Option<PriceCandidate>, Decimal),
+    latest: (Option<PriceCandidate>, Option<Decimal>),
+    previous: (Option<PriceCandidate>, Option<Decimal>),
     latest_fx: Option<FxCandidate>,
     previous_fx: Option<FxCandidate>,
 ) -> ValuedHolding {
@@ -73,8 +73,9 @@ pub(crate) fn value_position_with_scale(
 
     let (latest_price, latest_scale) = latest;
     let (previous_price, previous_scale) = previous;
-    let latest_quantity = valuation_quantity(position.quantity, latest_scale);
-    let previous_quantity = valuation_quantity(position.quantity, previous_scale);
+    let latest_quantity = latest_scale.map(|scale| valuation_quantity(position.quantity, scale));
+    let previous_quantity =
+        previous_scale.map(|scale| valuation_quantity(position.quantity, scale));
 
     let latest_price = match latest_price {
         Some(candidate) => {
@@ -108,9 +109,10 @@ pub(crate) fn value_position_with_scale(
         previous_fx,
     );
 
-    let market_value_native = match latest_price.as_ref() {
-        Some(price) => Availability::available(price.close * latest_quantity),
-        None => Availability::unavailable(ValuationReason::MissingPrice),
+    let market_value_native = match (latest_price.as_ref(), latest_quantity) {
+        (Some(price), Some(quantity)) => Availability::available(price.close * quantity),
+        (Some(_), None) => Availability::unavailable(ValuationReason::SplitScaleUnknown),
+        (None, _) => Availability::unavailable(ValuationReason::MissingPrice),
     };
 
     let Attribution {
@@ -225,8 +227,8 @@ mod tests {
             &pos,
             "SEK",
             d(2026, 6, 16),
-            (Some(price(d(2026, 6, 16), dec!(6), "SEK")), dec!(2)),
-            (Some(price(d(2026, 6, 15), dec!(10), "SEK")), dec!(1)),
+            (Some(price(d(2026, 6, 16), dec!(6), "SEK")), Some(dec!(2))),
+            (Some(price(d(2026, 6, 15), dec!(10), "SEK")), Some(dec!(1))),
             None,
             None,
         );

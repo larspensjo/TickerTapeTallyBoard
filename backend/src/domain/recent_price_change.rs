@@ -140,6 +140,7 @@ pub fn recent_price_change(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PriceVersusAverageReason {
     MissingLatestClose,
+    SplitScaleUnknown,
     PriceCurrencyMismatch,
     ZeroAverageCost,
 }
@@ -148,6 +149,7 @@ impl PriceVersusAverageReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MissingLatestClose => "missing_latest_close",
+            Self::SplitScaleUnknown => "split_scale_unknown",
             Self::PriceCurrencyMismatch => "price_currency_mismatch",
             Self::ZeroAverageCost => "zero_average_cost",
         }
@@ -165,6 +167,7 @@ pub enum PriceVersusAverage {
 
 pub fn price_versus_average(
     latest: Option<&PriceSnapshot>,
+    price_per_share: Option<Decimal>,
     instrument_currency: &str,
     average_cost_native: Option<Decimal>,
 ) -> PriceVersusAverage {
@@ -176,12 +179,15 @@ pub fn price_versus_average(
     if !latest.currency.eq_ignore_ascii_case(instrument_currency) {
         return unavailable(PriceCurrencyMismatch);
     }
+    let Some(price) = price_per_share else {
+        return unavailable(SplitScaleUnknown);
+    };
     let Some(average) = average_cost_native.filter(|average| !average.is_zero()) else {
         return unavailable(ZeroAverageCost);
     };
     PriceVersusAverage::Available {
-        percent: (latest.close - average) / average * Decimal::from(100),
-        below_average: latest.close < average,
+        percent: (price - average) / average * Decimal::from(100),
+        below_average: price < average,
     }
 }
 
@@ -405,7 +411,12 @@ mod tests {
             (dec!(110), false, dec!(10)),
         ] {
             assert_eq!(
-                price_versus_average(Some(&snapshot("2026-10-15", close)), "SEK", Some(dec!(100))),
+                price_versus_average(
+                    Some(&snapshot("2026-10-15", close)),
+                    Some(close),
+                    "SEK",
+                    Some(dec!(100))
+                ),
                 PriceVersusAverage::Available {
                     percent,
                     below_average: below
@@ -415,6 +426,7 @@ mod tests {
         let average = dec!(100.00000001);
         let comparison = price_versus_average(
             Some(&snapshot("2026-10-15", dec!(100))),
+            Some(dec!(100)),
             "SEK",
             Some(average),
         );
@@ -434,17 +446,22 @@ mod tests {
     fn average_comparison_validates_latest_currency_and_nonzero_average_in_order() {
         use PriceVersusAverageReason::*;
         assert_eq!(
-            price_versus_average(None, "SEK", None),
+            price_versus_average(None, None, "SEK", None),
             PriceVersusAverage::Unavailable(vec![MissingLatestClose])
         );
         let latest = snapshot("2026-10-15", dec!(100));
         assert_eq!(
-            price_versus_average(Some(&latest), "USD", Some(Decimal::ZERO)),
+            price_versus_average(
+                Some(&latest),
+                Some(latest.close),
+                "USD",
+                Some(Decimal::ZERO)
+            ),
             PriceVersusAverage::Unavailable(vec![PriceCurrencyMismatch])
         );
         for average in [Some(Decimal::ZERO), None] {
             assert_eq!(
-                price_versus_average(Some(&latest), "SEK", average),
+                price_versus_average(Some(&latest), Some(latest.close), "SEK", average),
                 PriceVersusAverage::Unavailable(vec![ZeroAverageCost])
             );
         }

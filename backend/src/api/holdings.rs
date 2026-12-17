@@ -744,7 +744,30 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the date-aware price scale"]
+    async fn split_fetch_dates_use_utc_and_a_bad_previous_scale_only_blocks_day_change() {
+        let (state, holding) = split::before_refresh().await;
+        // Already June 16 locally, still the split day in UTC.
+        holding
+            .close(&state, 12, 100, "2026-06-16T00:30:00+02:00")
+            .await;
+        let holdings = holdings_by_symbol(&state).await;
+        assert_eq!(
+            holdings["ZZCARRY"]["valuation"]["market_value_base"]["value"],
+            "500.00"
+        );
+
+        holding.close(&state, 12, 100, "invalid").await;
+        holding.close(&state, 16, 51, "invalid").await;
+        let holdings = holdings_by_symbol(&state).await;
+        let valuation = &holdings["ZZCARRY"]["valuation"];
+        assert_eq!(valuation["market_value_base"]["value"], "510.00");
+        assert_eq!(
+            valuation["day_change_base"],
+            json!({"status":"unavailable","reasons":["split_scale_unknown"]})
+        );
+    }
+
+    #[tokio::test]
     async fn nasdaq_nordic_close_fetched_after_a_split_is_valued_as_adjusted() {
         use crate::providers::MarketDataProvider::NasdaqNordic;
 
@@ -770,7 +793,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the date-aware price scale"]
     async fn holdings_value_a_new_split_before_the_next_refresh() {
         let (state, _) = split::before_refresh().await;
         let holdings = holdings_by_symbol(&state).await;
@@ -783,7 +805,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the date-aware price scale"]
     async fn day_change_across_a_split_uses_one_scale() {
         let (state, holding) = split::before_refresh().await;
         // Five shares at 100 become ten at 50. Only the move to 51 earns money.

@@ -1,7 +1,5 @@
-use super::performance::split_factor;
-use super::{
-    derive_position, FxCandidate, LedgerError, LedgerTransaction, PriceCandidate, TransactionKind,
-};
+use super::price_scale::{split_steps, valuation_quantity, ValuationPrice};
+use super::{derive_position, FxCandidate, LedgerError, LedgerTransaction, TransactionKind};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
@@ -10,7 +8,7 @@ use std::collections::BTreeSet;
 pub struct ValueHistoryInstrument {
     pub native_currency: String,
     pub ledger: Vec<LedgerTransaction>,
-    pub prices: Vec<PriceCandidate>,
+    pub prices: Vec<ValuationPrice>,
     pub fx_rates: Vec<FxCandidate>,
 }
 
@@ -97,10 +95,9 @@ fn invested_cash_flows(
 ///
 /// The date spine starts at the first Buy and includes every supplied price or
 /// FX date in the optional window. For each date, open positions are derived
-/// from ledger rows up to that date, future splits are applied so historic
-/// quantities line up with split-adjusted price history, and the latest price
-/// and FX rows on or before the date are carried forward. Instruments missing
-/// either input are counted as excluded; dates where every open position is
+/// from ledger rows through that date and valued on the scale of the latest
+/// close on or before it. FX is carried forward independently. Instruments
+/// missing a close, scale or rate are excluded; dates where every position is
 /// excluded are omitted so the chart never shows a spurious zero portfolio
 /// value. Non-SEK FX rows must be for `native_currency -> SEK`; mismatched rows
 /// are ignored to keep this pure helper safe even if callers forget to prefilter.
@@ -126,13 +123,17 @@ pub fn build_value_history(
     let mut spine: BTreeSet<NaiveDate> = BTreeSet::new();
     for inst in instruments {
         for price in &inst.prices {
-            spine.insert(price.date);
+            spine.insert(price.candidate.date);
         }
         for fx in &inst.fx_rates {
             spine.insert(fx.date);
         }
     }
 
+    let series: Vec<_> = instruments
+        .iter()
+        .map(|inst| (inst, split_steps(&inst.ledger, 0).collect::<Vec<_>>()))
+        .collect();
     let mut points = Vec::new();
     for date in spine {
         if date < first_buy {
@@ -146,7 +147,7 @@ pub fn build_value_history(
         let mut included_count = 0usize;
         let mut excluded_count = 0usize;
 
-        for inst in instruments {
+        for (inst, steps) in &series {
             let active: Vec<LedgerTransaction> = inst
                 .ledger
                 .iter()
@@ -158,22 +159,17 @@ pub fn build_value_history(
                 continue;
             }
 
-            let future: Vec<LedgerTransaction> = inst
-                .ledger
-                .iter()
-                .filter(|tx| tx.trade_date > date)
-                .cloned()
-                .collect();
-            let factor = split_factor(&future, position.quantity)?;
-            let adjusted_qty = Decimal::from(position.quantity) * factor;
-
-            let close = inst
+            let native_value = inst
                 .prices
                 .iter()
                 .rfind(|price| {
-                    price.date <= date && price.currency.eq_ignore_ascii_case(&inst.native_currency)
+                    let close = &price.candidate;
+                    close.date <= date && close.currency.eq_ignore_ascii_case(&inst.native_currency)
                 })
-                .map(|price| price.close);
+                .and_then(|price| {
+                    let scale = price.scale(steps, date)?;
+                    Some(valuation_quantity(position.quantity, scale) * price.candidate.close)
+                });
 
             let rate = if inst.native_currency.eq_ignore_ascii_case("SEK") {
                 Some(Decimal::ONE)
@@ -188,9 +184,9 @@ pub fn build_value_history(
                     .map(|fx| fx.rate)
             };
 
-            match (close, rate) {
-                (Some(close), Some(rate)) => {
-                    value_base += adjusted_qty * close * rate;
+            match (native_value, rate) {
+                (Some(value), Some(rate)) => {
+                    value_base += value * rate;
                     included_count += 1;
                 }
                 _ => excluded_count += 1,
@@ -225,7 +221,8 @@ pub fn build_value_history(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_value_history, FxCandidate, PriceCandidate, ValueHistoryInstrument};
+    use super::{build_value_history, FxCandidate, ValuationPrice, ValueHistoryInstrument};
+    use crate::domain::PriceCandidate;
     use crate::domain::{LedgerTransaction, ProviderCode, TransactionKind};
     use chrono::NaiveDate;
     use rust_decimal::Decimal;
@@ -268,12 +265,16 @@ mod tests {
         }
     }
 
-    fn price(date: NaiveDate, close: Decimal, currency: &str) -> PriceCandidate {
-        PriceCandidate {
-            date,
-            close,
-            currency: currency.to_owned(),
-            source: ProviderCode::new("PRIMARY"),
+    fn price(date: NaiveDate, close: Decimal, currency: &str) -> ValuationPrice {
+        ValuationPrice {
+            candidate: PriceCandidate {
+                date,
+                close,
+                currency: currency.to_owned(),
+                source: ProviderCode::new("PRIMARY"),
+            },
+            fetched_on: Some(d(2026, 2, 1)),
+            restates_history: true,
         }
     }
 
@@ -289,7 +290,7 @@ mod tests {
     fn vh_instrument(
         currency: &str,
         ledger: Vec<LedgerTransaction>,
-        prices: Vec<PriceCandidate>,
+        prices: Vec<ValuationPrice>,
         fx_rates: Vec<FxCandidate>,
     ) -> ValueHistoryInstrument {
         ValueHistoryInstrument {

@@ -228,7 +228,6 @@ async fn seed_writes_readable_ledgers_and_market_data() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the date-aware price scale"]
 async fn demo_split_holding_is_valued_on_one_scale() {
     let data = fixed_dataset();
     let state = crate::state::AppState::for_tests()

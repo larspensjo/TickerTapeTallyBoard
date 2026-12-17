@@ -183,10 +183,10 @@ fn assemble_candidates(
         };
 
         let (price_base, price_freshness, fx_freshness) = {
-            holding.valuation.as_ref().ok_or_else(|| {
+            let price_per_share = holding.price_per_share.ok_or_else(|| {
                 log_internal_inconsistency(
                     &holding,
-                    "candidate had eligible pool membership without valuation",
+                    "candidate had eligible pool membership without a price per ledger share",
                 )
             })?;
             let price_snapshot = holding.latest_price_snapshot().ok_or_else(|| {
@@ -203,7 +203,7 @@ fn assemble_candidates(
             })?;
 
             (
-                price_snapshot.close * fx_snapshot.rate,
+                price_per_share * fx_snapshot.rate,
                 price_snapshot.freshness,
                 fx_snapshot.freshness,
             )
@@ -399,7 +399,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fixed by the date-aware price scale"]
     async fn rebalance_sizes_purchases_on_the_current_share_scale() {
         let (state, holding) = crate::api::test_support::split::before_refresh().await;
         set_conviction(&state, holding.id, "Medium").await;

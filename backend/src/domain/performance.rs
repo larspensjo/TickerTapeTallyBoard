@@ -7,7 +7,7 @@ pub use super::holding_period_return::{
 };
 pub use super::period_amounts::{compute_period_amounts, PeriodAmounts};
 use super::position::{derive_position, Position};
-use super::price_scale::{latest_price_scale, split_steps, SplitStep};
+use super::price_scale::{split_steps, SplitStep, ValuationPrice};
 use super::transaction::{LedgerError, LedgerTransaction};
 
 pub struct PeriodLedger {
@@ -16,22 +16,17 @@ pub struct PeriodLedger {
     pub start_position: Position,
     pub period_transactions: Vec<LedgerTransaction>,
     pub end_position: Position,
-    split_steps: Vec<SplitStep>,
+    pub(crate) split_steps: Vec<SplitStep>,
 }
 
 impl PeriodLedger {
-    pub(super) fn opening_price_scale(&self) -> Decimal {
-        let opening = self
-            .split_steps
-            .partition_point(|step| step.date < self.start_date);
-        latest_price_scale(self.split_steps[opening..].iter().copied())
+    pub(super) fn opening_price_scale(&self, price: &ValuationPrice) -> Option<Decimal> {
+        let opening_date = self.start_date.pred_opt()?;
+        price.scale(&self.split_steps, opening_date)
     }
 
-    pub(crate) fn end_price_scale(&self) -> Decimal {
-        let end = self
-            .split_steps
-            .partition_point(|step| step.date <= self.end_date);
-        latest_price_scale(self.split_steps[end..].iter().copied())
+    pub(super) fn end_price_scale(&self, price: &ValuationPrice) -> Option<Decimal> {
+        price.scale(&self.split_steps, self.end_date)
     }
 }
 
@@ -82,7 +77,7 @@ pub(crate) fn split_factor(
     transactions: &[LedgerTransaction],
     opening_qty: i64,
 ) -> Result<Decimal, LedgerError> {
-    Ok(latest_price_scale(split_steps(transactions, opening_qty)))
+    Ok(split_steps(transactions, opening_qty).fold(Decimal::ONE, |scale, step| scale * step.ratio))
 }
 
 #[cfg(test)]
@@ -91,6 +86,19 @@ mod tests {
     use super::super::transaction::TransactionKind;
     use super::*;
     use rust_decimal_macros::dec;
+
+    fn adjusted_close(day: &str) -> ValuationPrice {
+        ValuationPrice {
+            candidate: crate::domain::PriceCandidate {
+                date: date(day),
+                close: Decimal::ONE,
+                currency: "SEK".into(),
+                source: crate::domain::ProviderCode::new("PRIMARY"),
+            },
+            fetched_on: Some(date("2026-08-03")),
+            restates_history: true,
+        }
+    }
 
     fn buy(id: i64, d: &str, qty: i64) -> LedgerTransaction {
         LedgerTransaction {
@@ -140,8 +148,15 @@ mod tests {
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
         assert_eq!(p.start_position.quantity, 100);
         assert_eq!(p.end_position.quantity, 200);
-        assert_eq!(p.opening_price_scale(), dec!(2));
-        assert_eq!(p.end_price_scale(), dec!(1));
+        assert_eq!(
+            p.opening_price_scale(&adjusted_close("2026-05-29"))
+                .unwrap(),
+            dec!(2)
+        );
+        assert_eq!(
+            p.end_price_scale(&adjusted_close("2026-06-30")).unwrap(),
+            dec!(1)
+        );
     }
 
     #[test]
@@ -151,8 +166,15 @@ mod tests {
         let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-08-01", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
         assert_eq!(p.end_position.quantity, 100);
-        assert_eq!(p.opening_price_scale(), dec!(2));
-        assert_eq!(p.end_price_scale(), dec!(2));
+        assert_eq!(
+            p.opening_price_scale(&adjusted_close("2026-05-29"))
+                .unwrap(),
+            dec!(2)
+        );
+        assert_eq!(
+            p.end_price_scale(&adjusted_close("2026-06-30")).unwrap(),
+            dec!(2)
+        );
     }
 
     #[test]
@@ -161,8 +183,15 @@ mod tests {
         let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-03-01", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
         assert_eq!(p.start_position.quantity, 200);
-        assert_eq!(p.opening_price_scale(), dec!(1));
-        assert_eq!(p.end_price_scale(), dec!(1));
+        assert_eq!(
+            p.opening_price_scale(&adjusted_close("2026-05-29"))
+                .unwrap(),
+            dec!(1)
+        );
+        assert_eq!(
+            p.end_price_scale(&adjusted_close("2026-06-30")).unwrap(),
+            dec!(1)
+        );
     }
 
     #[test]
@@ -170,14 +199,25 @@ mod tests {
         let txs = vec![buy(1, "2026-01-01", 100), split_tx(2, "2026-06-30", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
         assert_eq!(p.end_position.quantity, 200);
-        assert_eq!(p.end_price_scale(), dec!(1));
-        assert_eq!(p.opening_price_scale(), dec!(2));
+        assert_eq!(
+            p.end_price_scale(&adjusted_close("2026-06-30")).unwrap(),
+            dec!(1)
+        );
+        assert_eq!(
+            p.opening_price_scale(&adjusted_close("2026-05-29"))
+                .unwrap(),
+            dec!(2)
+        );
     }
 
     #[test]
     fn split_after_an_in_period_buy_uses_the_running_quantity() {
         let txs = vec![buy(1, "2026-06-05", 100), split_tx(2, "2026-06-15", 100)];
         let p = reconstruct_period(&txs, date("2026-06-01"), date("2026-06-30")).unwrap();
-        assert_eq!(p.opening_price_scale(), dec!(2));
+        assert_eq!(
+            p.opening_price_scale(&adjusted_close("2026-05-29"))
+                .unwrap(),
+            dec!(2)
+        );
     }
 }

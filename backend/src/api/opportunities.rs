@@ -207,27 +207,31 @@ fn build_opportunity_row(
         )
     })?;
     let end = holding.latest_price_snapshot();
-    let (price_vs_average_percent, below_average) =
-        match price_versus_average(end, &holding.instrument.currency, Some(average)) {
-            PriceVersusAverage::Available {
-                percent,
-                below_average,
-            } => (
-                AvailabilityResponse::Available {
-                    value: money_string(percent),
-                },
-                Some(below_average),
-            ),
-            PriceVersusAverage::Unavailable(reasons) => (
-                AvailabilityResponse::Unavailable {
-                    reasons: reasons
-                        .into_iter()
-                        .map(|reason| reason.as_str().to_owned())
-                        .collect(),
-                },
-                None,
-            ),
-        };
+    let (price_vs_average_percent, below_average) = match price_versus_average(
+        end,
+        holding.price_per_share,
+        &holding.instrument.currency,
+        Some(average),
+    ) {
+        PriceVersusAverage::Available {
+            percent,
+            below_average,
+        } => (
+            AvailabilityResponse::Available {
+                value: money_string(percent),
+            },
+            Some(below_average),
+        ),
+        PriceVersusAverage::Unavailable(reasons) => (
+            AvailabilityResponse::Unavailable {
+                reasons: reasons
+                    .into_iter()
+                    .map(|reason| reason.as_str().to_owned())
+                    .collect(),
+            },
+            None,
+        ),
+    };
     let unrealized_gain_percent = match &holding.valuation {
         Some(valuation) => {
             serialize_availability(&valuation.unrealized_gain_percent, gain_percent_string)

@@ -49,7 +49,7 @@ impl MarketDataProvider {
     }
 
     pub fn restates_history_for_valuation(self) -> bool {
-        unimplemented!("identify providers that restate historical closes for valuation")
+        matches!(self, Self::Yahoo | Self::NasdaqNordic)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -572,7 +572,6 @@ mod tests {
     use rust_decimal_macros::dec;
 
     #[test]
-    #[ignore = "fixed by the date-aware price scale"]
     fn valuation_sources_restate_history() {
         use MarketDataProvider::{Manual, NasdaqNordic, TwelveData, Yahoo};
 

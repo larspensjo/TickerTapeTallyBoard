@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 
 use crate::api::error::ApiError;
 use crate::api::valuation::{
-    load_period_inputs, load_valuation_inputs, money_string, serialize_availability,
+    load_opening_inputs, load_position_inputs, money_string, serialize_availability,
     AvailabilityResponse, BASE_CURRENCY,
 };
 use crate::db::{instruments, transactions};
 use crate::domain::{
     compute_period_amounts, derive_position_performance, one_day_source_mismatch,
-    period_cash_flows, period_income, reconstruct_period, summarize_holdings,
-    value_position_with_scale, Availability, PeriodAmounts, ValuationReason,
+    period_cash_flows, period_income, reconstruct_period, summarize_holdings, Availability,
+    PeriodAmounts, ValuationReason,
 };
 use crate::state::AppState;
 
@@ -125,37 +125,54 @@ pub async fn list(
             || !period.period_transactions.is_empty()
             || period.end_position.quantity > 0;
         let performance_start_date = has_period_exposure.then_some(report_start_date);
-        let row_income_base = if has_period_exposure {
-            let period_inputs =
-                load_period_inputs(&state.pool, instrument, Some(report_start_date), end_date)
+        let (row_income_base, valued_holding) = if has_period_exposure {
+            let open = performance.position.quantity > 0;
+            let end =
+                load_position_inputs(&state.pool, instrument, end_date, &period.split_steps, open)
                     .await?;
+            let (start_price, start_fx) = load_opening_inputs(
+                &state.pool,
+                instrument,
+                report_start_date,
+                &period.split_steps,
+            )
+            .await?;
             let is_sek = instrument.currency.eq_ignore_ascii_case(BASE_CURRENCY);
 
             let period_amounts = if one_day_source_mismatch(
                 &period,
-                period_inputs.start_price.as_ref(),
-                period_inputs.end_price.as_ref(),
+                start_price.as_ref().map(|price| &price.candidate),
+                end.latest_price.as_ref().map(|price| &price.candidate),
             ) {
                 PeriodAmounts::unavailable(vec![ValuationReason::PreviousCloseSourceMismatch])
             } else {
                 compute_period_amounts(
                     &period,
-                    period_inputs.start_price.map(|price| price.close),
-                    period_inputs.end_price.map(|price| price.close),
-                    period_inputs.start_fx.map(|fx| fx.rate),
-                    period_inputs.end_fx.map(|fx| fx.rate),
+                    start_price.as_ref(),
+                    end.latest_price.as_ref(),
+                    start_fx.map(|fx| fx.rate),
+                    end.latest_fx.as_ref().map(|fx| fx.rate),
                     is_sek,
                 )
             };
             let cash_flows = period_cash_flows(&period, is_sek);
 
             perf_accum.add(&period_amounts, &cash_flows);
-            period_income(&period, is_sek)
+            let valued = open.then(|| {
+                end.value(
+                    &performance.position,
+                    &instrument.currency,
+                    end_date,
+                    &period.split_steps,
+                )
+                .0
+            });
+            (period_income(&period, is_sek), valued)
         } else {
-            Availability::Available(Decimal::ZERO)
+            (Availability::Available(Decimal::ZERO), None)
         };
 
-        if performance.position.quantity == 0 {
+        let Some(valued_holding) = valued_holding else {
             portfolio_waterfall_accum.add_closed(
                 &performance.realized,
                 performance.brokerage_total_base,
@@ -172,20 +189,7 @@ pub async fn list(
                 )?);
             }
             continue;
-        }
-
-        let valuation_inputs = load_valuation_inputs(&state.pool, instrument, end_date).await?;
-
-        let close_scale = period.end_price_scale();
-        let valued_holding = value_position_with_scale(
-            &performance.position,
-            &instrument.currency,
-            end_date,
-            (valuation_inputs.latest_price, close_scale),
-            (valuation_inputs.previous_price, close_scale),
-            valuation_inputs.latest_fx,
-            valuation_inputs.previous_fx,
-        );
+        };
 
         valued_holdings.push(valued_holding.clone());
         portfolio_waterfall_accum.add_open(
