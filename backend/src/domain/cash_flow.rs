@@ -25,67 +25,14 @@ pub fn period_cash_flows(
     let mut flows = Vec::new();
     for tx in &period.period_transactions {
         match tx.kind {
-            TransactionKind::Buy => {
-                let p = match tx.price {
-                    Some(p) => p,
-                    None => {
-                        return Availability::Unavailable {
-                            reasons: vec![ValuationReason::MissingTransactionPrice {
-                                transaction_id: tx.id,
-                            }],
-                        }
-                    }
+            TransactionKind::Buy | TransactionKind::Sell => {
+                let trade = match executed_trade(tx, is_sek_instrument) {
+                    Ok(trade) => trade,
+                    Err(reason) => return Availability::unavailable(reason),
                 };
-                let f = if is_sek_instrument {
-                    Decimal::ONE
-                } else {
-                    match tx.fx_rate_to_base {
-                        Some(f) => f,
-                        None => {
-                            return Availability::Unavailable {
-                                reasons: vec![ValuationReason::MissingTransactionFx {
-                                    transaction_id: tx.id,
-                                }],
-                            }
-                        }
-                    }
-                };
-                let qty = Decimal::from(tx.quantity);
                 flows.push(CashFlow {
                     date: tx.trade_date,
-                    amount_base: qty * p * f + tx.brokerage_base,
-                });
-            }
-            TransactionKind::Sell => {
-                let p = match tx.price {
-                    Some(p) => p,
-                    None => {
-                        return Availability::Unavailable {
-                            reasons: vec![ValuationReason::MissingTransactionPrice {
-                                transaction_id: tx.id,
-                            }],
-                        }
-                    }
-                };
-                let f = if is_sek_instrument {
-                    Decimal::ONE
-                } else {
-                    match tx.fx_rate_to_base {
-                        Some(f) => f,
-                        None => {
-                            return Availability::Unavailable {
-                                reasons: vec![ValuationReason::MissingTransactionFx {
-                                    transaction_id: tx.id,
-                                }],
-                            }
-                        }
-                    }
-                };
-                let qty = Decimal::from(-tx.quantity);
-                let proceeds = qty * p * f - tx.brokerage_base;
-                flows.push(CashFlow {
-                    date: tx.trade_date,
-                    amount_base: -proceeds,
+                    amount_base: trade.net_base,
                 });
             }
             TransactionKind::Dividend => {
@@ -102,6 +49,34 @@ pub fn period_cash_flows(
         }
     }
     Availability::Available(flows)
+}
+
+pub(super) struct ExecutedTrade {
+    pub(super) gross_native: Decimal,
+    pub(super) net_base: Decimal,
+}
+
+/// Use the ledger quantity's sign so brokerage increases buy cost and reduces sell proceeds.
+pub(super) fn executed_trade(
+    tx: &LedgerTransaction,
+    is_sek_instrument: bool,
+) -> Result<ExecutedTrade, ValuationReason> {
+    let price = tx.price.ok_or(ValuationReason::MissingTransactionPrice {
+        transaction_id: tx.id,
+    })?;
+    let fx = if is_sek_instrument {
+        Decimal::ONE
+    } else {
+        tx.fx_rate_to_base
+            .ok_or(ValuationReason::MissingTransactionFx {
+                transaction_id: tx.id,
+            })?
+    };
+    let gross_native = Decimal::from(tx.quantity) * price;
+    Ok(ExecutedTrade {
+        gross_native,
+        net_base: gross_native * fx + tx.brokerage_base,
+    })
 }
 
 pub(super) fn executed_dividend_base(

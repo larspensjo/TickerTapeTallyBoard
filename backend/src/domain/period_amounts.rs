@@ -1,6 +1,6 @@
 use rust_decimal::Decimal;
 
-use super::cash_flow::executed_dividend_base;
+use super::cash_flow::{executed_dividend_base, executed_trade};
 use super::performance::PeriodLedger;
 use super::price_scale::{valuation_quantity, ValuationPrice};
 use super::transaction::TransactionKind;
@@ -10,6 +10,10 @@ use super::valuation::{Availability, PriceCandidate, ValuationReason};
 pub struct PeriodAmounts {
     pub begin_market_value_base: Availability<Decimal>,
     pub end_market_value_base: Availability<Decimal>,
+    pub bought_base: Availability<Decimal>,
+    pub sold_base: Availability<Decimal>,
+    pub brokerage_base: Availability<Decimal>,
+    pub price_effect_base: Availability<Decimal>,
     pub capital_gain_base: Availability<Decimal>,
     pub currency_gain_base: Availability<Decimal>,
     pub income_base: Availability<Decimal>,
@@ -23,6 +27,18 @@ impl PeriodAmounts {
                 reasons: reasons.clone(),
             },
             end_market_value_base: Availability::Unavailable {
+                reasons: reasons.clone(),
+            },
+            bought_base: Availability::Unavailable {
+                reasons: reasons.clone(),
+            },
+            sold_base: Availability::Unavailable {
+                reasons: reasons.clone(),
+            },
+            brokerage_base: Availability::Unavailable {
+                reasons: reasons.clone(),
+            },
+            price_effect_base: Availability::Unavailable {
                 reasons: reasons.clone(),
             },
             capital_gain_base: Availability::Unavailable {
@@ -121,68 +137,27 @@ pub fn compute_period_amounts(
     let end_mv = end_mv_native * end_fx;
 
     // Accumulate buy and sell flows at their trade rates and at constant end FX.
+    let mut bought = Decimal::ZERO;
+    let mut sold = Decimal::ZERO;
+    let mut brokerage = Decimal::ZERO;
     let mut net_flows = Decimal::ZERO;
     let mut capital_flows_at_end_fx = Decimal::ZERO;
 
     for tx in &period.period_transactions {
         match tx.kind {
-            TransactionKind::Buy => {
-                let p = match tx.price {
-                    Some(p) => p,
-                    None => {
-                        return PeriodAmounts::unavailable(vec![
-                            ValuationReason::MissingTransactionPrice {
-                                transaction_id: tx.id,
-                            },
-                        ]);
-                    }
+            TransactionKind::Buy | TransactionKind::Sell => {
+                let trade = match executed_trade(tx, is_sek_instrument) {
+                    Ok(trade) => trade,
+                    Err(reason) => return PeriodAmounts::unavailable(vec![reason]),
                 };
-                let f = if is_sek_instrument {
-                    Decimal::ONE
+                if tx.kind == TransactionKind::Buy {
+                    bought += trade.net_base;
                 } else {
-                    match tx.fx_rate_to_base {
-                        Some(f) => f,
-                        None => {
-                            return PeriodAmounts::unavailable(vec![
-                                ValuationReason::MissingTransactionFx {
-                                    transaction_id: tx.id,
-                                },
-                            ]);
-                        }
-                    }
-                };
-                let qty = Decimal::from(tx.quantity);
-                net_flows += qty * p * f + tx.brokerage_base;
-                capital_flows_at_end_fx += qty * p * end_fx + tx.brokerage_base;
-            }
-            TransactionKind::Sell => {
-                let p = match tx.price {
-                    Some(p) => p,
-                    None => {
-                        return PeriodAmounts::unavailable(vec![
-                            ValuationReason::MissingTransactionPrice {
-                                transaction_id: tx.id,
-                            },
-                        ]);
-                    }
-                };
-                let f = if is_sek_instrument {
-                    Decimal::ONE
-                } else {
-                    match tx.fx_rate_to_base {
-                        Some(f) => f,
-                        None => {
-                            return PeriodAmounts::unavailable(vec![
-                                ValuationReason::MissingTransactionFx {
-                                    transaction_id: tx.id,
-                                },
-                            ]);
-                        }
-                    }
-                };
-                let qty = Decimal::from(-tx.quantity); // positive (tx.quantity is negative for sells)
-                net_flows -= qty * p * f - tx.brokerage_base;
-                capital_flows_at_end_fx -= qty * p * end_fx - tx.brokerage_base;
+                    sold -= trade.net_base;
+                }
+                brokerage += tx.brokerage_base;
+                net_flows += trade.net_base;
+                capital_flows_at_end_fx += trade.gross_native * end_fx + tx.brokerage_base;
             }
             TransactionKind::Dividend | TransactionKind::Split => {}
         }
@@ -200,6 +175,10 @@ pub fn compute_period_amounts(
     PeriodAmounts {
         begin_market_value_base: Availability::Available(begin_mv),
         end_market_value_base: Availability::Available(end_mv),
+        bought_base: Availability::Available(bought),
+        sold_base: Availability::Available(sold),
+        brokerage_base: Availability::Available(brokerage),
+        price_effect_base: Availability::Available(capital_gain + brokerage),
         capital_gain_base: Availability::Available(capital_gain),
         currency_gain_base: Availability::Available(currency_gain),
         income_base: Availability::Available(income),

@@ -193,7 +193,6 @@ fn assert_unavailable_amounts(block: &Value, reasons: &[&str]) {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn period_breakdown_counts_only_the_selected_period() {
     let state = state_on(TODAY).await;
     rising_holding(&state, "ZZPERIODONLY").await;
@@ -208,7 +207,6 @@ async fn period_breakdown_counts_only_the_selected_period() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn position_closed_before_the_range_adds_nothing() {
     let state = state_on(TODAY).await;
     let closed = buy_five_on_june_first(&state, "ZZPASTSALE").await;
@@ -234,7 +232,6 @@ async fn position_closed_before_the_range_adds_nothing() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn first_day_purchase_starts_from_zero() {
     let state = state_on(TODAY).await;
     let holding = holding(&state, "ZZFIRSTBUY", BASE_CURRENCY).await;
@@ -262,7 +259,6 @@ async fn first_day_purchase_starts_from_zero() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn in_period_dividend_is_income_and_is_taken_out() {
     let state = state_on(TODAY).await;
     let holding = buy_five_on_june_first(&state, "ZZPERIODDIV").await;
@@ -289,7 +285,6 @@ async fn in_period_dividend_is_income_and_is_taken_out() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn partial_sale_reconciles_start_to_end() {
     let state = state_on(TODAY).await;
     let holding = holding(&state, "ZZPARTIALSALE", "USD").await;
@@ -336,7 +331,6 @@ async fn partial_sale_reconciles_start_to_end() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn price_effect_is_gross_of_brokerage() {
     let state = state_on(TODAY).await;
     let holding = holding(&state, "ZZGROSSPRICE", BASE_CURRENCY).await;
@@ -361,7 +355,6 @@ async fn price_effect_is_gross_of_brokerage() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn fractional_cents_are_not_turned_into_activity() {
     let state = state_on(TODAY).await;
     let holding = holding(&state, "ZZFRACTIONAL", BASE_CURRENCY).await;
@@ -402,7 +395,6 @@ async fn fractional_cents_are_not_turned_into_activity() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn breakdown_total_equals_period_total() {
     let state = state_on(TODAY).await;
     let holding = holding(&state, "ZZRANGES", BASE_CURRENCY).await;
@@ -452,7 +444,6 @@ async fn breakdown_total_equals_period_total() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn period_breakdown_is_independent_of_include_closed() {
     let state = state_on(TODAY).await;
     rising_holding(&state, "ZZSHOWOPEN").await;
@@ -479,7 +470,6 @@ async fn period_breakdown_is_independent_of_include_closed() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn all_range_reduces_to_lifetime() {
     let state = state_on(TODAY).await;
     let open = holding(&state, "ZZALLUSD", "USD").await;
@@ -540,7 +530,6 @@ async fn all_range_reduces_to_lifetime() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn breakdown_uses_executed_flows_under_a_split() {
     let state = state_on("2026-08-04").await;
     let holding = buy_five_on_june_first(&state, "ZZEXECUTEDSPLIT").await;
@@ -570,7 +559,6 @@ async fn breakdown_uses_executed_flows_under_a_split() {
 }
 
 #[tokio::test]
-#[ignore = "fixed by the period breakdown"]
 async fn all_excluded_breakdown_still_counts_exclusions() {
     let state = state_on(TODAY).await;
     missing_opening_close(&state, "ZZALLEXCLUDED").await;

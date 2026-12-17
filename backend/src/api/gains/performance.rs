@@ -2,7 +2,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::api::error::ApiError;
-use crate::api::valuation::AvailabilityResponse;
+use crate::api::valuation::{money_string, AvailabilityResponse};
 use crate::domain::{
     apply_annualisation, compute_modified_dietz_denominator, compute_money_weighted_return,
     Availability, CashFlow, DisplayPercentKind, PeriodAmounts, ValuationReason,
@@ -42,16 +42,20 @@ fn component_percent(gain: Decimal, denominator: &Availability<Decimal>) -> Avai
 
 #[derive(Default)]
 pub(super) struct PerformanceAccumulator {
-    begin_mv: Decimal,
-    end_mv: Decimal,
+    pub(super) begin_mv: Decimal,
+    pub(super) end_mv: Decimal,
+    pub(super) bought: Decimal,
+    pub(super) sold: Decimal,
+    pub(super) brokerage: Decimal,
+    pub(super) price_effect: Decimal,
     pub(super) total_return: Decimal,
     pub(super) capital_gain: Decimal,
     pub(super) currency_gain: Decimal,
     pub(super) income_gain: Decimal,
     cash_flows: Vec<CashFlow>,
-    pub(super) unavailable_reasons: Vec<ValuationReason>,
+    unavailable_reasons: Vec<ValuationReason>,
     pub(super) excluded_rows: usize,
-    pub(super) has_data: bool,
+    has_data: bool,
 }
 
 impl PerformanceAccumulator {
@@ -59,6 +63,10 @@ impl PerformanceAccumulator {
         match (
             &amounts.begin_market_value_base,
             &amounts.end_market_value_base,
+            &amounts.bought_base,
+            &amounts.sold_base,
+            &amounts.brokerage_base,
+            &amounts.price_effect_base,
             &amounts.total_return_base,
             &amounts.capital_gain_base,
             &amounts.currency_gain_base,
@@ -68,6 +76,10 @@ impl PerformanceAccumulator {
             (
                 Availability::Available(begin),
                 Availability::Available(end),
+                Availability::Available(bought),
+                Availability::Available(sold),
+                Availability::Available(brokerage),
+                Availability::Available(price_effect),
                 Availability::Available(total),
                 Availability::Available(cap),
                 Availability::Available(cur),
@@ -76,6 +88,10 @@ impl PerformanceAccumulator {
             ) => {
                 self.begin_mv += begin;
                 self.end_mv += end;
+                self.bought += bought;
+                self.sold += sold;
+                self.brokerage += brokerage;
+                self.price_effect += price_effect;
                 self.total_return += total;
                 self.capital_gain += cap;
                 self.currency_gain += cur;
@@ -93,10 +109,27 @@ impl PerformanceAccumulator {
                     amounts.currency_gain_base.reasons(),
                     amounts.income_base.reasons(),
                     flows.reasons(),
+                    amounts.end_market_value_base.reasons(),
+                    amounts.bought_base.reasons(),
+                    amounts.sold_base.reasons(),
+                    amounts.brokerage_base.reasons(),
+                    amounts.price_effect_base.reasons(),
                 ] {
                     self.unavailable_reasons.extend(reasons);
                 }
                 dedup_valuation_reasons(&mut self.unavailable_reasons);
+            }
+        }
+    }
+
+    pub(super) fn amount_response(&self, value: Decimal) -> AvailabilityResponse {
+        if self.has_data {
+            AvailabilityResponse::Available {
+                value: money_string(value),
+            }
+        } else {
+            AvailabilityResponse::Unavailable {
+                reasons: serialize_reasons(&self.unavailable_reasons),
             }
         }
     }

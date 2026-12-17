@@ -31,6 +31,7 @@ pub struct GainsResponse {
     pub totals: TotalsResponse,
     pub rows: Vec<GainRow>,
     pub portfolio_waterfall: PortfolioWaterfallResponse,
+    pub period_waterfall: PeriodWaterfallResponse,
     pub data_revision: String,
 }
 
@@ -57,6 +58,20 @@ pub struct TotalsResponse {
     pub currency_gain_percent: AvailabilityResponse,
     pub total_return_base: AvailabilityResponse,
     pub total_return_percent: AvailabilityResponse,
+    pub excluded_rows: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PeriodWaterfallResponse {
+    pub start_value_base: AvailabilityResponse,
+    pub bought_base: AvailabilityResponse,
+    pub price_effect_base: AvailabilityResponse,
+    pub fx_effect_base: AvailabilityResponse,
+    pub income_base: AvailabilityResponse,
+    pub brokerage_base: AvailabilityResponse,
+    pub taken_out_base: AvailabilityResponse,
+    pub end_value_base: AvailabilityResponse,
+    pub total_return_base: AvailabilityResponse,
     pub excluded_rows: usize,
 }
 

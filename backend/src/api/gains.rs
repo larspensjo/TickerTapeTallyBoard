@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::api::error::ApiError;
 use crate::api::valuation::{
-    load_opening_inputs, load_position_inputs, money_string, serialize_availability,
-    AvailabilityResponse, BASE_CURRENCY,
+    load_opening_inputs, load_position_inputs, money_string, serialize_availability, BASE_CURRENCY,
 };
 use crate::db::{instruments, transactions};
 use crate::domain::{
@@ -24,9 +23,10 @@ mod waterfall;
 use waterfall::{IncomeInput, PortfolioWaterfallAccumulator};
 
 mod rows;
-use rows::{closed_gain_row, open_gain_row, serialize_reasons};
+use rows::{closed_gain_row, open_gain_row};
 
 mod period;
+mod period_waterfall;
 
 mod types;
 use types::*;
@@ -212,13 +212,11 @@ pub async fn list(
 
     let summary = summarize_holdings(&valued_holdings);
 
-    // Snapshot the accumulated amounts before consuming the accumulator.
-    let perf_capital_gain = perf_accum.capital_gain;
-    let perf_currency_gain = perf_accum.currency_gain;
-    let perf_income_gain = perf_accum.income_gain;
-    let perf_total_return = perf_accum.total_return;
-    let perf_has_data = perf_accum.has_data;
-    let perf_unavailable_reasons = perf_accum.unavailable_reasons.clone();
+    let period_waterfall = PeriodWaterfallResponse::from_performance(&perf_accum);
+    let capital_gain_base = perf_accum.amount_response(perf_accum.capital_gain);
+    let currency_gain_base = perf_accum.amount_response(perf_accum.currency_gain);
+    let income_base = perf_accum.amount_response(perf_accum.income_gain);
+    let total_return_base = perf_accum.amount_response(perf_accum.total_return);
     let perf_excluded_rows = perf_accum.excluded_rows;
 
     let (
@@ -270,34 +268,19 @@ pub async fn list(
             excluded_rows: summary.excluded_rows,
         },
         totals: TotalsResponse {
-            capital_gain_base: perf_amount_response(
-                perf_has_data,
-                &perf_unavailable_reasons,
-                perf_capital_gain,
-            ),
+            capital_gain_base,
             capital_gain_percent,
-            income_base: perf_amount_response(
-                perf_has_data,
-                &perf_unavailable_reasons,
-                perf_income_gain,
-            ),
+            income_base,
             income_percent,
-            currency_gain_base: perf_amount_response(
-                perf_has_data,
-                &perf_unavailable_reasons,
-                perf_currency_gain,
-            ),
+            currency_gain_base,
             currency_gain_percent,
-            total_return_base: perf_amount_response(
-                perf_has_data,
-                &perf_unavailable_reasons,
-                perf_total_return,
-            ),
+            total_return_base,
             total_return_percent,
             excluded_rows: perf_excluded_rows,
         },
         rows: gain_rows,
         portfolio_waterfall,
+        period_waterfall,
         data_revision: state.revision.current().await.map_err(|error| {
             ApiError::internal(format!("could not read data revision: {error}"))
         })?,
@@ -309,25 +292,5 @@ fn income_input(value: &Availability<Decimal>) -> IncomeInput {
         Availability::Available(v) => IncomeInput::Available(*v),
         Availability::Unavailable { reasons } if reasons.is_empty() => IncomeInput::NotTracked,
         Availability::Unavailable { reasons } => IncomeInput::Unavailable(reasons.clone()),
-    }
-}
-
-fn perf_amount_response(
-    has_data: bool,
-    unavailable_reasons: &[ValuationReason],
-    value: Decimal,
-) -> AvailabilityResponse {
-    if has_data {
-        return AvailabilityResponse::Available {
-            value: money_string(value),
-        };
-    }
-    if !unavailable_reasons.is_empty() {
-        return AvailabilityResponse::Unavailable {
-            reasons: serialize_reasons(unavailable_reasons),
-        };
-    }
-    AvailabilityResponse::Unavailable {
-        reasons: Vec::new(),
     }
 }
