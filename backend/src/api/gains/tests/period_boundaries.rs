@@ -440,7 +440,6 @@ async fn longer_ranges_accept_a_source_change() {
 }
 
 #[tokio::test]
-#[ignore = "Plan.PeriodFigures Phase 7b: include dividends in the chart gain"]
 async fn gain_chart_and_period_total_agree_for_complete_single_source_data() {
     const START: &str = "2026-06-10";
     const END: &str = "2026-06-15";
@@ -499,6 +498,7 @@ async fn gain_chart_and_period_total_agree_for_complete_single_source_data() {
         money(&point["value_base"]) - money(&point["invested_base"]) + money(&point["income_base"])
     };
     let chart_gain = gain_at(end) - gain_at(opening);
+    assert_eq!(chart_gain, dec!(444));
 
     let gains = get(
         &state,

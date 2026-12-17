@@ -1,8 +1,9 @@
+use super::cash_flow::executed_dividend_base;
 use super::price_scale::{split_steps, valuation_quantity, ValuationPrice};
 use super::{derive_position, FxCandidate, LedgerError, LedgerTransaction, TransactionKind};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
 pub struct ValueHistoryInstrument {
@@ -92,6 +93,32 @@ fn invested_cash_flows(
     Ok((events, unavailable_from))
 }
 
+/// Collect executed dividends by payment date, independent of the positions held.
+fn dividend_cash_flows(
+    instruments: &[ValueHistoryInstrument],
+) -> (BTreeMap<NaiveDate, Decimal>, Option<NaiveDate>) {
+    let mut dividends = BTreeMap::new();
+    let mut unavailable_from: Option<NaiveDate> = None;
+    for inst in instruments {
+        let is_base = inst.native_currency.eq_ignore_ascii_case("SEK");
+        for tx in &inst.ledger {
+            if tx.kind != TransactionKind::Dividend {
+                continue;
+            }
+
+            match executed_dividend_base(tx, is_base) {
+                Ok(amount) => *dividends.entry(tx.trade_date).or_default() += amount,
+                Err(_) => {
+                    unavailable_from =
+                        Some(unavailable_from.unwrap_or(tx.trade_date).min(tx.trade_date));
+                }
+            }
+        }
+    }
+
+    (dividends, unavailable_from)
+}
+
 /// Build the portfolio value series in SEK from a union of price and FX dates.
 ///
 /// The date spine starts at the first Buy and includes every supplied price or
@@ -120,6 +147,9 @@ pub fn build_value_history(
     let (cash_flows, invested_unavailable_from) = invested_cash_flows(instruments)?;
     let mut next_flow = 0usize;
     let mut invested_total = Decimal::ZERO;
+    let (dividends, income_unavailable_from) = dividend_cash_flows(instruments);
+    let mut dividends = dividends.into_iter().peekable();
+    let mut income_total = Decimal::ZERO;
 
     let mut spine: BTreeSet<NaiveDate> = BTreeSet::new();
     for inst in instruments {
@@ -207,11 +237,19 @@ pub fn build_value_history(
             _ => Some(invested_total),
         };
 
+        while let Some((_, amount)) = dividends.next_if(|(payment_date, _)| *payment_date <= date) {
+            income_total += amount;
+        }
+        let income_base = match income_unavailable_from {
+            Some(unavailable) if date >= unavailable => None,
+            _ => Some(income_total),
+        };
+
         points.push(ValueHistoryPoint {
             date,
             value_base,
             invested_base,
-            income_base: None,
+            income_base,
             incomplete: excluded_count > 0,
             included_count,
             excluded_count,
@@ -362,7 +400,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Plan.PeriodFigures Phase 7b: accumulate executed dividends on payment dates"]
     fn income_accumulates_dividends_from_their_payment_date() {
         let opening = d(2026, 1, 2);
         let sek_payment = d(2026, 1, 5);
@@ -410,7 +447,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Plan.PeriodFigures Phase 7b: propagate unavailable dividend income"]
     fn income_unavailable_from_a_dividend_without_an_amount() {
         let opening = d(2026, 1, 2);
         let payment = d(2026, 1, 5);
@@ -443,7 +479,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Plan.PeriodFigures Phase 7b: count dividends on sold-out holdings"]
     fn dividend_after_the_holding_is_sold_out_still_counts() {
         let opening = d(2026, 1, 2);
         let sale = d(2026, 1, 5);

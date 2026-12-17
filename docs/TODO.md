@@ -126,3 +126,12 @@ Listed only. Not approved and not designed.
 - **Breakdown code tidy-ups.** The rounding segment is styled by its key rather than a
   segment kind, and the Dashboard panel builds its title and chips inline rather than in
   a view-model.
+- **Demo dividends are worth nothing.** The demo seed records its 24 dividends with a
+  share count of zero, so demo income, the breakdown's Dividends step and the gain
+  chart's dividends all read zero. Seeding the held quantity would exercise them, but
+  changes the demo's totals.
+- **Gain chart's missing-dividend note.** When a dividend has no amount or rate, the
+  gain chart's message gives no date to find it by, and if a trade without a rate and a
+  dividend without an amount fall on unmeasured days just before the same point, it
+  names the dividend only. Reporting the earlier of the two dates, as the trade message
+  does, would fix both.

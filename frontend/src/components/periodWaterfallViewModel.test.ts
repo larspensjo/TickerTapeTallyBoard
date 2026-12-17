@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  gainsResponse,
   money,
   periodBlock,
   periodTotals,
   unavailablePeriodBlock,
 } from "../test/periodWaterfallFixtures";
-import { dividendCaveatApplies } from "./portfolioValueViewModel";
 import { periodWaterfallView } from "./waterfallViewModel";
 
 describe("periodWaterfallView", () => {
@@ -175,23 +173,4 @@ describe("periodWaterfallView", () => {
     }
     expect(rows.at(-1)?.percent).toEqual(totals.total_return_percent);
   });
-});
-
-it("dividend caveat follows period income", () => {
-  for (const income of ["11.00", "-11.00"]) {
-    expect(
-      dividendCaveatApplies(
-        gainsResponse({}, periodBlock({ income_base: money(income) })),
-      ),
-    ).toBe(true);
-  }
-  expect(
-    dividendCaveatApplies(
-      gainsResponse({}, periodBlock({ income_base: money("0.00") })),
-    ),
-  ).toBe(false);
-  expect(
-    dividendCaveatApplies(gainsResponse({}, unavailablePeriodBlock())),
-  ).toBe(false);
-  expect(dividendCaveatApplies(undefined)).toBe(false);
 });

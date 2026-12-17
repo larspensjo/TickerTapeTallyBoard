@@ -18,7 +18,6 @@ import {
   type ChartHeadingPeriod,
   chartPanelHeading,
   displayedGainsPeriod,
-  dividendCaveatApplies,
   ledgerHasNoTransactions,
   type PeriodGainSeries,
   type PeriodGainStatus,
@@ -173,7 +172,6 @@ function DashboardChartPanel({
   });
 
   const showsApproximate = isGain && unit === "percent" && gain.approximate;
-  const showsDividendCaveat = isGain && dividendCaveatApplies(gainsQuery.data);
 
   const chartControls = (
     <div className="chart-controls">
@@ -236,6 +234,12 @@ function DashboardChartPanel({
         <span className="status-chip warning compact">
           Gain unavailable after {gain.investedUnavailableAfter} — a trade is
           missing its exchange rate.
+        </span>
+      ) : null}
+      {isGain && gain.incomeUnavailableAfter ? (
+        <span className="status-chip warning compact">
+          Gain unavailable after {gain.incomeUnavailableAfter} — a dividend has
+          no amount or exchange rate.
         </span>
       ) : null}
     </>
@@ -352,10 +356,7 @@ function DashboardChartPanel({
         ? "How your holdings performed over the selected period — money you added or took out does not move this line. The percentages in the portfolio summary and on the Gains page answer a different question: how your money performed."
         : "Gain earned since the start of the selected period. Money you added or took out is not counted as gain."}
       {showsApproximate
-        ? " Part of this period could not be measured exactly: money moved in or out around days that are missing prices, so this percentage is a close estimate."
-        : null}
-      {showsDividendCaveat
-        ? " Dividends are not included here, so holdings that paid them read a little low."
+        ? " This percentage is a close estimate. Trades or dividend payments can make returns harder to measure when prices are missing."
         : null}
     </p>
   );
@@ -445,6 +446,8 @@ const GAIN_UNAVAILABLE_MESSAGES: Record<
     "The portfolio's value at the start of this period is not known, so gain for this period cannot be measured. Choose a range that starts earlier.",
   missing_trade_fx: (gain) =>
     `Gain cannot be shown: a trade in a foreign currency has no exchange rate for its trade date, so the money you put in is unknown from ${gain.investedUnavailableFrom} onwards.`,
+  missing_dividend_amount: () =>
+    "Gain cannot be shown because a dividend has no amount or exchange rate.",
 };
 
 function TopMoversPanel({ rows }: { rows: GainsRow[] }) {

@@ -762,6 +762,49 @@ describe("Dashboard gain view", () => {
     expect(renderGainChart).not.toHaveBeenCalled();
   });
 
+  it("names the missing dividend even when its payment day also lacks prices", () => {
+    mockHistory(
+      [
+        historyPoint("2026-05-31", "100.00", "80.00"),
+        historyPoint("2026-06-01", "110.00", "80.00"),
+        historyPoint("2026-06-02", "60.00", "80.00", true, null),
+      ],
+      "2025-01-01",
+    );
+    mockGains({ start_date: "2026-06-01", end_date: "2026-06-02" });
+
+    renderDashboard();
+    showGain();
+
+    expect(
+      screen.getByText(
+        /Gain unavailable after 2026-06-01 .* a dividend has no amount or exchange rate/,
+      ),
+    ).toBeTruthy();
+    expect(lastGainChartProps().data.at(-1)?.time).toBe("2026-06-01");
+  });
+
+  it("explains when a missing dividend makes opening gain unavailable", () => {
+    mockHistory(
+      [
+        historyPoint("2026-05-31", "100.00", "80.00", false, null),
+        historyPoint("2026-06-01", "110.00", "80.00", false, null),
+      ],
+      "2025-01-01",
+    );
+    mockGains({ start_date: "2026-06-01", end_date: "2026-06-01" });
+
+    renderDashboard();
+    showGain();
+
+    expect(
+      screen.getByText(
+        /Gain cannot be shown because a dividend has no amount or exchange rate/,
+      ),
+    ).toBeTruthy();
+    expect(renderGainChart).not.toHaveBeenCalled();
+  });
+
   it("marks the percentage approximate only when money moved around a gap", () => {
     mockHistory(
       [
@@ -840,8 +883,7 @@ describe("Dashboard gain view", () => {
     ).toBeTruthy();
   });
 
-  // Red before Plan.PeriodFigures Phase 7b: the caption still says "Dividends are not included here".
-  it.fails("omits the dividend caveat when the period received dividends", () => {
+  it("omits the dividend caveat when the period received dividends", () => {
     mockHistory(
       [
         historyPoint("2026-05-31", "100.00", "80.00"),

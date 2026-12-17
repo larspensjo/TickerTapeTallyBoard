@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { MoneyValue, ValueHistoryPoint } from "../api/types";
-import { periodBlock } from "../test/periodWaterfallFixtures";
+import type { ValueHistoryPoint } from "../api/types";
 import {
   chartPanelHeading,
-  dividendCaveatApplies,
   periodGainSeries,
   periodValueSeries,
   valueHistoryWindow,
@@ -581,8 +579,7 @@ describe("periodGainSeries — availability states", () => {
 });
 
 describe("periodGainSeries — dividends", () => {
-  // Red before Plan.PeriodFigures Phase 7b: SEK line ends at 0, not 25: income is ignored.
-  it.fails("gain line counts dividends from their payment date", () => {
+  it("gain line counts dividends from their payment date", () => {
     const gain = gainOf(
       [
         pt("2026-01-02", 100, 100, false, 10),
@@ -599,8 +596,7 @@ describe("periodGainSeries — dividends", () => {
     ]);
   });
 
-  // Red before Plan.PeriodFigures Phase 7b: percent ends at 0, not 2.00: income is not in the link factor.
-  it.fails("percent line counts a dividend as return", () => {
+  it("percent line counts a dividend as return", () => {
     const gain = gainOf(
       [pt("2026-01-02", 100, 100), pt("2026-01-05", 100, 100, false, 2)],
       "2026-01-05",
@@ -610,8 +606,18 @@ describe("periodGainSeries — dividends", () => {
     expect(gain.percent.at(-1)?.value).toBeCloseTo(2, 6);
   });
 
-  // Red before Plan.PeriodFigures Phase 7b: SEK line stays at -2: the payment is not counted.
-  it.fails("ex-dividend drop recovers on payment", () => {
+  it("includes dividends in the fallback link when a purchase exceeds the value plus income", () => {
+    const gain = gainOf(
+      [pt("2026-01-02", 100, 100), pt("2026-01-05", 60, 200, false, 20)],
+      "2026-01-05",
+      "2026-01-05",
+    );
+
+    expect(gain.percent.at(-1)?.value).toBeCloseTo(-60, 6);
+    expect(gain.approximate).toBe(true);
+  });
+
+  it("ex-dividend drop recovers on payment", () => {
     const gain = gainOf(
       [
         pt("2026-01-02", 100, 100),
@@ -628,8 +634,7 @@ describe("periodGainSeries — dividends", () => {
     ]);
   });
 
-  // Red before Plan.PeriodFigures Phase 7b: line runs to 2026-01-07 instead of stopping on 2026-01-05.
-  it.fails("unavailable dividend stops the gain line and says why", () => {
+  it("unavailable dividend stops the gain line and says why", () => {
     const points = [
       pt("2026-01-02", 100, 100),
       pt("2026-01-05", 110, 100),
@@ -652,8 +657,7 @@ describe("periodGainSeries — dividends", () => {
     expect(missingOpening.percent).toEqual([]);
   });
 
-  // Red before Plan.PeriodFigures Phase 7b: approximate is false: only invested is checked.
-  it.fails("income change across a skipped point marks the range approximate", () => {
+  it("income change across a skipped point marks the range approximate", () => {
     const gain = gainOf(
       [
         pt("2026-01-02", 100, 100),
@@ -716,33 +720,5 @@ describe("chartPanelHeading", () => {
     expect(
       chartPanelHeading({ view: "value", unit: "sek", period: null }),
     ).toBe("Portfolio value (SEK)");
-  });
-});
-
-describe("dividendCaveatApplies", () => {
-  const withIncome = (income: MoneyValue) => ({
-    period_waterfall: periodBlock({ income_base: income }),
-  });
-
-  it("is false when the period received no dividends", () => {
-    expect(
-      dividendCaveatApplies(withIncome({ status: "available", value: "0" })),
-    ).toBe(false);
-  });
-
-  it("is true when the period actually received dividends", () => {
-    expect(
-      dividendCaveatApplies(withIncome({ status: "available", value: "1200" })),
-    ).toBe(true);
-  });
-
-  it("is false when the income figure itself is unavailable", () => {
-    expect(
-      dividendCaveatApplies(withIncome({ status: "unavailable", reasons: [] })),
-    ).toBe(false);
-  });
-
-  it("is false when there is no waterfall yet", () => {
-    expect(dividendCaveatApplies(undefined)).toBe(false);
   });
 });

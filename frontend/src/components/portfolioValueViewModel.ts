@@ -1,7 +1,6 @@
 import type {
   DateRange,
   GainsPeriod,
-  GainsResponse,
   ReportPeriod,
   ValueHistoryPoint,
   ValueHistoryResponse,
@@ -200,7 +199,8 @@ export type PeriodGainStatus =
   | "no_history"
   | "all_incomplete"
   | "unknown_opening"
-  | "missing_trade_fx";
+  | "missing_trade_fx"
+  | "missing_dividend_amount";
 
 export interface PeriodGainSeries {
   status: PeriodGainStatus;
@@ -211,6 +211,7 @@ export interface PeriodGainSeries {
   originDate: string | null;
   endsEarlyAt: string | null;
   investedUnavailableAfter: string | null;
+  incomeUnavailableAfter: string | null;
   investedUnavailableFrom: string | null;
 }
 
@@ -218,6 +219,7 @@ interface Observation {
   date: string;
   value: number;
   invested: number;
+  income: number;
 }
 
 function gainUnavailable(
@@ -232,6 +234,7 @@ function gainUnavailable(
     originDate: null,
     endsEarlyAt: null,
     investedUnavailableAfter: null,
+    incomeUnavailableAfter: null,
     investedUnavailableFrom: window.investedUnavailableFrom,
   };
 }
@@ -247,21 +250,14 @@ export function periodGainSeries(window: ValueHistoryWindow): PeriodGainSeries {
     return gainUnavailable("unknown_opening", window);
   }
 
-  const usable: Observation[] = [];
-  for (const point of window.measured) {
-    const value = amount(point.value_base);
-    const invested = amount(point.invested_base);
-    if (value === null || invested === null) break;
-    usable.push({ date: point.date, value, invested });
-  }
-
-  const firstMeasured = usable[0];
-  if (!firstMeasured) return gainUnavailable("missing_trade_fx", window);
-
   const anchorValue = window.anchor ? amount(window.anchor.value_base) : 0;
   const anchorInvested = window.anchor
     ? amount(window.anchor.invested_base)
     : 0;
+  const anchorIncome = window.anchor ? amount(window.anchor.income_base) : 0;
+  if (anchorIncome === null) {
+    return gainUnavailable("missing_dividend_amount", window);
+  }
   if (anchorValue === null || anchorInvested === null) {
     return gainUnavailable("missing_trade_fx", window);
   }
@@ -270,7 +266,32 @@ export function periodGainSeries(window: ValueHistoryWindow): PeriodGainSeries {
     date: window.anchor?.date ?? "",
     value: anchorValue,
     invested: anchorInvested,
+    income: anchorIncome,
   };
+
+  const usable: Observation[] = [];
+  let unavailable: "missing_trade_fx" | "missing_dividend_amount" | null = null;
+  for (const point of window.rangePoints) {
+    const income = amount(point.income_base);
+    if (income === null) {
+      unavailable = "missing_dividend_amount";
+      break;
+    }
+    if (point.incomplete) continue;
+
+    const value = amount(point.value_base);
+    const invested = amount(point.invested_base);
+    if (value === null || invested === null) {
+      unavailable = "missing_trade_fx";
+      break;
+    }
+    usable.push({ date: point.date, value, invested, income });
+  }
+
+  const firstMeasured = usable[0];
+  if (!firstMeasured) {
+    return gainUnavailable(unavailable ?? "missing_trade_fx", window);
+  }
 
   // The origin is the period boundary, drawn separately from the first day's
   // measured result. It is always strictly before the range start, so it can
@@ -293,10 +314,13 @@ export function periodGainSeries(window: ValueHistoryWindow): PeriodGainSeries {
       value:
         observation.value -
         opening.value -
-        (observation.invested - opening.invested),
+        (observation.invested - opening.invested) +
+        (observation.income - opening.income),
     });
 
     const flow = observation.invested - previous.invested;
+    const valueWithIncome =
+      observation.value + (observation.income - previous.income);
     let factor: number;
     if (previous.value <= 0) {
       // No usable denominator. A known-empty opening lands here by
@@ -306,13 +330,13 @@ export function periodGainSeries(window: ValueHistoryWindow): PeriodGainSeries {
       if (window.anchor !== null || previous !== opening) {
         approximate = true;
       }
-    } else if (observation.value - flow > 0) {
-      factor = (observation.value - flow) / previous.value;
+    } else if (valueWithIncome - flow > 0) {
+      factor = (valueWithIncome - flow) / previous.value;
     } else if (previous.value + flow > 0) {
       // The end-of-period flow assumption broke down. The start-of-period form
       // is well defined here and cannot produce a loss worse than -100%, but
       // the answer depends on when in the step the money actually moved.
-      factor = observation.value / (previous.value + flow);
+      factor = valueWithIncome / (previous.value + flow);
       approximate = true;
     } else {
       factor = 1;
@@ -345,17 +369,17 @@ export function periodGainSeries(window: ValueHistoryWindow): PeriodGainSeries {
         ? lastMeasured
         : null,
     investedUnavailableAfter:
-      lastUsable !== null && lastMeasured !== null && lastUsable < lastMeasured
-        ? lastUsable
-        : null,
+      unavailable === "missing_trade_fx" ? lastUsable : null,
+    incomeUnavailableAfter:
+      unavailable === "missing_dividend_amount" ? lastUsable : null,
     investedUnavailableFrom: window.investedUnavailableFrom,
   };
 }
 
 /**
  * Did money move across a point this link stepped over? Chaining only the
- * measured points is exact when invested capital is unchanged across every
- * skipped point; otherwise the trade cannot be separated from the market move.
+ * measured points is exact when invested capital and income are unchanged
+ * across every skipped point. A skipped trade or dividend changes the link.
  */
 function skippedFlow(
   window: ValueHistoryWindow,
@@ -366,7 +390,8 @@ function skippedFlow(
     (point) =>
       point.date > previous.date &&
       point.date < current.date &&
-      amount(point.invested_base) !== previous.invested,
+      (amount(point.invested_base) !== previous.invested ||
+        amount(point.income_base) !== previous.income),
   );
 }
 
@@ -429,18 +454,4 @@ function periodName(period: ChartHeadingPeriod): string {
 
 export function periodHeading(period: ChartHeadingPeriod | null): string {
   return period ? periodName(period) : "";
-}
-
-/**
- * The chart series is ex-dividend while the Gains totals include income, so the
- * caveat is shown, but only when the period actually contains dividends.
- */
-export function dividendCaveatApplies(
-  data: Pick<GainsResponse, "period_waterfall"> | undefined,
-): boolean {
-  const income = data?.period_waterfall.income_base;
-  if (income?.status !== "available") return false;
-
-  const amount = Number(income.value);
-  return Number.isFinite(amount) && amount !== 0;
 }

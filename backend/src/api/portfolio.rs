@@ -407,7 +407,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "Plan.PeriodFigures Phase 7b: serve cumulative dividend income"]
     async fn value_history_serves_cumulative_income() {
         let state = AppState::for_tests().await;
         let id = instrument(&state, "ZZHISTDIV", BASE_CURRENCY).await;

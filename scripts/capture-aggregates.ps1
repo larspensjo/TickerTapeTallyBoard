@@ -98,7 +98,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $AggregateRoot = Join-Path $RepoRoot ".local/aggregates"
 $GainsDiffFields = @("market_value_base", "cost_basis_base", "unrealized_gain_base", "total_return_base")
-$ValueHistoryDiffFields = @("value_base", "invested_base", "incomplete", "included_count", "excluded_count")
+$ValueHistoryDiffFields = @("value_base", "invested_base", "income_base", "incomplete", "included_count", "excluded_count")
 $GainsMetadataDefinitions = @(
     [pscustomobject]@{ Name = "as_of_date"; Path = @("as_of_date"); RefuseOnMismatch = $false }
     [pscustomobject]@{ Name = "report_period.start_date"; Path = @("report_period", "start_date"); RefuseOnMismatch = $true }
