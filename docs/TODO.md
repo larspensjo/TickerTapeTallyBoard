@@ -100,3 +100,29 @@ Listed only. Not approved and not designed.
   The busy path already logs it.
 - No test pins the details of the `instrument_not_deletable` refusal (`instrument_id`,
   `reason`, `transactions`, `quantity`).
+
+## Period figures: follow-ups
+
+- **Rows and portfolio-map scope.** Gains rows and the portfolio map's tile colours mix
+  scopes: position gains through the end date plus the selected period's income. Making
+  them period-scoped, or labelling them as they are, needs a product decision (the
+  desktop UI review's "Why do the totals differ?").
+- **Split while nothing was held.** It has no ratio in the ledger, so an earlier held
+  period can sit at a stale scale (2026-10-16). Provider split events could supply the
+  ratio.
+- **Ledger date versus ex-date.** A ledger split dated later than the price source's
+  ex-date can mis-scale closes fetched in between until the next refresh.
+- **Displayed closes.** The asset price chart and the displayed close snapshots show
+  stored closes as stored, so history cached before a split shows a step.
+- **Today without its own close.** On a weekend, a holiday, or before the day's rate,
+  Today and the day-change card differ (calendar Today, settled by the orchestrator;
+  Lars may revisit).
+- **Narrow windows.** At a phone-width window (about 420 px) the gains breakdown's fixed
+  columns overflow their panel and the page scrolls sideways. This predates the period
+  breakdown.
+- **Asset breakdown's "Not tracked yet" income.** The asset view treats unavailable
+  income with no reasons as not tracked. The backend never sends that state, so the
+  placeholder path is unreachable and could be removed.
+- **Breakdown code tidy-ups.** The rounding segment is styled by its key rather than a
+  segment kind, and the Dashboard panel builds its title and chips inline rather than in
+  a view-model.
