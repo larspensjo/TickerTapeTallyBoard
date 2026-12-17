@@ -540,13 +540,13 @@ describe("Dashboard gain view", () => {
 
     showGain();
     expect(
-      screen.getByRole("heading", { name: "Portfolio gain, all time (SEK)" }),
+      screen.getByRole("heading", { name: "Portfolio gains, all time (SEK)" }),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Percent" }));
 
     expect(
-      screen.getByRole("heading", { name: "Portfolio gain, all time (%)" }),
+      screen.getByRole("heading", { name: "Portfolio gains, all time (%)" }),
     ).toBeTruthy();
     expect(lastGainChartProps().data.at(-1)?.value).toBeCloseTo(10, 6);
   });
@@ -569,7 +569,7 @@ describe("Dashboard gain view", () => {
     renderDashboard();
 
     expect(
-      screen.getByRole("heading", { name: "Portfolio gain, all time (%)" }),
+      screen.getByRole("heading", { name: "Portfolio gains, all time (%)" }),
     ).toBeTruthy();
   });
 

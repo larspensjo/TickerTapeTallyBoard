@@ -2,9 +2,17 @@
 
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { syntheticGain } from "../test/periodWaterfallFixtures";
+import {
+  periodBlock,
+  periodTotals,
+  syntheticGain,
+} from "../test/periodWaterfallFixtures";
 import { GainsWaterfall } from "./GainsWaterfall";
-import { type WaterfallView, waterfallView } from "./waterfallViewModel";
+import {
+  periodWaterfallView,
+  type WaterfallView,
+  waterfallView,
+} from "./waterfallViewModel";
 
 afterEach(cleanup);
 
@@ -127,4 +135,31 @@ describe("GainsWaterfall", () => {
     );
     expect(screen.getByText("sold ×7.5")).toBeInTheDocument();
   });
+});
+
+it("marks positive gain amounts with a plus and leaves levels and losses unsigned", () => {
+  const block = periodBlock();
+  render(
+    <GainsWaterfall
+      view={periodWaterfallView(
+        block,
+        periodTotals(block),
+        "simple",
+        "absolute",
+      )}
+    />,
+  );
+  const amount = (text: string) =>
+    screen.queryAllByText(
+      (_, element) =>
+        element?.tagName === "STRONG" && element.textContent === text,
+    );
+
+  expect(amount("+28.00")).toHaveLength(1);
+  expect(amount("+11.00")).toHaveLength(1);
+  expect(amount("+29.00")).toHaveLength(1);
+  expect(amount("-7.00")).toHaveLength(1);
+  expect(amount("100.00")).toHaveLength(1);
+  expect(amount("+100.00")).toHaveLength(0);
+  expect(amount("+138.00")).toHaveLength(0);
 });

@@ -587,12 +587,12 @@ describe("chartPanelHeading", () => {
         period: { preset, startDate: "2026-01-01", endDate: "2026-09-24" },
       });
 
-    expect(heading("today")).toBe("Portfolio gain, today (SEK)");
-    expect(heading("7d")).toBe("Portfolio gain, last 7 days (SEK)");
-    expect(heading("30d")).toBe("Portfolio gain, last 30 days (SEK)");
-    expect(heading("12m")).toBe("Portfolio gain, last 12 months (SEK)");
-    expect(heading("ytd")).toBe("Portfolio gain, year to date (SEK)");
-    expect(heading("all")).toBe("Portfolio gain, all time (SEK)");
+    expect(heading("today")).toBe("Portfolio gains, today (SEK)");
+    expect(heading("7d")).toBe("Portfolio gains, last 7 days (SEK)");
+    expect(heading("30d")).toBe("Portfolio gains, last 30 days (SEK)");
+    expect(heading("12m")).toBe("Portfolio gains, last 12 months (SEK)");
+    expect(heading("ytd")).toBe("Portfolio gains, year to date (SEK)");
+    expect(heading("all")).toBe("Portfolio gains, all time (SEK)");
   });
 
   it("uses the resolved dates for a custom range", () => {
@@ -616,13 +616,13 @@ describe("chartPanelHeading", () => {
         unit: "percent",
         period: { preset: "custom", startDate: null, endDate: "2026-03-01" },
       }),
-    ).toBe("Portfolio gain, custom range (%)");
+    ).toBe("Portfolio gains, custom range (%)");
   });
 
   it("drops the period clause entirely when the period is stale or absent", () => {
     expect(
       chartPanelHeading({ view: "gain", unit: "percent", period: null }),
-    ).toBe("Portfolio gain (%)");
+    ).toBe("Portfolio gains (%)");
     expect(
       chartPanelHeading({ view: "value", unit: "sek", period: null }),
     ).toBe("Portfolio value (SEK)");

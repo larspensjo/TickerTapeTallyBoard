@@ -69,3 +69,33 @@ it("fits the percent heading and wraps the caption in a 420 px panel", async () 
   expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
   expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
 });
+
+it("keeps the percent heading in lower case on a wide panel", async () => {
+  await page.viewport(1400, 900);
+  const block = periodBlock();
+  const view = periodWaterfallView(
+    block,
+    periodTotals(block),
+    "money_weighted",
+    "absolute",
+  );
+  render(
+    <main style={{ width: 700 }}>
+      <GainsWaterfall
+        view={view}
+        title="Portfolio gains, all time"
+        className="panel dashboard-waterfall"
+        percentHeading={view.percentHeading}
+        caption={view.caption}
+      />
+    </main>,
+  );
+  const panel = screen.getByRole("region", {
+    name: "Portfolio gains, all time",
+  });
+  const heading = within(panel).getByText("% return");
+  expect(getComputedStyle(heading).textTransform).toBe("none");
+  expect(getComputedStyle(within(panel).getByText("SEK")).textTransform).toBe(
+    "uppercase",
+  );
+});

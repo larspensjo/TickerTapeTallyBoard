@@ -412,7 +412,7 @@ export function chartPanelHeading({
   unit: "sek" | "percent";
   period: ChartHeadingPeriod | null;
 }): string {
-  const subject = view === "gain" ? "Portfolio gain" : "Portfolio value";
+  const subject = view === "gain" ? "Portfolio gains" : "Portfolio value";
   const suffix = view === "gain" && unit === "percent" ? "(%)" : "(SEK)";
   const name = periodHeading(period);
 

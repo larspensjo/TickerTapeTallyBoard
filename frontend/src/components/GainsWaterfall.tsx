@@ -205,7 +205,17 @@ function ValueCell({ row }: { row: WaterfallRow }) {
   }
   const tone =
     row.kind === "base" || row.kind === "subtotal" ? "plain" : "signed";
-  return <SummaryAvailabilityValue value={row.value} tone={tone} />;
+  const gain =
+    tone === "signed" &&
+    row.value.status === "available" &&
+    Number(row.value.value) > 0;
+  return (
+    <SummaryAvailabilityValue
+      value={row.value}
+      tone={tone}
+      prefix={gain ? "+" : ""}
+    />
+  );
 }
 
 function PercentCell({ row }: { row: WaterfallRow }) {

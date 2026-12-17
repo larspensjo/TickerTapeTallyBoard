@@ -2565,6 +2565,11 @@ th.number-head .sort-button {
   grid-column: 4;
 }
 
+.dashboard-waterfall .wf-head .wf-col-pct {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 .gains-waterfall .wf-rows {
   display: flex;
   flex-direction: column;
@@ -2818,11 +2823,6 @@ th.number-head .sort-button {
 
   .gains-waterfall .wf-label {
     font-size: 12px;
-  }
-
-  .dashboard-waterfall .wf-head .wf-col-pct {
-    text-transform: none;
-    letter-spacing: normal;
   }
 
   .gains-waterfall .wf-pct {
