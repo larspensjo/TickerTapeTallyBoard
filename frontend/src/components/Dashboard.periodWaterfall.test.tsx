@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -9,12 +9,14 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useState } from "react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { DateRange, GainsPeriod, GainsResponse } from "../api/types";
+import type { DateRange, GainsPeriod } from "../api/types";
 import {
-  dataRevision,
+  matchesMoneyMovedSummary,
+  periodDashboard,
+  stubFetch,
+} from "../test/periodWaterfallDashboardFixture";
+import {
   gainsResponse,
   money,
   periodBlock,
@@ -22,7 +24,6 @@ import {
   unavailablePeriodBlock,
   valuationDate,
 } from "../test/periodWaterfallFixtures";
-import { Dashboard } from "./Dashboard";
 
 const KEY = "gains.returnMethod";
 let client: QueryClient;
@@ -39,70 +40,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function DashboardWithDateSelection({
-  preset = "ytd",
-  customRange = { startDate: null, endDate: null },
-}: {
-  preset?: GainsPeriod;
-  customRange?: DateRange;
-}) {
-  const [selected, setSelected] = useState(preset);
-  const [range, setRange] = useState(customRange);
-  return (
-    <Dashboard
-      selectedDatePreset={selected}
-      customRange={range}
-      valuationDate={valuationDate}
-      onDatePresetChange={setSelected}
-      onDateRangeChange={setRange}
-    />
-  );
-}
-
 function renderDashboard(preset?: GainsPeriod, customRange?: DateRange) {
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <DashboardWithDateSelection preset={preset} customRange={customRange} />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-}
-
-function stubFetch(
-  gains: (url: URL) => GainsResponse | Promise<GainsResponse> = () =>
-    gainsResponse(),
-) {
-  const gainsRequests: URL[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string) => {
-      const url = new URL(path, "http://localhost");
-      switch (url.pathname) {
-        case "/api/gains":
-          gainsRequests.push(url);
-          return Response.json(await gains(url));
-        case "/api/data-version":
-          return Response.json({
-            data_revision: dataRevision,
-            valuation_date: valuationDate,
-            prices_refreshing: false,
-          });
-        case "/api/portfolio/value-history":
-          return Response.json({
-            data_revision: dataRevision,
-            base_currency: "SEK",
-            start_date: "2025-01-01",
-            points: [],
-          });
-        case "/api/health":
-          return Response.json({ mode: "demo" });
-        default:
-          throw new Error(`Unexpected request ${path}`);
-      }
-    }),
-  );
-  return gainsRequests;
+  return render(periodDashboard(client, preset, customRange));
 }
 
 it("dashboard requests gains with the stored method", async () => {
@@ -209,6 +148,25 @@ it("total row shows the method-named percent", async () => {
   expect(panel.getByText("% return")).toBeInTheDocument();
   expect(panel.getByText(/^\+?19\.33%$/)).toBeInTheDocument();
   expect(panel.getByText(/\bSimple\b/)).toBeInTheDocument();
+});
+
+// Red before Plan.PeriodFigures Phase 8b: the flows render as chart rows, not one summary line.
+it.fails("breakdown shows money moved as one line", async () => {
+  stubFetch();
+  renderDashboard();
+  const panel = within(
+    await screen.findByRole("region", {
+      name: "Portfolio gains, year to date",
+    }),
+  );
+
+  const summary = panel.getByText(matchesMoneyMovedSummary);
+  expect(summary.textContent).toMatch(
+    /Value at start\s*[:=]?\s*100\.00.*Bought\s*[:=]?\s*\+?50\.00.*Taken out \(sales, dividends\)\s*[:=]?\s*\+?41\.00.*Value at end\s*[:=]?\s*138\.00/s,
+  );
+  expect(
+    panel.queryAllByText("Bought").filter((label) => !summary.contains(label)),
+  ).toHaveLength(0);
 });
 
 it("nothing valued still shows the incomplete count", async () => {

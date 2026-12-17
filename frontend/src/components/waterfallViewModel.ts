@@ -63,6 +63,7 @@ export interface WaterfallView {
 }
 
 export interface PeriodWaterfallView extends WaterfallView {
+  flowSummary: { key: string; label: string; value: MoneyValue }[];
   percentHeading: string;
   caption: string;
 }
@@ -878,6 +879,7 @@ export function periodWaterfallView(
     currency: CURRENCY,
     rows,
     ...computeDomain(rows),
+    flowSummary: [],
     percentHeading: "% return",
     caption: `Total return % is ${method}${annualised}, as on Gains.`,
   };

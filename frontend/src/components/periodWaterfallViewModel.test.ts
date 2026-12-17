@@ -7,8 +7,11 @@ import {
 } from "../test/periodWaterfallFixtures";
 import { periodWaterfallView } from "./waterfallViewModel";
 
+const gainStepKeys = ["price", "fx", "income", "brokerage"];
+
 describe("periodWaterfallView", () => {
-  it("period rows run from start value to end value", () => {
+  // Red before Plan.PeriodFigures Phase 8b: rows still include start, bought, taken out and end, and the ladder starts at start plus bought.
+  it.fails("gain steps run from zero to total return", () => {
     const block = periodBlock();
     const { rows } = periodWaterfallView(
       block,
@@ -17,131 +20,119 @@ describe("periodWaterfallView", () => {
       "absolute",
     );
 
-    expect(rows.map(({ label }) => label)).toEqual([
-      "Value at start",
-      "Bought",
-      "Price effect",
-      "FX effect",
-      "Dividends",
-      "Brokerage costs",
-      "Taken out (sales, dividends)",
-      "Value at end",
-      "Total return",
+    expect(rows.map(({ key }) => key)).toEqual([
+      ...gainStepKeys,
+      "total-return",
     ]);
-    expect(rows[1]).toMatchObject({
-      kind: "flow",
-      direction: null,
-      value: money("50.00"),
-    });
-    expect(rows[6]).toMatchObject({
-      kind: "flow",
-      direction: null,
-      value: money("-41.00"),
-    });
-    expect(rows[5].value).toEqual(money("-3.00"));
-    const levels = [0, 100, 150, 178, 171, 182, 179, 138];
-    expect(rows.slice(0, 7).map(({ span }) => span)).toEqual(
-      levels.slice(1).map((to, i) => ({ from: levels[i], to })),
+    const steps = rows.slice(0, -1);
+    const gainSegments = [
+      { direction: "up", span: { from: 0, to: 28 } },
+      { direction: "down", span: { from: 28, to: 21 } },
+      { direction: "up", span: { from: 21, to: 32 } },
+      { direction: "down", span: { from: 32, to: 29 } },
+    ];
+    expect(steps.map(({ direction, span }) => ({ direction, span }))).toEqual(
+      gainSegments,
     );
-    expect(rows[7]).toMatchObject({
-      kind: "subtotal",
-      value: block.end_value_base,
-      span: { to: 138 },
-    });
-  });
+    expect(steps.at(-1)?.value).toEqual(money("-3.00"));
 
-  it("total row floats from start plus bought and stacks the four gain steps", () => {
-    const block = periodBlock();
-    const { rows } = periodWaterfallView(
-      block,
-      periodTotals(block),
-      "money_weighted",
-      "absolute",
-    );
     const total = rows.at(-1);
-
     expect(total).toMatchObject({
       kind: "total",
       value: block.total_return_base,
-      span: { from: 150, to: 179 },
+      span: { from: 0, to: 29 },
     });
     expect(
       total?.stackedSegments?.map(({ direction, span }) => ({
         direction,
         span,
       })),
-    ).toEqual([
-      { direction: "up", span: { from: 150, to: 178 } },
-      { direction: "down", span: { from: 178, to: 171 } },
-      { direction: "up", span: { from: 171, to: 182 } },
-      { direction: "down", span: { from: 182, to: 179 } },
+    ).toEqual(gainSegments);
+  });
+
+  // Red before Plan.PeriodFigures Phase 8b: flowSummary is empty.
+  it.fails("money moved is one summary, not rows", () => {
+    const block = periodBlock();
+    const { flowSummary } = periodWaterfallView(
+      block,
+      periodTotals(block),
+      "simple",
+      "absolute",
+    );
+
+    expect(flowSummary).toEqual([
+      { key: "start", label: "Value at start", value: block.start_value_base },
+      { key: "bought", label: "Bought", value: block.bought_base },
+      {
+        key: "taken-out",
+        label: "Taken out (sales, dividends)",
+        value: block.taken_out_base,
+      },
+      { key: "end", label: "Value at end", value: block.end_value_base },
     ]);
   });
 
-  it("rounding differences are shown, never absorbed", () => {
-    const zero = money("0.00");
-    const rounded = periodBlock({
-      start_value_base: money("10.00"),
-      bought_base: zero,
-      price_effect_base: zero,
-      fx_effect_base: zero,
-      income_base: zero,
-      brokerage_base: zero,
-      taken_out_base: zero,
-      end_value_base: money("10.01"),
-      total_return_base: zero,
-    });
-    const view = (block: typeof rounded) =>
+  // Red before Plan.PeriodFigures Phase 8b: gain rounding is only a stacked segment and cash rounding is a ladder row.
+  it.fails("rounding stays visible", () => {
+    const exact = periodBlock();
+    const view = (block: typeof exact) =>
       periodWaterfallView(block, periodTotals(block), "simple", "absolute");
 
-    // At full precision, 10.004 + 0.002 = 10.006.
-    const runningRows = view(rounded).rows;
-    expect(runningRows.slice(-3).map(({ label }) => label)).toEqual([
-      "Rounding",
-      "Value at end",
-      "Total return",
-    ]);
-    expect(runningRows.at(-3)).toMatchObject({
+    const gainRounding = view({ ...exact, total_return_base: money("29.01") });
+    expect(gainRounding.rows.at(-2)).toMatchObject({
+      key: "rounding",
+      label: "Rounding",
       kind: "flow",
       direction: null,
       value: money("0.01"),
-      span: { from: 10, to: 10.01 },
+      percent: null,
+      span: { from: 29, to: 29.01 },
     });
-    expect(
-      runningRows.find(({ label }) => label === "FX effect")?.value,
-    ).toEqual(zero);
-    expect(
-      runningRows.find(({ label }) => label === "Taken out (sales, dividends)")
-        ?.value,
-    ).toEqual(zero);
-    expect(
-      runningRows
-        .at(-1)
-        ?.stackedSegments?.filter(({ direction }) => direction === null) ?? [],
-    ).toHaveLength(0);
-
-    // At full precision, 9.996 + 0.004 price + 0.004 FX = 10.004.
-    const totalRows = view({
-      ...rounded,
-      end_value_base: money("10.00"),
-      total_return_base: money("0.01"),
-    }).rows;
-    expect(totalRows.some(({ label }) => label === "Rounding")).toBe(false);
-    expect(totalRows.at(-1)?.stackedSegments?.at(-1)).toMatchObject({
+    expect(gainRounding.rows.at(-1)?.stackedSegments?.at(-1)).toMatchObject({
+      key: "rounding",
       direction: null,
-      span: { from: 10, to: 10.01 },
+      span: { from: 29, to: 29.01 },
     });
-    expect(totalRows.find(({ label }) => label === "FX effect")?.value).toEqual(
-      zero,
+    expect(gainRounding.rows.find(({ key }) => key === "fx")?.value).toEqual(
+      exact.fx_effect_base,
+    );
+    expect(gainRounding.flowSummary.some(({ key }) => key === "rounding")).toBe(
+      false,
     );
 
-    const exactRows = view(periodBlock()).rows;
-    expect(exactRows.some(({ label }) => label === "Rounding")).toBe(false);
-    expect(exactRows.at(-1)?.stackedSegments).toHaveLength(4);
+    const flowRounding = view({ ...exact, end_value_base: money("138.01") });
+    expect(flowRounding.flowSummary.at(-1)).toEqual({
+      key: "rounding",
+      label: "Rounding",
+      value: money("0.01"),
+    });
+    expect(flowRounding.rows.find(({ key }) => key === "fx")?.value).toEqual(
+      exact.fx_effect_base,
+    );
+    expect(flowRounding.rows.some(({ key }) => key === "rounding")).toBe(false);
+    expect(flowRounding.rows.at(-1)?.stackedSegments).toHaveLength(4);
+
+    const noRounding = view(exact);
+    expect(noRounding.rows.some(({ key }) => key === "rounding")).toBe(false);
+    expect(noRounding.flowSummary.some(({ key }) => key === "rounding")).toBe(
+      false,
+    );
+    expect(noRounding.rows.at(-1)?.stackedSegments).toHaveLength(4);
   });
 
-  it("only the total row has a percent, and the caption names the method", () => {
-    const block = periodBlock();
+  // Red before Plan.PeriodFigures Phase 8b: every step percent is null and the caption omits the base.
+  it.fails("each gain step has a percent of start plus bought", () => {
+    const block = periodBlock({
+      start_value_base: money("6252064.93"),
+      bought_base: money("0.00"),
+      price_effect_base: money("26595.70"),
+      fx_effect_base: money("-700.00"),
+      income_base: money("1100.00"),
+      brokerage_base: money("3000.00"),
+      taken_out_base: money("3700000.00"),
+      end_value_base: money("2576060.63"),
+      total_return_base: money("23995.70"),
+    });
     for (const [method, kind, name, percent] of [
       ["money_weighted", "absolute", "Money-weighted", "12.34"],
       ["simple", "absolute", "Simple", "19.33"],
@@ -152,13 +143,69 @@ describe("periodWaterfallView", () => {
       const view = periodWaterfallView(block, totals, method, kind);
 
       expect(view.rows.at(-1)?.percent).toEqual(totals.total_return_percent);
-      expect(view.rows.slice(0, -1).map(({ percent }) => percent)).toEqual(
-        Array(view.rows.length - 1).fill(null),
-      );
+      expect(
+        gainStepKeys.map(
+          (step) => view.rows.find(({ key }) => key === step)?.percent,
+        ),
+      ).toEqual(["0.43", "-0.01", "0.02", "-0.05"].map(money));
       expect(view.percentHeading).toBe("% return");
+      expect(view.caption).toMatch(/value at start plus bought/i);
+      expect(view.caption).toContain("6,252,064.93 SEK");
       expect(view.caption).toContain(name);
       expect(view.caption.includes("annualised")).toBe(kind === "annualised");
     }
+
+    const withBuys = periodBlock();
+    const { rows } = periodWaterfallView(
+      withBuys,
+      periodTotals(withBuys),
+      "simple",
+      "absolute",
+    );
+    expect(rows.find(({ key }) => key === "price")?.percent).toEqual(
+      money("18.67"),
+    );
+  });
+
+  it("step percents are unavailable without a positive base", () => {
+    const unavailable = unavailablePeriodBlock();
+    for (const start of [
+      money("-50.00"),
+      money("-60.00"),
+      unavailable.start_value_base,
+    ]) {
+      const block = periodBlock({ start_value_base: start });
+      const totals = periodTotals(block);
+      const { rows } = periodWaterfallView(block, totals, "simple", "absolute");
+
+      expect(
+        gainStepKeys.map(
+          (step) => rows.find(({ key }) => key === step)?.percent,
+        ),
+      ).toEqual([null, null, null, null]);
+      expect(rows.at(-1)?.percent).toEqual(totals.total_return_percent);
+    }
+  });
+
+  // Red before Plan.PeriodFigures Phase 8b: the domain includes the portfolio value levels.
+  it.fails("the bar domain spans only the gains", () => {
+    const block = periodBlock({
+      price_effect_base: money("-8.00"),
+      fx_effect_base: money("14.00"),
+      end_value_base: money("123.00"),
+      total_return_base: money("14.00"),
+    });
+    const { minValue, maxValue } = periodWaterfallView(
+      block,
+      periodTotals(block),
+      "simple",
+      "absolute",
+    );
+
+    // The gain spans reach −8 and 17, with a little room at the right edge.
+    expect(minValue).toBe(-8);
+    expect(maxValue).toBeGreaterThanOrEqual(17);
+    expect(maxValue).toBeLessThan(18);
   });
 
   it("unavailable amounts stay unavailable", () => {
@@ -166,7 +213,9 @@ describe("periodWaterfallView", () => {
     const totals = periodTotals(block, block.total_return_base);
     const { rows } = periodWaterfallView(block, totals, "simple", "absolute");
 
-    expect(rows).toHaveLength(9);
+    expect(rows.map(({ key }) => key)).toEqual(
+      expect.arrayContaining([...gainStepKeys, "total-return"]),
+    );
     for (const row of rows) {
       expect(row.value).toEqual(block.total_return_base);
       expect(row.span).toBeNull();
