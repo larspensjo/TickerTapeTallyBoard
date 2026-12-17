@@ -8,6 +8,7 @@ project has agreed to do going forward.
 - One entry per decision. Decisions are commitments, not summaries of work.
 - Reversals of prior decisions get their own entry referencing the original.
 - Keep entries concise.
+- Three or four short lines: the rule, why, and only non-obvious consequences. No names of people; detail belongs in the design documents.
 - New entries go to the end of the file.
 
 ### When to add new entries
@@ -872,3 +873,18 @@ Decision: Every request that writes ledger transactions or import batches — cr
 Never: validate a ledger write against data read outside its write transaction; hold a ledger write transaction while waiting on the network or on a second database connection; report a busy refusal as a server error.
 Context: An external review on 2026-12-12 showed that two overlapping sales could both pass validation and leave a holding that could not be computed, and that two identical imports could both be committed.
 Consequences: Ledger writes queue behind one another for up to the busy timeout, and a busy refusal does not change the data revision. The command layer of 2026-06-16, when it is built, wraps this write instead of opening its own transaction. The explicit duplicate override is unchanged, and duplicate files stay detected by the stored file hash without a database constraint.
+
+## 2026-12-17 - Dashboard gains breakdown covers the selected period
+Decision: The Dashboard's gains breakdown shows what the holdings made over the selected period, and its total equals the Gains period total for the same range.
+Context: It showed lifetime gains beside period figures (a 10 SEK period gain appeared as 60 SEK); showing the period was preferred over relabelling it as gains through the end date.
+Consequences: The asset page's breakdown keeps its lifetime meaning.
+
+## 2026-12-17 - Period figures open at the last close before the period
+Decision: A period values holdings at its opening with the last close and exchange rate dated before its first day; Today is a calendar day.
+Context: Today showed zero gain on a holding that rose, and every range lost its first day's move.
+Consequences: On weekends, holidays and before the day's exchange rate, Today and the day-change card differ.
+
+## 2026-12-17 - Valuations use the split scale of the close they use; trades keep executed amounts
+Decision: Share counts are put on the split scale of the close they are multiplied by, and trades and dividends always count at the amounts actually executed; a holding whose close scale cannot be established is left out and counted as incomplete.
+Context: A split after a period turned a 10 SEK gain into a 40 SEK loss, and closes cached before a split counted at double.
+Consequences: Ledger splits remain the only source of share ratios.
