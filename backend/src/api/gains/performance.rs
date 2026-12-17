@@ -134,6 +134,8 @@ impl PerformanceAccumulator {
         }
     }
 
+    /// `start` is the period's clock start: the day before a chosen period's first day,
+    /// the first trade for "All".
     pub(super) fn into_percents(
         self,
         start: NaiveDate,

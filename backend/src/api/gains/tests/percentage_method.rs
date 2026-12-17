@@ -300,7 +300,6 @@ async fn total_return_percent(state: &AppState, query: &str) -> serde_json::Valu
 // A one-day period opens at the previous close: its clock starts there, so it is one day
 // long rather than zero.
 #[tokio::test]
-#[ignore = "red: a one-day period is zero days long, so money-weighted is unavailable"]
 async fn one_day_period_has_a_money_weighted_percent() {
     let state = AppState::for_tests().await;
     seed_june_fixture(&state).await;
@@ -309,7 +308,6 @@ async fn one_day_period_has_a_money_weighted_percent() {
 }
 
 #[tokio::test]
-#[ignore = "red: a one-day period is zero days long, so Modified Dietz is unavailable"]
 async fn one_day_period_has_a_modified_dietz_percent() {
     let state = AppState::for_tests().await;
     seed_june_fixture(&state).await;
@@ -324,7 +322,6 @@ async fn one_day_period_has_a_modified_dietz_percent() {
 // Opening 10,000; a buy of 12,000 on the day sits at the period's end, so it is neutral:
 // 24,000 at the end is the opening's 20% plus the buy.
 #[tokio::test]
-#[ignore = "red: a one-day period is zero days long, so money-weighted is unavailable"]
 async fn a_buy_on_the_day_leaves_todays_percent_unchanged() {
     let state = AppState::for_tests().await;
     let instrument_id = seed_june_fixture(&state).await;
@@ -336,7 +333,6 @@ async fn a_buy_on_the_day_leaves_todays_percent_unchanged() {
 // 1-30 June is 30 days from the opening close; a buy on 1 June is one day in, so its
 // Modified Dietz weight is 29/30: 4,000 / (10,000 + 29/30 x 10,000) = 20.34%.
 #[tokio::test]
-#[ignore = "red: a first-day buy gets full weight (20.00, not 20.34)"]
 async fn a_first_day_buy_counts_one_day_into_the_period() {
     let state = AppState::for_tests().await;
     let instrument_id = seed_june_fixture(&state).await;
@@ -357,4 +353,23 @@ async fn all_keeps_counting_from_the_first_trade() {
     seed_june_fixture(&state).await;
     let percent = total_return_percent(&state, "end_date=2026-06-30").await;
     assert_available(&percent, "20.00");
+}
+
+// A range from 30 June to 30 June a year later counts 366 days from the day before its
+// first day, so Modified Dietz annualises it; one day shorter stays as-is.
+#[tokio::test]
+async fn modified_dietz_annualises_past_a_year_counted_from_the_opening() {
+    let state = AppState::for_tests().await;
+    seed_june_fixture(&state).await;
+    for (start, kind) in [("2025-06-30", "annualised"), ("2025-07-01", "absolute")] {
+        let (status, body) = send(
+            &state,
+            "GET",
+            &format!("/api/gains?start_date={start}&end_date=2026-06-30&method=modified_dietz"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["display_percent_kind"], kind, "start {start}");
+    }
 }

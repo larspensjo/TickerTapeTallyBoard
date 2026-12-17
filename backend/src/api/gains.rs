@@ -89,6 +89,13 @@ pub async fn list(
     };
     let has_report_start =
         start_date.is_some() || ledgers.values().any(|ledger| !ledger.is_empty());
+    // A chosen period opens at the close before its first day, so its clock starts there:
+    // a one-day period is one day long and a first-day trade sits one day in. "All" holds
+    // nothing before its first trade and counts from that trade.
+    let clock_start = match start_date {
+        Some(d) => d.pred_opt().unwrap_or(d),
+        None => report_start_date,
+    };
 
     let mut valued_holdings = Vec::new();
     let mut gain_rows = Vec::new();
@@ -209,7 +216,7 @@ pub async fn list(
         currency_gain_percent,
         total_return_percent,
         display_percent_kind,
-    ) = perf_accum.into_percents(report_start_date, end_date, method);
+    ) = perf_accum.into_percents(clock_start, end_date, method);
 
     let percentage_method = match method {
         ReturnMethod::Xirr => "money_weighted",

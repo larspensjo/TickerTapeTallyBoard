@@ -12,6 +12,19 @@ use serde_json::{json, Value};
 
 const FETCHED_AT: &str = "2026-08-03T22:00:00Z";
 
+/// June's percent for a buy on 1 June worth 20% more on 30 June. The period's clock starts
+/// the day before the first day (31 May), so the buy sits one day into the 30-day period: money-
+/// weighted is 1.2^(30/29) − 1 and Modified Dietz is 0.2 / (29/30). A later split must not
+/// move any of them.
+fn june_percent(method: &str) -> &'static str {
+    match method {
+        "simple" => "20.00",
+        "modified_dietz" => "20.69",
+        "xirr" => "20.76",
+        other => panic!("unexpected method {other}"),
+    }
+}
+
 struct Holding {
     id: i64,
     symbol: &'static str,
@@ -156,9 +169,10 @@ async fn post_period_split_keeps_a_gain_for_every_method() {
         assert_available(&body["summary"]["market_value_base"], "60.00");
         // Both closes are on the adjusted scale: 10 shares × (6 − 5).
         assert_available(&body["summary"]["day_change_base"], "10.00");
-        if method != "xirr" {
-            assert_available(&body["totals"]["total_return_percent"], "20.00");
-        }
+        assert_available(
+            &body["totals"]["total_return_percent"],
+            june_percent(method),
+        );
     }
 }
 
@@ -167,7 +181,10 @@ async fn money_weighted_percent_is_already_right_under_a_later_split() {
     let state = five_shares_with_a_later_split().await;
 
     let body = june_gains(&state, "xirr").await;
-    assert_available(&body["totals"]["total_return_percent"], "20.00");
+    assert_available(
+        &body["totals"]["total_return_percent"],
+        june_percent("xirr"),
+    );
 }
 
 #[tokio::test]
@@ -212,7 +229,10 @@ async fn split_neutrality_regression_is_real() {
 
     for method in ["modified_dietz", "simple", "xirr"] {
         let body = june_gains(&state, method).await;
-        assert_available(&body["totals"]["total_return_percent"], "20.00");
+        assert_available(
+            &body["totals"]["total_return_percent"],
+            june_percent(method),
+        );
         assert_available(&body["totals"]["total_return_base"], "2000.00");
     }
 }

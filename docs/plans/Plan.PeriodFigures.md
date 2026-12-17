@@ -1474,7 +1474,7 @@ Red tests are marked `#[ignore]` with the red reason. Commit:
 
 ### Phase 9b — Periods count from the opening close (Claude)
 
-Implement; remove the `#[ignore]`s. Docs: the "Opening and end" bullet in
+Implement; remove the `#[ignore]`s. The split-scale tests that buy on the first day of 1–30 June change on purpose: money-weighted 20.76 and Modified Dietz 20.69 (the buy is one day into a 30-day period); Simple stays 20.00. Docs: the "Opening and end" bullet in
 `docs/Design.HighLevel.md`. Backend version → **0.42.0** (frontend stays 0.41.0;
 workspace version and `Cargo.lock` only).
 
