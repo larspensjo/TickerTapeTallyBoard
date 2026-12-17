@@ -10,6 +10,7 @@ use rust_decimal_macros::dec;
 use serde_json::json;
 use tower::ServiceExt;
 
+mod close_scale;
 mod gain_rows;
 mod percentage_method;
 mod period_boundaries;

@@ -314,6 +314,32 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "fixed by the date-aware price scale"]
+    async fn value_history_restates_closes_fetched_before_a_split() {
+        use crate::api::test_support::split;
+
+        let (state, holding) = split::before_refresh().await;
+        holding.close(&state, 11, 98, split::BEFORE).await;
+        holding.close(&state, 15, 50, split::AFTER).await;
+        holding.close(&state, 16, 51, split::AFTER).await;
+        let (status, body) = send(&state, "GET", "/api/portfolio/value-history", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let points = body["points"].as_array().expect("value history");
+        let expected = [
+            ("2026-06-11", "490.00"),
+            ("2026-06-12", "500.00"),
+            ("2026-06-15", "500.00"),
+            ("2026-06-16", "510.00"),
+        ];
+        assert_eq!(points.len(), expected.len());
+        for (point, (date, value)) in points.iter().zip(expected) {
+            assert_eq!(point["date"], date);
+            assert_eq!(point["value_base"], value, "{date}");
+            assert_eq!(point["incomplete"], false);
+        }
+    }
+
+    #[tokio::test]
     async fn sek_holding_produces_monotonic_value_points() {
         let state = AppState::for_tests().await;
         let id = instrument(&state, "ERICB", BASE_CURRENCY).await;

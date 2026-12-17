@@ -399,6 +399,24 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "fixed by the date-aware price scale"]
+    async fn rebalance_sizes_purchases_on_the_current_share_scale() {
+        let (state, holding) = crate::api::test_support::split::before_refresh().await;
+        set_conviction(&state, holding.id, "Medium").await;
+
+        // With only one candidate the entire 500 SEK goes to this purchase.
+        let (status, body) = send(&state, "GET", "/api/rebalance?amount=500", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_plan_status(&body, "available");
+        assert_eq!(body["plan"]["candidate_count"], 1);
+        let trade = &body["plan"]["rungs"][0]["trades"][0];
+        assert_eq!(trade["side"], "buy");
+        assert_eq!(trade["shares"], 10);
+        assert_eq!(trade["price_base"], "50.00");
+        assert_eq!(trade["amount_base"], "500.00");
+    }
+
+    #[tokio::test]
     async fn happy_path_builds_the_expected_ladder_and_supports_positive_and_negative_offsets() {
         let state = AppState::for_tests().await;
         seed_valued(&state, "AAA", 100, "1000", "Low").await;

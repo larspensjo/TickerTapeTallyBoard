@@ -12,6 +12,8 @@ use crate::api::router;
 use crate::db::{fx_rates, prices, provider_symbols};
 use crate::state::AppState;
 
+pub(crate) mod split;
+
 pub(crate) async fn send(
     state: &AppState,
     method: &str,

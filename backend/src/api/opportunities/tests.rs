@@ -9,6 +9,20 @@ use serde_json::{json, Value};
 
 mod evidence;
 
+#[tokio::test]
+#[ignore = "fixed by the date-aware price scale"]
+async fn price_versus_average_uses_the_current_share_scale() {
+    let (state, _) = crate::api::test_support::split::before_refresh().await;
+    let (status, body) = send(&state, "GET", "/api/opportunities", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let holding = row(&body, "ZZCARRY");
+    assert_eq!(holding["average_cost_native"], "40.00");
+    assert_eq!(
+        holding["price_vs_average_percent"],
+        json!({"status":"available","value":"25.00"})
+    );
+}
+
 fn date(value: &str) -> NaiveDate {
     value.parse().expect("date")
 }

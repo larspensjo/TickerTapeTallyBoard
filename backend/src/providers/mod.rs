@@ -48,6 +48,10 @@ impl MarketDataProvider {
         matches!(self, Self::Yahoo)
     }
 
+    pub fn restates_history_for_valuation(self) -> bool {
+        unimplemented!("identify providers that restate historical closes for valuation")
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Yahoo => "YAHOO",
@@ -566,6 +570,17 @@ mod tests {
 
     use chrono::NaiveDate;
     use rust_decimal_macros::dec;
+
+    #[test]
+    #[ignore = "fixed by the date-aware price scale"]
+    fn valuation_sources_restate_history() {
+        use MarketDataProvider::{Manual, NasdaqNordic, TwelveData, Yahoo};
+
+        assert!(Yahoo.restates_history_for_valuation());
+        assert!(NasdaqNordic.restates_history_for_valuation());
+        assert!(!TwelveData.restates_history_for_valuation());
+        assert!(!Manual.restates_history_for_valuation());
+    }
 
     #[test]
     fn only_yahoo_history_is_known_to_be_split_adjusted_at_fetch() {

@@ -228,6 +228,80 @@ async fn seed_writes_readable_ledgers_and_market_data() {
 }
 
 #[tokio::test]
+#[ignore = "fixed by the date-aware price scale"]
+async fn demo_split_holding_is_valued_on_one_scale() {
+    let data = fixed_dataset();
+    let state = crate::state::AppState::for_tests()
+        .await
+        .with_clock(crate::clock::Clock::fixed(data.end_date))
+        .with_mode(crate::config::Mode::Demo);
+    seed_for_date(&state.pool, data.end_date)
+        .await
+        .expect("seed");
+    let full = get_json(&state, "/api/portfolio/value-history").await;
+    for point in full["points"].as_array().expect("demo history") {
+        assert_eq!(point["incomplete"], false, "{point}");
+        assert_eq!(point["excluded_count"], 0, "{point}");
+    }
+
+    // Measure SKOG's contribution by taking only its price source out of
+    // this in-memory portfolio. The other holdings still supply the dates.
+    let skog = instruments::list(&state.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|instrument| instrument.symbol == "SKOG")
+        .expect("demo split holding");
+    let mut tx = state.pool.begin().await.unwrap();
+    let removed = provider_symbols::delete_by_instrument_id_in_tx(&mut tx, skog.id)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    tx.commit().await.unwrap();
+    let without = get_json(&state, "/api/portfolio/value-history").await;
+    let value_on = |history: &Value, date: NaiveDate| -> Decimal {
+        let day = date.to_string();
+        let point = history["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|point| point["date"] == day)
+            .expect("daily value around the split");
+        point["value_base"].as_str().unwrap().parse().unwrap()
+    };
+
+    let split = data
+        .transactions
+        .iter()
+        .find(|tx| {
+            data.instruments[tx.instrument_index].symbol == "SKOG"
+                && tx.kind == TransactionKind::Split
+        })
+        .expect("SKOG 2:1 split");
+    for offset in [-1, 0, 1] {
+        let date = split.trade_date + Duration::days(offset);
+        let price = data
+            .prices
+            .iter()
+            .find(|p| p.instrument_index == split.instrument_index && p.date == date)
+            .expect("SKOG close");
+        // For a 2:1 split the delta equals the original number of shares.
+        let quantity = if offset < 0 {
+            split.quantity
+        } else {
+            2 * split.quantity
+        };
+        let expected = Decimal::from(quantity) * price.close;
+        let actual = value_on(&full, date) - value_on(&without, date);
+        // Two independently rounded portfolio values can differ by a cent.
+        assert!(
+            (actual - expected).abs() <= dec!(0.01),
+            "{date}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn seeded_data_is_available_through_read_endpoints() {
     let pool = crate::db::testing::memory_pool().await;
     let today = NaiveDate::from_ymd_opt(2026, 7, 2).expect("date");

@@ -234,7 +234,7 @@ fn valuation_field_from_holding(valued_holding: &crate::domain::ValuedHolding) -
 #[cfg(test)]
 mod tests {
     use crate::api::test_support::{
-        holdings_by_symbol, instrument, seed_valued, send, set_conviction,
+        holdings_by_symbol, instrument, seed_valued, send, set_conviction, split,
     };
     use crate::state::AppState;
     use axum::http::StatusCode;
@@ -741,6 +741,60 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(visible["hidden_watchlist_pool_count"], 0);
         assert_eq!(visible["holdings"].as_array().expect("array").len(), 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "fixed by the date-aware price scale"]
+    async fn nasdaq_nordic_close_fetched_after_a_split_is_valued_as_adjusted() {
+        use crate::providers::MarketDataProvider::NasdaqNordic;
+
+        // The refreshed and original copies of Friday's close must agree.
+        // Valuing both as adjusted happens to pass the refreshed case alone.
+        for (fetched_at, close) in [(split::AFTER, 50), (split::BEFORE, 100)] {
+            let state = split::state().await;
+            let holding = split::Holding::buy(&state, "ZZNORDIC", "80", NasdaqNordic).await;
+            set_conviction(&state, holding.id, "Medium").await;
+            holding.split(&state).await;
+            holding.close(&state, 12, close, fetched_at).await;
+
+            let holdings = holdings_by_symbol(&state).await;
+            let row = &holdings["ZZNORDIC"];
+            assert_eq!(row["quantity"], 10);
+            assert_eq!(
+                row["valuation"]["market_value_base"],
+                json!({"status":"available","value":"500.00"}),
+                "fetched {fetched_at}"
+            );
+            assert_eq!(row["conviction_target"]["status"], "on_target");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "fixed by the date-aware price scale"]
+    async fn holdings_value_a_new_split_before_the_next_refresh() {
+        let (state, _) = split::before_refresh().await;
+        let holdings = holdings_by_symbol(&state).await;
+        let row = &holdings["ZZCARRY"];
+        assert_eq!(row["quantity"], 10);
+        assert_eq!(
+            row["valuation"]["market_value_base"],
+            json!({"status":"available","value":"500.00"})
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "fixed by the date-aware price scale"]
+    async fn day_change_across_a_split_uses_one_scale() {
+        let (state, holding) = split::before_refresh().await;
+        // Five shares at 100 become ten at 50. Only the move to 51 earns money.
+        for (close, change) in [(50, "0.00"), (51, "10.00")] {
+            holding.close(&state, 16, close, split::AFTER).await;
+            let holdings = holdings_by_symbol(&state).await;
+            assert_eq!(
+                holdings["ZZCARRY"]["valuation"]["day_change_base"],
+                json!({"status":"available","value":change})
+            );
+        }
     }
 
     /// The reported defect, end to end: an instrument no Yahoo mapping covers,
