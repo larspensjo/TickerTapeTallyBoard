@@ -1368,6 +1368,79 @@ Consequences: The line dips at an ex-date and recovers on payment; a dividend wi
 
 **Human testing:** after the rebuild, the 7D gain chart ends at the breakdown's total.
 
+---
+
+### Phase 8 — The Dashboard breakdown puts the gains first (added 2026-12-17)
+
+**Why.** On the real ledger the period breakdown's money-moved bars (13.7M bought, 9.3M
+taken out for "All") dwarf the gain steps, which shrink to slivers. Lars preferred the
+earlier lifetime breakdown, whose bars and per-row percentages were about the gains.
+He decided on 2026-12-17: bars only for the gain steps, the money moved as one line of
+text, and a percentage on each step. The figures and the backend are unchanged.
+
+**Design (frontend only; `periodWaterfallView` and the Dashboard panel).**
+
+- **Rows with bars:** Price effect, FX effect, Dividends, Brokerage costs, then Total
+  return. The ladder starts at 0; each step's span starts where the previous one ended.
+  Total return spans 0 → total with the existing stacked gain segments. The domain comes
+  from these rows only, so the gain bars use the panel's width.
+- **Gain rounding:** if the rounded steps do not sum to the rounded total, a neutral
+  "Rounding" row (kind `flow`, no direction, no percent) sits before Total return and a
+  neutral stacked segment is kept, as today.
+- **Money moved:** the view-model returns `flowSummary`, an ordered list of
+  `{ key, label, value }`: Value at start, Bought, Taken out (shown as a positive amount;
+  label "Taken out (sales, dividends)"), Value at end; plus "Rounding" when start + bought
+  + gain steps − taken out differs from the end value. The Dashboard renders it as one
+  line of small muted text under the heading, values formatted like the rest of the panel,
+  unavailable values shown as the panel's unavailable marker. No bars.
+- **Percentages:** each gain step's percent = its amount ÷ (value at start + bought) ×
+  100, two decimals, signed like the existing percent cells. Null when the base is
+  unavailable or ≤ 0, or the amount is unavailable. Rounding has no percent. Total return
+  keeps `totals.total_return_percent` (the method chosen on Gains). The column heading
+  stays "% return". The caption names both bases, e.g. "Step % is of value at start plus
+  bought (6,252,064.93 SEK). Total return % is Money-weighted, as on Gains." (with
+  ", annualised" as today). Steps need not sum to the total percent.
+- **Unchanged:** the asset page breakdown; the heading, Updating chip and incomplete
+  chip; colours (gains up/down, rounding neutral).
+
+### Phase 8a — Failing tests for the gains-first breakdown (Codex; Claude runs)
+
+Scaffolding: `flowSummary` on `PeriodWaterfallView` (typed, returned empty for now).
+
+| Test | Asserts | Planted fault after the fix |
+|---|---|---|
+| View-model (changed on purpose, replaces `period rows run from start value to end value`): `gain steps run from zero to total return` | Row keys: price, fx, income, brokerage, total-return (no start, bought, taken-out, end). First span starts at 0; each next starts at the previous end; total spans 0 → total. | Start the ladder at value at start plus bought. |
+| View-model: `money moved is one summary, not rows` | `flowSummary` lists start, bought, taken out (positive), end with the block's values in that order. | Leave taken out negative. |
+| View-model (changed on purpose, replaces the rounding test): `rounding stays visible` | Steps that do not sum to the total give a neutral Rounding row and segment; a start/bought/taken-out/end residual gives a Rounding summary entry; neither appears at zero. | Fold the residual into FX. |
+| View-model (changed on purpose, replaces `only the total row has a percent…`): `each gain step has a percent of start plus bought` | Fixture start 6,252,064.93, bought 0, price 26,595.70 → "0.43"; total row shows `totals.total_return_percent`; caption names the base amount and the method. | Divide by value at end. |
+| View-model: `step percents are unavailable without a positive base` | Base 0 or unavailable → every step percent null; total percent unchanged. | Default to 0.00. |
+| View-model: `the bar domain spans only the gains` | Domain min/max bound the gain spans and 0, not the start or end value. | Include value at end in the domain. |
+| Component (role/text, Dashboard): `breakdown shows money moved as one line` | The panel shows "Value at start", "Bought", "Taken out (sales, dividends)", "Value at end" with their amounts as text, and no row labelled "Bought" in the breakdown list. | Render the flows as rows. |
+| Browser (changed on purpose): `periodWaterfallColours.browser.test.tsx` | Rounding bar computes to `--wf-bar-subtotal`; gain amounts use `--up`/`--down`; the summary line uses the muted text colour. | Colour rounding by sign. |
+| Browser (changed on purpose): `periodWaterfallLayout.browser.test.tsx` | At 420 px the percent column and the wrapping summary line and caption stay inside the panel. | Prevent the summary line from wrapping. |
+
+Red runs as in 5a: Claude records each red reason and marks red tests `it.fails`.
+Commit: `Plan.PeriodFigures Phase 8a: Failing tests for the gains-first breakdown`.
+
+### Phase 8b — The breakdown puts the gains first (Codex; Claude runs)
+
+Implement the design; flip every `it.fails`. Docs (Codex may edit; never the decision
+log): `docs/VisualDesign.DarkTheme.md` "Period gains breakdown" note (gain bars only,
+money-moved line, per-step percent) and the `docs/Design.HighLevel.md` "Period breakdown"
+bullet (percentages). Versions → **0.41.0** in both manifests (kept aligned), with
+`Cargo.lock` and only the two root lines of `frontend/package-lock.json`.
+
+**Verification:** frontend check set, `npm.cmd run test:browser`, backend build/clippy for
+the version change, workspace clippy (manifest changed), every 8a planted fault red then
+reverted, a demo screenshot of "All" and "7D", and a fresh Claude review.
+
+Commit: `Plan.PeriodFigures Phase 8b: The breakdown puts the gains first`.
+
+**Decision log:** none expected; this is display. If the review finds a durable
+commitment, propose a short entry for Lars's yes.
+
+**Human testing:** Lars compares the rebuilt "All" breakdown with the earlier picture.
+
 ## Documents to update
 
 | Document | Change | Phase |
