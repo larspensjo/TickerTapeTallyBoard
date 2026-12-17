@@ -893,3 +893,8 @@ Consequences: Ledger splits remain the only source of share ratios.
 Decision: The Dashboard gain chart counts each dividend as gain on its payment date, in both the SEK and the percentage line.
 Context: Ex-dividend, the chart read low under a "Portfolio gains" heading and disagreed with the breakdown beside it.
 Consequences: The line dips at an ex-date and recovers on payment; a dividend without an amount or rate stops the line from its date.
+
+## 2026-12-17 - Time-weighted percentages count from the opening — refines 2026-06-20 Canonical Performance Period For Additive Subtotals
+Decision: Money-weighted and Modified Dietz count a chosen period from the day before its first day, where its opening stands; "All" counts from its first trade.
+Context: A one-day period otherwise has no length, so Today had no percentage.
+Consequences: Modified Dietz annualises a year and a day, such as 12M.
