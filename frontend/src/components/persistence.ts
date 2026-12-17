@@ -15,14 +15,24 @@ function storage(): Storage | null {
 }
 
 export function loadRawSetting<T>(
-  _key: string,
-  _parse: (raw: string | null) => T,
+  key: string,
+  parse: (raw: string | null) => T,
 ): T {
-  throw new Error("not implemented");
+  let raw: string | null = null;
+  try {
+    raw = storage()?.getItem(key) ?? null;
+  } catch {
+    // Read failures use the same fallback as a missing setting.
+  }
+  return parse(raw);
 }
 
-export function saveRawSetting(_key: string, _value: string): void {
-  throw new Error("not implemented");
+export function saveRawSetting(key: string, value: string): void {
+  try {
+    storage()?.setItem(key, value);
+  } catch {
+    // Ignore storage failures; the setting still applies for this session.
+  }
 }
 
 /**

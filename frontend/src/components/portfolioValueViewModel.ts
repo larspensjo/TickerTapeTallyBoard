@@ -2,6 +2,7 @@ import type {
   DateRange,
   GainsPeriod,
   GainsResponse,
+  ReportPeriod,
   ValueHistoryPoint,
   ValueHistoryResponse,
 } from "../api/types";
@@ -384,6 +385,19 @@ export interface ChartHeadingPeriod {
   endDate: string | null;
 }
 
+export function displayedGainsPeriod(
+  preset: GainsPeriod,
+  reportPeriod: ReportPeriod | undefined,
+  isPlaceholderData: boolean,
+): ChartHeadingPeriod | null {
+  if (isPlaceholderData || !reportPeriod) return null;
+  return {
+    preset,
+    startDate: reportPeriod.start_date,
+    endDate: reportPeriod.end_date,
+  };
+}
+
 /**
  * The heading names a period only when the displayed response actually
  * resolved one; a stale or absent period drops the clause rather than
@@ -400,7 +414,7 @@ export function chartPanelHeading({
 }): string {
   const subject = view === "gain" ? "Portfolio gain" : "Portfolio value";
   const suffix = view === "gain" && unit === "percent" ? "(%)" : "(SEK)";
-  const name = period ? periodName(period) : null;
+  const name = periodHeading(period);
 
   return name ? `${subject}, ${name} ${suffix}` : `${subject} ${suffix}`;
 }
@@ -413,14 +427,8 @@ function periodName(period: ChartHeadingPeriod): string {
   return "custom range";
 }
 
-export function periodHeading(_period: ChartHeadingPeriod | null): string {
-  throw new Error("not implemented");
-}
-
-export function periodDividendCaveatApplies(
-  _data: Pick<GainsResponse, "period_waterfall"> | undefined,
-): boolean {
-  throw new Error("not implemented");
+export function periodHeading(period: ChartHeadingPeriod | null): string {
+  return period ? periodName(period) : "";
 }
 
 /**
@@ -428,16 +436,11 @@ export function periodDividendCaveatApplies(
  * caveat is shown, but only when the period actually contains dividends.
  */
 export function dividendCaveatApplies(
-  waterfall:
-    | {
-        income_base: { status: string; value?: string };
-        income_not_tracked: boolean;
-      }
-    | undefined,
+  data: Pick<GainsResponse, "period_waterfall"> | undefined,
 ): boolean {
-  if (!waterfall || waterfall.income_not_tracked) return false;
-  if (waterfall.income_base.status !== "available") return false;
+  const income = data?.period_waterfall.income_base;
+  if (income?.status !== "available") return false;
 
-  const income = Number(waterfall.income_base.value);
-  return Number.isFinite(income) && income !== 0;
+  const amount = Number(income.value);
+  return Number.isFinite(amount) && amount !== 0;
 }

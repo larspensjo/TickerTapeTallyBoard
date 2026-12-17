@@ -90,6 +90,7 @@ function CapitalBase({
 
 function barClass(row: WaterfallRow): string {
   if (row.kind === "base") return "wf-bar base";
+  if (row.kind === "flow") return "wf-bar flow";
   if (row.kind === "subtotal") return "wf-bar subtotal";
   if (row.kind === "total") return "wf-bar total";
   if (row.direction === "up") return "wf-bar up";
@@ -98,6 +99,7 @@ function barClass(row: WaterfallRow): string {
 }
 
 function segmentClass(seg: StackedSegment): string {
+  if (seg.key === "rounding") return "wf-bar flow";
   if (seg.direction === null) return "wf-bar base";
   if (seg.direction === "up") return "wf-bar up";
   if (seg.direction === "down") return "wf-bar down";
@@ -177,6 +179,10 @@ function StackedTrack({
             key={seg.key}
             className={segmentClass(seg)}
             style={{ left: `${left}%`, width: `${width}%` }}
+            {...(seg.description
+              ? { role: "img", "aria-label": seg.description }
+              : {})}
+            title={seg.description}
           />
         );
       })}
@@ -187,6 +193,15 @@ function StackedTrack({
 function ValueCell({ row }: { row: WaterfallRow }) {
   if (row.kind === "placeholder") {
     return <span className="wf-placeholder">Not tracked yet</span>;
+  }
+  if (row.kind === "flow" && row.value.status === "available") {
+    const sign = Number(row.value.value) > 0 ? "+" : "";
+    return (
+      <strong className="number">
+        {sign}
+        {formatGroupedNumber(row.value.value)}
+      </strong>
+    );
   }
   const tone =
     row.kind === "base" || row.kind === "subtotal" ? "plain" : "signed";
@@ -220,6 +235,8 @@ export function GainsWaterfall({
   title = "Gains breakdown",
   className = "panel asset-panel",
   headerRight,
+  percentHeading = "% of cost",
+  caption,
 }: {
   view: WaterfallView;
   title?: string;
@@ -241,7 +258,7 @@ export function GainsWaterfall({
       </div>
       <div className="wf-head">
         <span className="wf-col-amount">{view.currency}</span>
-        <span className="wf-col-pct">% of cost</span>
+        <span className="wf-col-pct">{percentHeading}</span>
       </div>
       <div className="wf-rows">
         {view.rows.map((row) => (
@@ -270,6 +287,7 @@ export function GainsWaterfall({
           </div>
         ))}
       </div>
+      {caption ? <p className="chart-caption">{caption}</p> : null}
     </section>
   );
 }

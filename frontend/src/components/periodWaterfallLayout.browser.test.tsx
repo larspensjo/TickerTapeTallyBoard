@@ -17,8 +17,7 @@ function textRects(element: HTMLElement): DOMRect[] {
   return Array.from(range.getClientRects());
 }
 
-// Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-it.fails("fits the percent heading and wraps the caption in a 420 px panel", async () => {
+it("fits the percent heading and wraps the caption in a 420 px panel", async () => {
   await page.viewport(800, 900);
   const block = periodBlock();
   const view = periodWaterfallView(

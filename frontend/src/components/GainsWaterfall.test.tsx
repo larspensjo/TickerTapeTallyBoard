@@ -36,7 +36,7 @@ const view: WaterfallView = {
       key: "income",
       label: "Dividend income",
       kind: "placeholder",
-      value: { status: "unavailable", reasons: ["income_not_tracked"] },
+      value: { status: "unavailable", reasons: [] },
       direction: null,
       percent: null,
       span: null,

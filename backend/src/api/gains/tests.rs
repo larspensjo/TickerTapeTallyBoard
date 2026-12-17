@@ -15,7 +15,6 @@ mod gain_rows;
 mod percentage_method;
 mod period_boundaries;
 mod period_waterfall;
-mod portfolio_waterfall;
 mod report_period;
 mod split_scale;
 

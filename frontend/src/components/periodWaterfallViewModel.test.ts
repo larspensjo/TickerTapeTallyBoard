@@ -6,12 +6,11 @@ import {
   periodTotals,
   unavailablePeriodBlock,
 } from "../test/periodWaterfallFixtures";
-import { periodDividendCaveatApplies } from "./portfolioValueViewModel";
+import { dividendCaveatApplies } from "./portfolioValueViewModel";
 import { periodWaterfallView } from "./waterfallViewModel";
 
 describe("periodWaterfallView", () => {
-  // Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-  it.fails("period rows run from start value to end value", () => {
+  it("period rows run from start value to end value", () => {
     const block = periodBlock();
     const { rows } = periodWaterfallView(
       block,
@@ -53,8 +52,7 @@ describe("periodWaterfallView", () => {
     });
   });
 
-  // Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-  it.fails("total row floats from start plus bought and stacks the four gain steps", () => {
+  it("total row floats from start plus bought and stacks the four gain steps", () => {
     const block = periodBlock();
     const { rows } = periodWaterfallView(
       block,
@@ -82,8 +80,7 @@ describe("periodWaterfallView", () => {
     ]);
   });
 
-  // Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-  it.fails("rounding differences are shown, never absorbed", () => {
+  it("rounding differences are shown, never absorbed", () => {
     const zero = money("0.00");
     const rounded = periodBlock({
       start_value_base: money("10.00"),
@@ -145,8 +142,7 @@ describe("periodWaterfallView", () => {
     expect(exactRows.at(-1)?.stackedSegments).toHaveLength(4);
   });
 
-  // Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-  it.fails("only the total row has a percent, and the caption names the method", () => {
+  it("only the total row has a percent, and the caption names the method", () => {
     const block = periodBlock();
     for (const [method, kind, name, percent] of [
       ["money_weighted", "absolute", "Money-weighted", "12.34"],
@@ -167,8 +163,7 @@ describe("periodWaterfallView", () => {
     }
   });
 
-  // Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-  it.fails("unavailable amounts stay unavailable", () => {
+  it("unavailable amounts stay unavailable", () => {
     const block = unavailablePeriodBlock();
     const totals = periodTotals(block, block.total_return_base);
     const { rows } = periodWaterfallView(block, totals, "simple", "absolute");
@@ -182,22 +177,21 @@ describe("periodWaterfallView", () => {
   });
 });
 
-// Red until Phase 5b (recorded on 740b5f8): periodDividendCaveatApplies throws not implemented.
-it.fails("dividend caveat follows period income", () => {
+it("dividend caveat follows period income", () => {
   for (const income of ["11.00", "-11.00"]) {
     expect(
-      periodDividendCaveatApplies(
+      dividendCaveatApplies(
         gainsResponse({}, periodBlock({ income_base: money(income) })),
       ),
     ).toBe(true);
   }
   expect(
-    periodDividendCaveatApplies(
+    dividendCaveatApplies(
       gainsResponse({}, periodBlock({ income_base: money("0.00") })),
     ),
   ).toBe(false);
   expect(
-    periodDividendCaveatApplies(gainsResponse({}, unavailablePeriodBlock())),
+    dividendCaveatApplies(gainsResponse({}, unavailablePeriodBlock())),
   ).toBe(false);
-  expect(periodDividendCaveatApplies(undefined)).toBe(false);
+  expect(dividendCaveatApplies(undefined)).toBe(false);
 });

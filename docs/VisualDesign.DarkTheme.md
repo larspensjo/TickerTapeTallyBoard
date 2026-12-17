@@ -251,6 +251,15 @@ refresh" while retained figures stay visible. Source update and attempt dates
 use backend local calendar dates. Demo shows source details with no correction
 controls.
 
+**Period gains breakdown** — the Dashboard heading names the displayed period.
+While a new range loads and the previous rows are visible, the heading reads
+“Portfolio gains” with a neutral “Updating” chip. Bought, Taken out, and any
+Rounding entry use `--wf-bar-subtotal` for their bars and plain signed amounts.
+The Rounding segment in the total bar uses the same fill. Green and red are
+reserved for gain effects and the signed total amounts. The “% return” column
+shows the total percentage and the muted caption below the bars names its
+return method and whether it is annualised.
+
 **Opportunities table** — the density spec above, read-only, no column-header
 sorting. The panel header carries two segmented controls: the window ("1 week",
 "2 weeks", "30 days") and the order ("Best candidates first", the default,

@@ -79,6 +79,8 @@ export function priceChangeReasonLabel(
       return "Start price is zero";
     case "split_in_period":
       return "Share split in this period";
+    case "split_scale_unknown":
+      return reasonLabel(code);
     default:
       return code.replaceAll("_", " ");
   }
@@ -213,6 +215,8 @@ export function priceVersusAverageReasonLabel(code: string): string {
       return "Price in another currency";
     case "zero_average_cost":
       return "Average price is zero";
+    case "split_scale_unknown":
+      return reasonLabel(code);
     default:
       return code.replaceAll("_", " ");
   }

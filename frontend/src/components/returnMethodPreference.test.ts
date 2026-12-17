@@ -10,8 +10,7 @@ afterEach(() => {
   localStorage.removeItem(KEY);
 });
 
-// Red until Phase 5b (recorded on 740b5f8): loadReturnMethod throws not implemented.
-it.fails("stored raw method strings are read and written unchanged", () => {
+it("stored raw method strings are read and written unchanged", () => {
   localStorage.removeItem(KEY);
   expect(loadReturnMethod()).toBe("xirr");
 

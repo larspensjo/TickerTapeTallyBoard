@@ -129,10 +129,6 @@ export function gainsResponse(
   overrides: Partial<GainsResponse> = {},
   block = periodBlock(),
 ): GainsResponse {
-  const oldTotal =
-    block.total_return_base.status === "available"
-      ? money("20.00")
-      : block.total_return_base;
   return {
     data_revision: dataRevision,
     as_of_date: valuationDate,
@@ -152,22 +148,6 @@ export function gainsResponse(
     totals: periodTotals(block),
     rows: [],
     period_waterfall: block,
-    portfolio_waterfall: {
-      cost_basis_base: money("100.00"),
-      held_fee_component_base: zero,
-      price_effect_base: money("20.00"),
-      fx_effect_base: zero,
-      market_value_base: money("120.00"),
-      realized_gain_base: zero,
-      realized_fee_base: zero,
-      realized_cost_basis_base: zero,
-      brokerage_total_base: zero,
-      income_base: zero,
-      unrealized_gain_base: money("20.00"),
-      total_return_base: oldTotal,
-      income_not_tracked: false,
-      excluded_rows: 0,
-    },
     report_period: { start_date: "2026-01-01", end_date: valuationDate },
     percentage_method: "money_weighted",
     display_percent_kind: "absolute",

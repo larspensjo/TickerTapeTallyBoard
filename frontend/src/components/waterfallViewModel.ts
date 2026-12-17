@@ -5,12 +5,12 @@ import type {
   MoneyValue,
   PercentValue,
   PeriodWaterfall,
-  PortfolioWaterfall,
 } from "../api/types";
 
 export type WaterfallKind =
   | "base"
   | "effect"
+  | "flow"
   | "subtotal"
   | "total"
   | "placeholder";
@@ -18,9 +18,10 @@ export type WaterfallDirection = "up" | "down" | "flat";
 
 export interface StackedSegment {
   key: string;
-  /** null = gray base (cost basis anchor or surviving value) */
+  /** null = a neutral capital or rounding segment */
   direction: WaterfallDirection | null;
   span: { from: number; to: number };
+  description?: string;
 }
 
 export interface CapitalStack {
@@ -40,9 +41,9 @@ export interface WaterfallRow {
   label: string;
   kind: WaterfallKind;
   value: MoneyValue;
-  /** Coloring hint for effect/total rows; null for base/subtotal/placeholder. */
+  /** Coloring hint for effect and total rows. */
   direction: WaterfallDirection | null;
-  /** Display-only percent vs cost basis; null when the row has no meaningful percent. */
+  /** Display-only percent, or null when the row has no percent. */
   percent: PercentValue | null;
   /** Display-only bar geometry in base-currency units; null when there is no bar. */
   span: { from: number; to: number } | null;
@@ -169,7 +170,7 @@ function placeholderRow(key: string, label: string): WaterfallRow {
     key,
     label,
     kind: "placeholder",
-    value: { status: "unavailable", reasons: ["income_not_tracked"] },
+    value: { status: "unavailable", reasons: [] },
     direction: null,
     percent: null,
     span: null,
@@ -177,15 +178,11 @@ function placeholderRow(key: string, label: string): WaterfallRow {
 }
 
 function isIncomeNotTracked(value: MoneyValue): boolean {
-  return (
-    value.status === "unavailable" &&
-    value.reasons.includes("income_not_tracked")
-  );
+  return value.status === "unavailable" && value.reasons.length === 0;
 }
 
 // Pushes an income row or a placeholder when income is not tracked.
-// When income is tracked (available or unavailable for a reason other than income_not_tracked),
-// delegates to pushEffect and returns the updated running total.
+// Tracked income delegates to pushEffect and returns the updated running total.
 function incomeRow(
   income: MoneyValue,
   incomeNotTracked: boolean,
@@ -741,36 +738,147 @@ function closedWaterfall(gain: GainsRow): WaterfallView {
   return { mode: "closed", currency: CURRENCY, rows, minValue, maxValue };
 }
 
-export function portfolioWaterfallView(
-  block: PortfolioWaterfall,
-): WaterfallView {
-  return buildGrossOpenWaterfallView({
-    costBasis: block.cost_basis_base,
-    heldFeeComponent: block.held_fee_component_base,
-    priceEffect: block.price_effect_base,
-    fxEffect: block.fx_effect_base,
-    marketValue: block.market_value_base,
-    unrealizedGain: block.unrealized_gain_base,
-    realizedGain: block.realized_gain_base,
-    realizedFee: block.realized_fee_base,
-    realizedCostBasis: block.realized_cost_basis_base,
-    brokerageTotal: block.brokerage_total_base,
-    income: block.income_base,
-    incomeNotTracked: block.income_not_tracked,
-  });
-}
-
 export function waterfallView(gain: GainsRow): WaterfallView {
   return gain.position_status === "closed"
     ? closedWaterfall(gain)
     : openWaterfall(gain);
 }
 
+// The API serializes each period amount to exactly two decimal places.
+function periodCents(value: MoneyValue): bigint | null {
+  return value.status === "available"
+    ? BigInt(value.value.replace(".", ""))
+    : null;
+}
+
+function periodMoney(cents: bigint) {
+  const magnitude = cents < 0n ? -cents : cents;
+  const digits = magnitude.toString().padStart(3, "0");
+  return {
+    status: "available" as const,
+    value: `${cents < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`,
+  };
+}
+
+function negatePeriodMoney(value: MoneyValue): MoneyValue {
+  const cents = periodCents(value);
+  return cents === null ? value : periodMoney(-cents);
+}
+
+function periodSpan(
+  from: bigint,
+  to: bigint,
+): NonNullable<WaterfallRow["span"]> {
+  return { from: Number(from) / 100, to: Number(to) / 100 };
+}
+
+const RETURN_METHOD_NAMES: Record<GainsResponse["percentage_method"], string> =
+  {
+    money_weighted: "Money-weighted",
+    simple: "Simple",
+    modified_dietz: "Modified Dietz",
+  };
+
 export function periodWaterfallView(
-  _block: PeriodWaterfall,
-  _totals: GainsTotals,
-  _percentageMethod: GainsResponse["percentage_method"],
-  _displayPercentKind: GainsResponse["display_percent_kind"],
+  block: PeriodWaterfall,
+  totals: GainsTotals,
+  percentageMethod: GainsResponse["percentage_method"],
+  displayPercentKind: GainsResponse["display_percent_kind"],
 ): PeriodWaterfallView {
-  throw new Error("not implemented");
+  const rows = [
+    levelRow("start", "Value at start", "base", block.start_value_base),
+  ];
+  let running = periodCents(block.start_value_base);
+
+  function pushStep(
+    key: string,
+    label: string,
+    kind: "effect" | "flow",
+    value: MoneyValue,
+  ) {
+    const cents = periodCents(value);
+    const next = running === null || cents === null ? null : running + cents;
+    rows.push({
+      key,
+      label,
+      kind,
+      value,
+      direction:
+        kind === "effect" && cents !== null ? directionOf(Number(cents)) : null,
+      percent: null,
+      span:
+        running === null || next === null ? null : periodSpan(running, next),
+    });
+    running = next;
+  }
+
+  pushStep("bought", "Bought", "flow", block.bought_base);
+  const totalBase = running;
+  const firstGainRow = rows.length;
+  pushStep("price", "Price effect", "effect", block.price_effect_base);
+  pushStep("fx", "FX effect", "effect", block.fx_effect_base);
+  pushStep("income", "Dividends", "effect", block.income_base);
+  pushStep(
+    "brokerage",
+    "Brokerage costs",
+    "effect",
+    negatePeriodMoney(block.brokerage_base),
+  );
+  const gainsEnd = running;
+  const gainSteps = rows.slice(firstGainRow);
+
+  pushStep(
+    "taken-out",
+    "Taken out (sales, dividends)",
+    "flow",
+    negatePeriodMoney(block.taken_out_base),
+  );
+  const end = periodCents(block.end_value_base);
+  if (end !== null && running !== null && end !== running) {
+    pushStep("rounding", "Rounding", "flow", periodMoney(end - running));
+  }
+  rows.push(levelRow("end", "Value at end", "subtotal", block.end_value_base));
+
+  const total = periodCents(block.total_return_base);
+  const totalEnd =
+    totalBase === null || total === null ? null : totalBase + total;
+  let stackedSegments: StackedSegment[] | undefined;
+  if (gainsEnd !== null && totalEnd !== null) {
+    stackedSegments = gainSteps.flatMap(({ key, direction, span }) =>
+      span ? [{ key, direction, span }] : [],
+    );
+    if (totalEnd !== gainsEnd) {
+      const rounding = periodMoney(totalEnd - gainsEnd);
+      stackedSegments.push({
+        key: "rounding",
+        direction: null,
+        span: periodSpan(gainsEnd, totalEnd),
+        description: `Rounding ${rounding.value} ${CURRENCY}`,
+      });
+    }
+  }
+  rows.push({
+    key: "total-return",
+    label: "Total return",
+    kind: "total",
+    value: block.total_return_base,
+    direction: total === null ? null : directionOf(Number(total)),
+    percent: totals.total_return_percent,
+    span:
+      totalBase === null || totalEnd === null
+        ? null
+        : periodSpan(totalBase, totalEnd),
+    stackedSegments,
+  });
+
+  const method = RETURN_METHOD_NAMES[percentageMethod];
+  const annualised = displayPercentKind === "annualised" ? ", annualised" : "";
+  return {
+    mode: "open",
+    currency: CURRENCY,
+    rows,
+    ...computeDomain(rows),
+    percentHeading: "% return",
+    caption: `Total return % is ${method}${annualised}, as on Gains.`,
+  };
 }

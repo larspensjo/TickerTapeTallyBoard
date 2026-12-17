@@ -3,9 +3,10 @@ import { type ReturnMethod, useGains } from "../api/queries";
 import type { DateRange } from "../api/types";
 import { AsyncBoundary } from "./AsyncBoundary";
 import type { DatePreset } from "./DateRangeSelector";
-import { GainsTable, loadReturnMethod } from "./GainsTable";
+import { GainsTable } from "./GainsTable";
 import { LedgerEntryInvitation } from "./LedgerEntryInvitation";
 import { isBoolean, loadSetting, saveSetting } from "./persistence";
+import { loadReturnMethod, saveReturnMethod } from "./returnMethodPreference";
 import { useAppMode } from "./useAppMode";
 
 const INCLUDE_CLOSED_POSITIONS_KEY = "gains.includeClosedPositions";
@@ -51,14 +52,14 @@ export function GainsPage({
 }: GainsPageProps) {
   const { canMutate } = useAppMode();
   const [filter, setFilter] = useState("");
-  const [state, dispatch] = useReducer(gainsPageReducer, {
+  const [state, dispatch] = useReducer(gainsPageReducer, undefined, () => ({
     includeClosedPositions: loadSetting(
       INCLUDE_CLOSED_POSITIONS_KEY,
       isBoolean,
       false,
     ),
     returnMethod: loadReturnMethod(),
-  });
+  }));
 
   const gainsQuery = useGains({
     includeClosedPositions: state.includeClosedPositions,
@@ -113,9 +114,10 @@ export function GainsPage({
             valuationDate={valuationDate}
             displayPercentKind={gainsQuery.data?.display_percent_kind}
             returnMethod={state.returnMethod}
-            onReturnMethodChange={(returnMethod) =>
-              dispatch({ type: "returnMethodChanged", returnMethod })
-            }
+            onReturnMethodChange={(returnMethod) => {
+              saveReturnMethod(returnMethod);
+              dispatch({ type: "returnMethodChanged", returnMethod });
+            }}
           />
         </AsyncBoundary>
       </article>

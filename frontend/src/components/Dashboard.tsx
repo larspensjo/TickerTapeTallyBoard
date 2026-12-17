@@ -1,30 +1,38 @@
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useGains, usePortfolioValueHistory } from "../api/queries";
 import type { DateRange, GainsRow } from "../api/types";
 import { compactPriceFormat } from "./chartTheme";
 import { type DatePreset, DateRangeSelector } from "./DateRangeSelector";
-import { type MoverRow, topMovers } from "./dashboardSelectors";
+import {
+  dashboardGainsRequest,
+  type MoverRow,
+  topMovers,
+} from "./dashboardSelectors";
 import { GainsWaterfall } from "./GainsWaterfall";
 import { LedgerEntryInvitation } from "./LedgerEntryInvitation";
 import { type GainUnit, PortfolioGainChart } from "./PortfolioGainChart";
 import { PortfolioTreemap } from "./PortfolioTreemap";
 import { isOneOf, usePersistentSetting } from "./persistence";
 import {
+  type ChartHeadingPeriod,
   chartPanelHeading,
+  displayedGainsPeriod,
   dividendCaveatApplies,
   ledgerHasNoTransactions,
   type PeriodGainSeries,
   type PeriodGainStatus,
   periodGainSeries,
+  periodHeading,
   periodValueSeries,
   referenceEdgeTag,
   valueHistoryWindow,
 } from "./portfolioValueViewModel";
+import { loadReturnMethod } from "./returnMethodPreference";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { useAppMode } from "./useAppMode";
 import { formatGroupedNumber } from "./valuationDisplay";
-import { portfolioWaterfallView } from "./waterfallViewModel";
+import { periodWaterfallView } from "./waterfallViewModel";
 
 export interface DashboardProps {
   selectedDatePreset: DatePreset;
@@ -41,19 +49,23 @@ export function Dashboard({
   onDatePresetChange,
   onDateRangeChange,
 }: DashboardProps) {
-  const gainsQuery = useGains({
-    period: selectedDatePreset,
-    ...(selectedDatePreset === "custom"
-      ? { startDate: customRange.startDate, endDate: customRange.endDate }
-      : {}),
-  });
+  const [method] = useState(() => loadReturnMethod());
+  const gainsQuery = useGains(
+    dashboardGainsRequest(selectedDatePreset, customRange, method),
+  );
   const valueHistory = usePortfolioValueHistory();
+  const displayedPeriod = displayedGainsPeriod(
+    selectedDatePreset,
+    gainsQuery.data?.report_period,
+    gainsQuery.isPlaceholderData,
+  );
 
   return (
     <section className="dashboard" aria-label="Portfolio dashboard">
       <DashboardChartPanel
         query={valueHistory}
         gainsQuery={gainsQuery}
+        displayedPeriod={displayedPeriod}
         selectedDatePreset={selectedDatePreset}
         customRange={customRange}
         valuationDate={valuationDate}
@@ -62,7 +74,10 @@ export function Dashboard({
       />
       <div className="dashboard-row">
         <TopMoversPanel rows={gainsQuery.data?.rows ?? []} />
-        <PortfolioWaterfallPanel gainsQuery={gainsQuery} />
+        <PortfolioWaterfallPanel
+          gainsQuery={gainsQuery}
+          displayedPeriod={displayedPeriod}
+        />
       </div>
     </section>
   );
@@ -81,6 +96,7 @@ const isGainUnit = isOneOf(GAIN_UNITS);
 function DashboardChartPanel({
   query,
   gainsQuery,
+  displayedPeriod,
   selectedDatePreset,
   customRange,
   valuationDate,
@@ -89,6 +105,7 @@ function DashboardChartPanel({
 }: {
   query: ReturnType<typeof usePortfolioValueHistory>;
   gainsQuery: ReturnType<typeof useGains>;
+  displayedPeriod: ChartHeadingPeriod | null;
   selectedDatePreset: DatePreset;
   customRange: DateRange;
   valuationDate: string | null;
@@ -152,19 +169,11 @@ function DashboardChartPanel({
   const heading = chartPanelHeading({
     view: isGain ? "gain" : "value",
     unit,
-    period:
-      periodIsStale || !reportPeriod
-        ? null
-        : {
-            preset: selectedDatePreset,
-            startDate: reportPeriod.start_date,
-            endDate: reportPeriod.end_date,
-          },
+    period: displayedPeriod,
   });
 
   const showsApproximate = isGain && unit === "percent" && gain.approximate;
-  const showsDividendCaveat =
-    isGain && dividendCaveatApplies(gainsQuery.data?.portfolio_waterfall);
+  const showsDividendCaveat = isGain && dividendCaveatApplies(gainsQuery.data);
 
   const chartControls = (
     <div className="chart-controls">
@@ -457,86 +466,89 @@ function TopMoversPanel({ rows }: { rows: GainsRow[] }) {
 
 function PortfolioWaterfallPanel({
   gainsQuery,
+  displayedPeriod,
 }: {
   gainsQuery: ReturnType<typeof useGains>;
+  displayedPeriod: ChartHeadingPeriod | null;
 }) {
-  if (gainsQuery.isPending) {
+  const data = gainsQuery.data;
+  const name = periodHeading(displayedPeriod);
+  const title = name ? `Portfolio gains, ${name}` : "Portfolio gains";
+  const isUpdating = gainsQuery.isPlaceholderData;
+  const excludedRows = data?.period_waterfall.excluded_rows ?? 0;
+  const headerRight =
+    isUpdating || excludedRows > 0 ? (
+      <>
+        {isUpdating ? (
+          <span className="status-chip compact">Updating</span>
+        ) : null}
+        {excludedRows > 0 ? (
+          <span className="status-chip warning compact">
+            {formatGroupedNumber(excludedRows)} incomplete
+          </span>
+        ) : null}
+      </>
+    ) : undefined;
+
+  function panel(children: ReactNode, chips?: ReactNode) {
     return (
-      <section
-        className="panel dashboard-waterfall"
-        aria-label="Portfolio gains breakdown"
-      >
-        <div className="chart-meta">
-          <div className="chart-meta-title">
-            <h2>Portfolio gains breakdown</h2>
-          </div>
+      <section className="panel dashboard-waterfall" aria-label={title}>
+        <div className="gains-waterfall-header">
+          <h2>{title}</h2>
+          {chips ? (
+            <div className="gains-waterfall-header-right">{chips}</div>
+          ) : null}
         </div>
-        <div className="chart-band">
-          <div className="skeleton-bar" />
-        </div>
+        {children}
       </section>
+    );
+  }
+
+  if (gainsQuery.isPending) {
+    return panel(
+      <div className="chart-band">
+        <div className="skeleton-bar" />
+      </div>,
     );
   }
 
   if (gainsQuery.isError) {
-    return (
-      <section
-        className="panel dashboard-waterfall"
-        aria-label="Portfolio gains breakdown"
-      >
-        <div className="chart-meta">
-          <div className="chart-meta-title">
-            <h2>Portfolio gains breakdown</h2>
-          </div>
-        </div>
-        <div className="chart-band error">
-          <p className="down">Could not load portfolio gains.</p>
-          <button
-            type="button"
-            className="button outline"
-            onClick={() => void gainsQuery.refetch()}
-          >
-            Retry
-          </button>
-        </div>
-      </section>
+    return panel(
+      <div className="chart-band error">
+        <p className="down">Could not load portfolio gains.</p>
+        <button
+          type="button"
+          className="button outline"
+          onClick={() => void gainsQuery.refetch()}
+        >
+          Retry
+        </button>
+      </div>,
     );
   }
 
-  const data = gainsQuery.data;
-  if (data?.portfolio_waterfall.total_return_base.status !== "available") {
-    return (
-      <section
-        className="panel dashboard-waterfall"
-        aria-label="Portfolio gains breakdown"
-      >
-        <div className="chart-meta">
-          <div className="chart-meta-title">
-            <h2>Portfolio gains breakdown</h2>
-          </div>
-        </div>
-        <p className="board-state muted">
-          No valued holdings in this interval.
-        </p>
-      </section>
+  if (data?.period_waterfall.total_return_base.status !== "available") {
+    return panel(
+      <p className="board-state muted">No valued holdings in this interval.</p>,
+      headerRight,
     );
   }
 
-  const view = portfolioWaterfallView(data.portfolio_waterfall);
-  const excludedRows = data.portfolio_waterfall.excluded_rows;
-  const headerRight =
-    excludedRows > 0 ? (
-      <span className="status-chip warning compact">
-        {formatGroupedNumber(excludedRows)} incomplete
-      </span>
-    ) : undefined;
+  const view = periodWaterfallView(
+    data.period_waterfall,
+    data.totals,
+    data.percentage_method,
+    data.display_percent_kind,
+  );
 
   return (
     <GainsWaterfall
       view={view}
-      title="Portfolio gains breakdown"
+      title={title}
       className="panel dashboard-waterfall"
       headerRight={headerRight}
+      percentHeading={view.percentHeading}
+      caption={view.caption}
     />
   );
 }

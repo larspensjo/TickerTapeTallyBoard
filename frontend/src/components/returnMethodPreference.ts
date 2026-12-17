@@ -1,15 +1,16 @@
 import type { ReturnMethod } from "../api/types";
+import { loadRawSetting, saveRawSetting } from "./persistence";
 
 export const RETURN_METHOD_KEY = "gains.returnMethod";
 
-export function parseReturnMethod(_raw: string | null): ReturnMethod {
-  throw new Error("not implemented");
+export function parseReturnMethod(raw: string | null): ReturnMethod {
+  return raw === "simple" || raw === "modified_dietz" ? raw : "xirr";
 }
 
 export function loadReturnMethod(): ReturnMethod {
-  throw new Error("not implemented");
+  return loadRawSetting(RETURN_METHOD_KEY, parseReturnMethod);
 }
 
-export function saveReturnMethod(_method: ReturnMethod): void {
-  throw new Error("not implemented");
+export function saveReturnMethod(method: ReturnMethod): void {
+  saveRawSetting(RETURN_METHOD_KEY, method);
 }

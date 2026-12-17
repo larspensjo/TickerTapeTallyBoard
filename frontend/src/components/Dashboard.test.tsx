@@ -10,6 +10,12 @@ import {
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GainsRow, Instrument } from "../api/types";
+import {
+  gainsResponse,
+  money,
+  periodBlock,
+  unavailablePeriodBlock,
+} from "../test/periodWaterfallFixtures";
 
 const useGains = vi.fn();
 const usePortfolioValueHistory = vi.fn();
@@ -73,7 +79,7 @@ function openRow(symbol: string, value: string): GainsRow {
     performance_denominator_base: money,
     capital_gain_base: money,
     capital_gain_percent: money,
-    income_base: { status: "unavailable", reasons: ["income_not_tracked"] },
+    income_base: { status: "unavailable", reasons: [] },
     currency_gain_base: money,
     currency_gain_percent: money,
     total_return_base: money,
@@ -99,45 +105,20 @@ function openRow(symbol: string, value: string): GainsRow {
   };
 }
 
-function portfolioWaterfall() {
-  const money = { status: "available", value: "0.00" } as const;
-  return {
-    cost_basis_base: money,
-    held_fee_component_base: money,
-    price_effect_base: money,
-    fx_effect_base: money,
-    market_value_base: money,
-    realized_gain_base: money,
-    realized_fee_base: money,
-    realized_cost_basis_base: money,
-    brokerage_total_base: money,
-    income_base: money,
-    unrealized_gain_base: money,
-    total_return_base: money,
-    income_not_tracked: true,
-    excluded_rows: 0,
-  };
-}
-
-function unavailablePortfolioWaterfall() {
-  const money = { status: "unavailable", reasons: ["missing_price"] } as const;
-  return {
-    cost_basis_base: money,
-    held_fee_component_base: money,
-    price_effect_base: money,
-    fx_effect_base: money,
-    market_value_base: money,
-    realized_gain_base: money,
-    realized_fee_base: money,
-    realized_cost_basis_base: money,
-    brokerage_total_base: money,
-    income_base: money,
-    unrealized_gain_base: money,
-    total_return_base: money,
-    income_not_tracked: false,
-    excluded_rows: 1,
-  };
-}
+const zero = money("0.00");
+const emptyPeriod = periodBlock({
+  start_value_base: zero,
+  bought_base: zero,
+  price_effect_base: zero,
+  fx_effect_base: zero,
+  income_base: zero,
+  brokerage_base: zero,
+  taken_out_base: zero,
+  end_value_base: zero,
+  total_return_base: zero,
+});
+const unavailablePeriod = { ...unavailablePeriodBlock(), excluded_rows: 1 };
+const emptyReportPeriod = { start_date: null, end_date: "2026-09-12" };
 
 function renderDashboard() {
   return render(
@@ -176,11 +157,10 @@ describe("Dashboard chart panel", () => {
         isError: false,
       });
       useGains.mockReturnValue({
-        data: {
-          rows: [],
-          portfolio_waterfall: unavailablePortfolioWaterfall(),
-          report_period: { start_date: null, end_date: "2026-09-12" },
-        },
+        data: gainsResponse(
+          { report_period: emptyReportPeriod },
+          unavailablePeriod,
+        ),
         isPending: false,
         isError: false,
       });
@@ -213,11 +193,10 @@ describe("Dashboard chart panel", () => {
         isError: false,
       });
       useGains.mockReturnValue({
-        data: {
-          rows: [],
-          portfolio_waterfall: unavailablePortfolioWaterfall(),
-          report_period: { start_date: null, end_date: "2026-09-12" },
-        },
+        data: gainsResponse(
+          { report_period: emptyReportPeriod },
+          unavailablePeriod,
+        ),
         isPending: false,
         isError: false,
       });
@@ -247,11 +226,10 @@ describe("Dashboard chart panel", () => {
       isError: false,
     });
     useGains.mockReturnValue({
-      data: {
-        rows: [],
-        portfolio_waterfall: unavailablePortfolioWaterfall(),
-        report_period: { start_date: null, end_date: "2026-09-12" },
-      },
+      data: gainsResponse(
+        { report_period: emptyReportPeriod },
+        unavailablePeriod,
+      ),
       isPending: false,
       isError: false,
     });
@@ -308,14 +286,10 @@ describe("Dashboard chart panel", () => {
       isError: false,
     });
     useGains.mockReturnValue({
-      data: {
-        rows: [],
-        portfolio_waterfall: portfolioWaterfall(),
-        report_period: {
-          start_date: "2026-06-01",
-          end_date: "2026-09-12",
-        },
-      },
+      data: gainsResponse(
+        { report_period: { start_date: "2026-06-01", end_date: "2026-09-12" } },
+        emptyPeriod,
+      ),
       isPending: false,
       isError: false,
     });
@@ -343,11 +317,13 @@ describe("Dashboard chart panel", () => {
       refetch: vi.fn(),
     });
     useGains.mockReturnValue({
-      data: {
-        rows: [openRow("MSFT", "5000.00")],
-        portfolio_waterfall: portfolioWaterfall(),
-        report_period: { start_date: null, end_date: "2026-09-12" },
-      },
+      data: gainsResponse(
+        {
+          rows: [openRow("MSFT", "5000.00")],
+          report_period: emptyReportPeriod,
+        },
+        emptyPeriod,
+      ),
       isPending: false,
       isError: false,
     });
@@ -369,22 +345,23 @@ describe("Dashboard chart panel", () => {
     ).toBeNull();
   });
 
-  it("shows the portfolio waterfall when closed activity leaves no open rows", () => {
+  it("shows period gains when closed activity leaves no open rows", () => {
     usePortfolioValueHistory.mockReturnValue({
       data: { points: [] },
       isPending: false,
       isError: false,
     });
     useGains.mockReturnValue({
-      data: {
-        rows: [],
-        portfolio_waterfall: {
-          ...portfolioWaterfall(),
-          realized_gain_base: { status: "available", value: "250.00" },
-          realized_cost_basis_base: { status: "available", value: "1000.00" },
-          total_return_base: { status: "available", value: "250.00" },
+      data: gainsResponse(
+        {},
+        {
+          ...emptyPeriod,
+          start_value_base: money("1000.00"),
+          price_effect_base: money("250.00"),
+          taken_out_base: money("1250.00"),
+          total_return_base: money("250.00"),
         },
-      },
+      ),
       isPending: false,
       isError: false,
     });
@@ -392,9 +369,9 @@ describe("Dashboard chart panel", () => {
     renderDashboard();
 
     expect(
-      screen.getByRole("heading", { name: "Portfolio gains breakdown" }),
+      screen.getByRole("heading", { name: "Portfolio gains, all time" }),
     ).toBeTruthy();
-    expect(screen.getByText("Realized gain")).toBeTruthy();
+    expect(screen.getByText("Taken out (sales, dividends)")).toBeTruthy();
     expect(
       screen.queryByText("No valued holdings in this interval."),
     ).toBeNull();
@@ -407,10 +384,10 @@ describe("Dashboard chart panel", () => {
       isError: false,
     });
     useGains.mockReturnValue({
-      data: {
-        rows: [openRow("MSFT", "5000.00")],
-        portfolio_waterfall: unavailablePortfolioWaterfall(),
-      },
+      data: gainsResponse(
+        { rows: [openRow("MSFT", "5000.00")] },
+        unavailablePeriod,
+      ),
       isPending: false,
       isError: false,
     });
@@ -420,7 +397,7 @@ describe("Dashboard chart panel", () => {
     expect(
       screen.getByText("No valued holdings in this interval."),
     ).toBeTruthy();
-    expect(screen.queryByText("Realized gain")).toBeNull();
+    expect(screen.queryByText("Total return")).toBeNull();
   });
 });
 
@@ -479,11 +456,10 @@ function mockGains(
 ) {
   useGains.mockReturnValue({
     data: reportPeriod
-      ? {
-          rows: [openRow("MSFT", "5000.00")],
-          portfolio_waterfall: portfolioWaterfall(),
-          report_period: reportPeriod,
-        }
+      ? gainsResponse(
+          { rows: [openRow("MSFT", "5000.00")], report_period: reportPeriod },
+          emptyPeriod,
+        )
       : undefined,
     isPending: false,
     isError: false,
@@ -615,7 +591,8 @@ describe("Dashboard gain view", () => {
     expect(
       screen.getByRole("heading", { name: "Portfolio value (SEK)" }),
     ).toBeTruthy();
-    expect(screen.getByText("Updating")).toBeTruthy();
+    const panel = screen.getByRole("region", { name: "Portfolio value" });
+    expect(within(panel).getByText("Updating")).toBeTruthy();
   });
 
   it("names the period once the matching response arrives", () => {
@@ -874,15 +851,18 @@ describe("Dashboard gain view", () => {
 
     cleanup();
     useGains.mockReturnValue({
-      data: {
-        rows: [openRow("MSFT", "5000.00")],
-        portfolio_waterfall: {
-          ...portfolioWaterfall(),
-          income_not_tracked: false,
-          income_base: { status: "available", value: "1200.00" },
+      data: gainsResponse(
+        {
+          rows: [openRow("MSFT", "5000.00")],
+          report_period: { start_date: "2026-06-01", end_date: "2026-06-01" },
         },
-        report_period: { start_date: "2026-06-01", end_date: "2026-06-01" },
-      },
+        {
+          ...emptyPeriod,
+          income_base: money("1200.00"),
+          taken_out_base: money("1200.00"),
+          total_return_base: money("1200.00"),
+        },
+      ),
       isPending: false,
       isError: false,
       refetch: vi.fn(),

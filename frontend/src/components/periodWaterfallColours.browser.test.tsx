@@ -20,8 +20,7 @@ function tokenColour(token: string): string {
   return colour;
 }
 
-// Red until Phase 5b (recorded on 740b5f8): periodWaterfallView throws not implemented.
-it.fails("keeps period flows neutral and colours total amounts by sign", () => {
+it("keeps period flows neutral and colours total amounts by sign", () => {
   const gain = periodBlock();
   const loss = periodBlock({
     price_effect_base: money("-30.00"),

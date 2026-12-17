@@ -33,7 +33,7 @@ function row(
     performance_denominator_base: money,
     capital_gain_base: money,
     capital_gain_percent: money,
-    income_base: { status: "unavailable", reasons: ["income_not_tracked"] },
+    income_base: { status: "unavailable", reasons: [] },
     currency_gain_base: money,
     currency_gain_percent: money,
     total_return_base: money,

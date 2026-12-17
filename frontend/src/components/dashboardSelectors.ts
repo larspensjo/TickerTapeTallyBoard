@@ -1,4 +1,23 @@
-import type { GainsRow, Instrument } from "../api/types";
+import type { GainsParams } from "../api/queries";
+import type {
+  DateRange,
+  GainsPeriod,
+  GainsRow,
+  Instrument,
+  ReturnMethod,
+} from "../api/types";
+
+export function dashboardGainsRequest(
+  preset: GainsPeriod,
+  customRange: DateRange,
+  method: ReturnMethod,
+): GainsParams {
+  return {
+    period: preset,
+    ...(preset === "custom" ? customRange : {}),
+    method,
+  };
+}
 
 export interface MoverRow {
   instrument: Instrument;

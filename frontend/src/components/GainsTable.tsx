@@ -28,8 +28,6 @@ import {
   SummaryAvailabilityValue,
 } from "./valuationDisplay";
 
-const RETURN_METHOD_KEY = "gains.returnMethod";
-
 const GAINS_SORTING_KEY = "gains.sorting";
 const GAINS_DEFAULT_SORTING: SortingState = [
   { id: "total_return_base", desc: true },
@@ -44,15 +42,6 @@ const GAINS_SORTABLE_IDS = new Set([
   "currency_gain_base",
   "day_change_base",
 ]);
-
-export function loadReturnMethod(): ReturnMethod {
-  const v = localStorage.getItem(RETURN_METHOD_KEY);
-  return v === "simple" || v === "modified_dietz" ? v : "xirr";
-}
-
-function saveReturnMethod(m: ReturnMethod) {
-  localStorage.setItem(RETURN_METHOD_KEY, m);
-}
 
 interface RowView {
   gain: GainsRow;
@@ -546,11 +535,7 @@ export function GainsTable({
         <select
           className="method-select"
           value={returnMethod}
-          onChange={(e) => {
-            const method = e.target.value as ReturnMethod;
-            saveReturnMethod(method);
-            onReturnMethodChange(method);
-          }}
+          onChange={(e) => onReturnMethodChange(e.target.value as ReturnMethod)}
           aria-label="Return method"
         >
           <option value="xirr">Money-weighted (XIRR)</option>

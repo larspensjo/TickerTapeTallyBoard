@@ -80,7 +80,7 @@ export function AssetView() {
   const instrumentsQuery = useInstruments();
   // method is intentionally unset: the asset page shows method-independent current-position
   // row data (unrealized gain ÷ cost basis). If it later needs a method-dependent portfolio
-  // total, share the persisted loadReturnMethod() helper from GainsTable.
+  // total, share the persisted loadReturnMethod() helper from returnMethodPreference.
   const gainsQuery = useGains({ includeClosedPositions: true });
   const holdingsQuery = useHoldings();
   const transactionsQuery = useTransactions();

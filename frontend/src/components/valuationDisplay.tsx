@@ -325,6 +325,8 @@ export function reasonLabel(code: string): string {
       return "Missing previous FX";
     case "previous_close_source_mismatch":
       return "Day change unavailable across sources";
+    case "split_scale_unknown":
+      return "Price scale unknown around a split";
     case "symbol_unmapped":
       return "Symbol unmapped";
     case "base_cost_basis_unavailable":
@@ -333,8 +335,6 @@ export function reasonLabel(code: string): string {
       return "Zero cost basis";
     case "zero_previous_market_value":
       return "Zero previous value";
-    case "income_not_tracked":
-      return "Income not tracked";
     default:
       return normalized.replaceAll("_", " ");
   }

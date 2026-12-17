@@ -105,8 +105,7 @@ function stubFetch(
   return gainsRequests;
 }
 
-// Red until Phase 5b (recorded on 740b5f8): both gains URLs omit method: [null, null] instead of [simple, xirr].
-it.fails("dashboard requests gains with the stored method", async () => {
+it("dashboard requests gains with the stored method", async () => {
   const requests = stubFetch();
   localStorage.setItem(KEY, "simple");
   const first = renderDashboard();
@@ -123,8 +122,7 @@ it.fails("dashboard requests gains with the stored method", async () => {
   ).toEqual(["simple", "xirr"]);
 });
 
-// Red until Phase 5b (recorded on 740b5f8): no region named "Portfolio gains, year to date".
-it.fails("breakdown heading names the displayed period", async () => {
+it("breakdown heading names the displayed period", async () => {
   stubFetch((url) =>
     url.searchParams.get("period") === "custom"
       ? gainsResponse({
@@ -149,8 +147,7 @@ it.fails("breakdown heading names the displayed period", async () => {
   ).toBeInTheDocument();
 });
 
-// Red until Phase 5b (recorded on 740b5f8): no region named "Portfolio gains" while the next range loads.
-it.fails("breakdown says Updating and names no period while the range loads", async () => {
+it("breakdown says Updating and names no period while the range loads", async () => {
   let releaseToday: () => void = () => undefined;
   const todayPending = new Promise<void>((resolve) => {
     releaseToday = resolve;
@@ -195,8 +192,7 @@ it.fails("breakdown says Updating and names no period while the range loads", as
   ).toBeInTheDocument();
 });
 
-// Red until Phase 5b (recorded on 740b5f8): the panel still shows "% of cost"; no "% return" heading.
-it.fails("total row shows the method-named percent", async () => {
+it("total row shows the method-named percent", async () => {
   localStorage.setItem(KEY, "simple");
   stubFetch(() =>
     gainsResponse({
@@ -215,8 +211,7 @@ it.fails("total row shows the method-named percent", async () => {
   expect(panel.getByText(/\bSimple\b/)).toBeInTheDocument();
 });
 
-// Red until Phase 5b (recorded on 740b5f8): the empty state shows no "2 incomplete" chip.
-it.fails("nothing valued still shows the incomplete count", async () => {
+it("nothing valued still shows the incomplete count", async () => {
   stubFetch(() => gainsResponse({}, unavailablePeriodBlock()));
   renderDashboard();
 

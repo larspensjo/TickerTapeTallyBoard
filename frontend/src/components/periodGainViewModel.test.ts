@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PortfolioWaterfall, ValueHistoryPoint } from "../api/types";
+import type { MoneyValue, ValueHistoryPoint } from "../api/types";
+import { periodBlock } from "../test/periodWaterfallFixtures";
 import {
   chartPanelHeading,
   dividendCaveatApplies,
@@ -629,34 +630,25 @@ describe("chartPanelHeading", () => {
 });
 
 describe("dividendCaveatApplies", () => {
-  const waterfall = (
-    income: PortfolioWaterfall["income_base"],
-    notTracked = false,
-  ) => ({ income_base: income, income_not_tracked: notTracked });
-
-  it("is false when income is not tracked at all", () => {
-    expect(
-      dividendCaveatApplies(
-        waterfall({ status: "available", value: "1200" }, true),
-      ),
-    ).toBe(false);
+  const withIncome = (income: MoneyValue) => ({
+    period_waterfall: periodBlock({ income_base: income }),
   });
 
   it("is false when the period received no dividends", () => {
     expect(
-      dividendCaveatApplies(waterfall({ status: "available", value: "0" })),
+      dividendCaveatApplies(withIncome({ status: "available", value: "0" })),
     ).toBe(false);
   });
 
   it("is true when the period actually received dividends", () => {
     expect(
-      dividendCaveatApplies(waterfall({ status: "available", value: "1200" })),
+      dividendCaveatApplies(withIncome({ status: "available", value: "1200" })),
     ).toBe(true);
   });
 
   it("is false when the income figure itself is unavailable", () => {
     expect(
-      dividendCaveatApplies(waterfall({ status: "unavailable", reasons: [] })),
+      dividendCaveatApplies(withIncome({ status: "unavailable", reasons: [] })),
     ).toBe(false);
   });
 

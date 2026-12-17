@@ -2534,7 +2534,7 @@ th.number-head .sort-button {
   margin-left: auto;
 }
 
-/* Gains breakdown waterfall (asset view) */
+/* Gains breakdown waterfall */
 .gains-waterfall {
   container-type: inline-size;
 }
@@ -2741,7 +2741,8 @@ th.number-head .sort-button {
   background: var(--wf-bar-base);
 }
 
-.gains-waterfall .wf-bar.subtotal {
+.gains-waterfall .wf-bar.subtotal,
+.gains-waterfall .wf-bar.flow {
   background: var(--wf-bar-subtotal);
 }
 
@@ -2817,6 +2818,11 @@ th.number-head .sort-button {
 
   .gains-waterfall .wf-label {
     font-size: 12px;
+  }
+
+  .dashboard-waterfall .wf-head .wf-col-pct {
+    text-transform: none;
+    letter-spacing: normal;
   }
 
   .gains-waterfall .wf-pct {
