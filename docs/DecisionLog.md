@@ -888,3 +888,8 @@ Consequences: On weekends, holidays and before the day's exchange rate, Today an
 Decision: Share counts are put on the split scale of the close they are multiplied by, and trades and dividends always count at the amounts actually executed; a holding whose close scale cannot be established is left out and counted as incomplete.
 Context: A split after a period turned a 10 SEK gain into a 40 SEK loss, and closes cached before a split counted at double.
 Consequences: Ledger splits remain the only source of share ratios.
+
+## 2026-12-17 - The gain chart counts dividends — reverses part of 2026-09-24 The Gain Chart's Percentage Is Its Own Measure
+Decision: The Dashboard gain chart counts each dividend as gain on its payment date, in both the SEK and the percentage line.
+Context: Ex-dividend, the chart read low under a "Portfolio gains" heading and disagreed with the breakdown beside it.
+Consequences: The line dips at an ex-date and recovers on payment; a dividend without an amount or rate stops the line from its date.
