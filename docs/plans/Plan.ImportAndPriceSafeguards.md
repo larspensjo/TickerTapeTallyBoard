@@ -5,8 +5,9 @@ figures:
 
 1. **Sub-unit prices are refused.** A close quoted in pence (or another sub-unit) is never
    stored or valued as pounds.
-2. **One security, one currency per import.** An import that lists one ISIN in two
-   currencies is refused.
+2. **One security, one trading currency per import.** An import whose buys and sells give
+   one ISIN two currencies is refused. A dividend may be paid in another currency, as some
+   real ones are, except on a SEK security.
 3. **Splits come first in their day.** An imported split is ordered before same-day trades
    of the same security.
 4. **Dividends that don't add up are warned about.** The preview warns when shares × per
@@ -32,9 +33,13 @@ check"), never this plan or its phases. Commit headlines follow
   records the sub-unit code until a main-unit quote clears it. Holdings and the asset page
   show the holding as unpriced with their own short text. An instrument whose own currency
   is a sub-unit code is never valued as its main unit, also without a mapping.
-- An append or refresh with one ISIN in two currencies is refused with `currency_mismatch`
-  in either row order, and nothing is written. The preview shows the error and the commit
-  answers 422. The affected security stays deselectable.
+- An append or refresh whose buys and sells give one ISIN two currencies is refused with
+  `currency_mismatch` in either row order, and nothing is written. The preview shows the
+  error and the commit answers 422. The affected security stays deselectable.
+- A dividend paid in another currency than its security's trades is accepted, in append
+  and refresh, for a new or a stored security, unless the security is a SEK security. A
+  new security takes its currency from its buys and sells, never from a dividend listed
+  above them in the file.
 - A netted Avanza split sits before every other row of its security on the same date, in
   preview and commit, in append and refresh, and in the mapper's own dividend share count.
   A Sharesight split follows the same rule.
@@ -58,7 +63,9 @@ check"), never this plan or its phases. Commit headlines follow
   unavailable, never silently treated as the main unit.
 - **Two currencies for one ISIN in one import.** Refuse with the existing
   `currency_mismatch`, in append and refresh, in either row order, with no writes. Reuse
-  the shared currency rule.
+  the shared currency rule. **Refined on 2026-12-18 after Phase 1 (user's yes):** the rule
+  covers buys and sells only. Dividends may be paid in another currency (see Phase 1
+  results and Phase 4).
 - **Splits first in their day.** A netted split goes before every other row of the same
   security on the same date, because a split takes effect at market open and same-day
   trades are in post-split shares. This holds whatever Avanza's within-day row order is,
@@ -361,6 +368,32 @@ npm.cmd run fmt
   calibration group was too small to state".
 - Afterwards the copies and the script are deleted, and Claude confirms with `git status`.
 
+**Results (run 2026-12-18 on copies of that morning's launch backup and that day's
+rolling-year export, plus one follow-up breakdown run on fresh copies; copies deleted).**
+
+- **L1 = 0.** No instrument-day has both a buy and a sell. Stored same-day order is safe.
+- **L2:** no sub-unit price row, mapping or instrument; no GBP, ZAR or ILS instrument; no
+  instrument-day with a split and a trade. A few instruments (fewer than five) carry rows
+  in more than one currency. The breakdown showed these are all dividends: instrument in
+  one currency, dividend rows in another. No instrument has buys or sells in more than one
+  currency.
+- **E1:** no blank `Antal`. Every dividend row carries its share count. No non-SEK dividend
+  row carries `Valutakurs`.
+- **E2 > 0 (gate), resolved.** A few ISINs (fewer than five) carry two instrument
+  currencies in the export. Every such case is buys and sells in one currency and
+  dividends in another. No ISIN's buys and sells use two currencies, and the ledger's
+  currency for each is its trading currency. Today's import already refuses such a
+  dividend as a new insert on a stored security (`refresh_plan.rs` `mapped_error`,
+  `plan.rs` `process_mapped`), so the user's next refresh could be blocked by a new one
+  even before this plan. Resolution: Phase 4 checks buys and sells only and accepts these
+  dividends.
+- **E3 = 0, E4 = 0.**
+- **E5: too few rows to calibrate** (no non-SEK row has a rate, so the calibration group
+  is small). The tolerance is the gate's fallback: **r = 1 %, floor 1 unit of the paid
+  currency**. Its code comment says "set by the pre-registered rule; the calibration group
+  was too small to state".
+- **Repair:** none needed.
+
 **Gates.** Stop after Phase 1 and report to the orchestrator, who asks the user, if any of
 these holds:
 
@@ -552,20 +585,41 @@ price unit is unsupported`.
 
 ---
 
-### Phase 4 — One currency per security in an import (backend)
+### Phase 4 — One trading currency per security in an import (backend)
+
+**Phase 1 finding that shapes this phase.** A few real securities trade in one currency
+and pay dividends in another (for example EUR trades, USD dividends; the cash arrives in
+SEK). The ledger already holds such dividends, and income is summed in SEK with each
+dividend's own rate (`cash_flow.rs` `executed_dividend_base`), so they are counted
+correctly. Today's import refuses a new one on a stored security, which could block the
+user's next refresh. The one exception is a SEK security: `executed_dividend_base` uses a
+rate of 1 for a SEK instrument, so a foreign-currency dividend there would be counted as
+SEK.
 
 **Design.**
 
 - A pure check in the import core (suggested name `import/core/security_currency.rs`)
-  takes every mapped monetary row (buy, sell, dividend) of the selected assets.
-- An asset's currency is the stored instrument's currency if one exists, otherwise the
-  first non-empty currency in file order. A row's own transaction currency (falling back
-  to its instrument key's currency) must be `same_currency` with it. Otherwise the row
-  gets a `currency_mismatch` error naming both currencies.
+  takes every mapped buy, sell and dividend of the selected assets.
+- **An asset's trading currency** is the stored instrument's currency if one exists,
+  otherwise the currency of its first buy or sell in file order, otherwise (no trades in
+  the file) the first non-empty currency of any of its rows.
+- **Buys and sells** must be `same_currency` with the trading currency. Otherwise the row
+  gets `currency_mismatch` naming both currencies.
+- **Dividends** may be in any non-empty main currency, except when the trading currency is
+  SEK: a dividend on a SEK security in another currency gets `currency_mismatch`. A
+  dividend in a sub-unit code (Phase 2's `subunit_of`) also gets `currency_mismatch`.
 - `build_plan` and `build_refresh_plan` both call it. The refresh calls it over all mapped
   rows of the selected assets, including rows that match stored rows, not only inserts.
-  This replaces the two existing checks.
-- `asset_group_mut` keeps the first currency instead of overwriting it.
+  This replaces the two existing checks (`plan.rs` `process_mapped` and `refresh_plan.rs`
+  `mapped_error`), which today refuse a foreign-currency dividend on a stored security.
+- **A new security gets its trading currency.**
+  - `asset_group_mut` keeps the trading currency (the preview's security currency)
+    instead of overwriting it per row.
+  - `new_instruments` counts a security once by asset key, not once per currency.
+  - The writer creates a new instrument from a buy or sell row when the file has one
+    (`writer.rs` pass 1 resolves buys and sells before dividends), never from a dividend
+    listed above the trades. Avanza lists rows newest-first, so today a recent dividend in
+    another currency would name the new instrument's currency.
 - **A security with a planner error stays deselectable.** It is listed in `assets`, never
   in the disabled `already_imported_assets` section, even when all its rows match (code
   fact 5).
@@ -573,18 +627,22 @@ price unit is unsupported`.
   its body. The commit answers 422. Both writers already reject plan errors inside their
   transaction, so nothing is written.
 - The manual-entry check (`ledger_writes/transactions.rs`) also switches to
-  `same_currency`.
+  `same_currency`. Its scope (which kinds it checks) is unchanged.
+- The Phase 6 amount check uses the dividend row's own currency as "the instrument
+  currency" for that dividend.
 
 **Phase 4a — failing tests** (`backend/tests/import_api/one_currency_per_security.rs`, plus
 one in `backend/tests/ledger_writes/`).
 
 | Test | Scenario | Red today because | Planted fault after the fix |
 |---|---|---|---|
-| `one_isin_in_two_currencies_is_refused_in_either_order` | A first Avanza import with buy 5 @ 10 USD and buy 5 @ 100 SEK for one new ISIN, run in both row orders. Expect a preview (200) whose errors include `currency_mismatch` with the second row's number. The commit answers 422 `currency_mismatch` and writes no instrument, batch or transaction. | The preview has no error; the commit answers 200 with one holding at a native average of 55 USD. | Check rows only against stored instruments (remove the within-file comparison). |
-| `refresh_with_one_isin_in_two_currencies_is_refused_in_either_order` | A first import, then a refresh adding a new ISIN in USD and SEK, in both row orders. Expect a refresh preview (200) whose errors include `currency_mismatch` with the row number. The commit answers 422 `currency_mismatch`, and the batch hash, `imported_at` and ledger are unchanged. | The refresh checks only inserts against stored instruments: no preview error, commit 200. | Call the check from `build_plan` only. |
-| `currency_conflict_on_an_already_matched_row_is_refused_and_deselectable` | A batch with a USD instrument. A refresh export lists that instrument's stored rows (identity-matched) and one of them in SEK, with nothing new to insert. Expect the preview error `currency_mismatch` on that row, the security listed in `assets` (not `already_imported_assets`), and a commit with that security in `exclude` answering 200 with its rows unchanged. | No error: matched rows are not checked, and the security sits in the disabled already-imported section. | List securities with errors by "has proposed change" only, sending this one to `already_imported_assets`. |
-| `dividend_in_another_currency_than_its_security_is_refused` | Buy in USD, then a dividend row whose instrument currency is SEK for the same ISIN. Expect a preview error and commit 422 `currency_mismatch`. | The dividend is stored in SEK on a USD instrument. | Compare the instrument key's currency instead of the row's transaction currency. |
-| `pounds_and_pence_for_one_isin_are_refused` | Rows in GBP and GBp for one ISIN. Expect a preview error and commit 422 `currency_mismatch`. | They are equal case-insensitively. | Use `eq_ignore_ascii_case` in the check. |
+| `one_isin_in_two_currencies_is_refused_in_either_order` | A first Avanza import with buy 5 @ 10 USD and buy 5 @ 100 SEK for one new ISIN, run in both row orders. Expect a preview (200) whose errors include `currency_mismatch` with the second trade's row number. The commit answers 422 `currency_mismatch` and writes no instrument, batch or transaction. | The preview has no error; the commit answers 200 with one holding at a native average of 55 USD. | Check rows only against stored instruments (remove the within-file comparison). |
+| `refresh_with_one_isin_in_two_currencies_is_refused_in_either_order` | A first import, then a refresh adding a new ISIN with a buy in USD and a sell in SEK, in both row orders. Expect a refresh preview (200) whose errors include `currency_mismatch` with the row number. The commit answers 422 `currency_mismatch`, and the batch hash, `imported_at` and ledger are unchanged. | The refresh checks only inserts against stored instruments: no preview error, commit 200. | Call the check from `build_plan` only. |
+| `currency_conflict_on_an_already_matched_row_is_refused_and_deselectable` | A batch with a USD instrument and two buys. A refresh export lists those buys (identity-matched) and one of them in SEK, with nothing new to insert. Expect the preview error `currency_mismatch` on that row, the security listed in `assets` (not `already_imported_assets`), and a commit with that security in `exclude` answering 200 with its rows unchanged. | No error: matched rows are not checked, and the security sits in the disabled already-imported section. | List securities with errors by "has proposed change" only, sending this one to `already_imported_assets`. |
+| `dividend_in_another_currency_is_accepted_on_a_stored_security` | A first import with an EUR security (buy 10 @ 5 EUR). A refresh adds a dividend row whose instrument currency is USD, per share 0.50 USD, rate given, cash in SEK. Expect no `currency_mismatch` in the preview, commit 200, the dividend stored in USD on the EUR instrument, and the SEK income equal to shares × per share × rate. | Today's `mapped_error` refuses it: preview error `currency_mismatch`, commit 422. | Check dividends like buys and sells. |
+| `dividend_in_another_currency_is_accepted_on_a_new_security_and_does_not_name_it` | A first import of a new ISIN, rows newest-first: a USD dividend on top, then two EUR buys below it (earlier dates). Expect preview without errors, one new instrument (`counts.new_instruments` 1, the security's currency EUR), commit 200, and the stored instrument's currency EUR. | The writer creates the instrument from the first row in file order, the USD dividend: the instrument is stored as USD; the preview counts two new instruments. | Resolve the writer's instruments in file order again (dividends not after trades). |
+| `foreign_dividend_on_a_sek_security_is_refused` | A first import of a new ISIN whose buys are in SEK, plus a dividend row in USD. Expect a preview error and commit 422 `currency_mismatch`. | No error: within-file rows are not checked; the dividend would be counted at a rate of 1. | Drop the SEK exception from the dividend rule. |
+| `pounds_and_pence_for_one_isin_are_refused` | Buys in GBP and GBp for one ISIN. Expect a preview error and commit 422 `currency_mismatch`. | They are equal case-insensitively. | Use `eq_ignore_ascii_case` in the check. |
 | `manual_entry_in_pence_on_a_pound_instrument_is_refused` (`ledger_writes`) | A `POST /api/transactions` buy in GBp on a GBP instrument. Expect 422. | Accepted. | Same relaxation in the manual-entry check. |
 
 Commit: `Plan.ImportAndPriceSafeguards Phase 4a: Failing tests for one currency per
@@ -595,12 +653,13 @@ security`.
 - Add a unit test, `stored_instrument_currency_wins_over_file_order`. Planted fault: seed
   from the file even when an instrument exists.
 - **Docs:** in `docs/Design.HighLevel.md`, add a sentence to Avanza import (and
-  Sharesight) on one currency per security. In `docs/CurrencyAndFxRules.md`, add one line.
+  Sharesight) on one trading currency per security, dividends in another currency
+  allowed except on a SEK security. In `docs/CurrencyAndFxRules.md`, add one line.
 
 **Verification:** the backend check set; planted faults; a fresh Claude review.
 
-Commit: `Plan.ImportAndPriceSafeguards Phase 4b: Refuse an import that gives one security
-two currencies`.
+Commit: `Plan.ImportAndPriceSafeguards Phase 4b: One trading currency per security in an
+import`.
 
 **Human testing:** none.
 
@@ -817,7 +876,8 @@ Commit: `Plan.ImportAndPriceSafeguards Phase 6b: Warn about dividends that don't
   found no affected data.
 - **Telling the plans apart.** If something surprising appears, these messages and
   displays come from this plan:
-  - preview errors `currency_mismatch` (two currencies within the file) and
+  - preview errors `currency_mismatch` (two trading currencies within the file, or a
+    foreign-currency dividend on a SEK security) and
     `split_after_same_day_row`;
   - warnings `dividend_amount_mismatch`, `dividend_share_count_unverified` and
     `dividend_share_count_from_file`, and the removal label "…counted from this file
@@ -836,7 +896,7 @@ Commit: `Plan.ImportAndPriceSafeguards Phase 6b: Warn about dividends that don't
 
 | Document | Change | Phase |
 |---|---|---|
-| `docs/CurrencyAndFxRules.md` | Sub-unit rule, mirror case, self-clearing mapping code; one currency per security | 2b, 4b |
+| `docs/CurrencyAndFxRules.md` | Sub-unit rule, mirror case, self-clearing mapping code; one trading currency per security, dividends in another currency except on SEK securities | 2b, 4b |
 | `docs/Design.HighLevel.md` | Market data: sub-unit refusal, Dividend captures clause fixed. Avanza and Sharesight import: one currency per security, split-first rule and refusal, dividend amount check, limits and re-stated flag | 2b, 4b, 5b, 6b |
 | `docs/VisualDesign.DarkTheme.md` | None expected: the chip reuses the warning chip | — |
 | `Cargo.toml` `[workspace.package].version` + `Cargo.lock` | 0.42.0 → 0.43.0 | 2b |
@@ -861,14 +921,16 @@ Consequences: The order of same-day buys and sells still follows the export; the
 
 **Considered and not proposed:**
 
-- One currency per security within an import enforces the existing 2026-06-14 Instrument
-  Identity rule.
+- One trading currency per security within an import enforces the existing 2026-06-14
+  Instrument Identity rule. Accepting dividends in another currency matches what the
+  ledger already holds and is recorded in `docs/CurrencyAndFxRules.md`.
 - The dividend warnings inform within the existing 2026-12-02 "re-stated dividends always
   need the tick" commitment.
 
 ## Open questions
 
-None. Phase 1 gates may raise one, and the orchestrator then puts it to the user.
+None. Phase 1 ran on 2026-12-18. Its one gate (E2) was resolved with the user's yes by
+narrowing Phase 4 to buys and sells; see Phase 1 results.
 
 The five choices proposed earlier were accepted on 2026-12-18 as settled by Claude and
 cheap to change. They are listed under Settled inputs.
