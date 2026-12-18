@@ -170,12 +170,54 @@ mod tests {
         set_conviction, silent_fake_price, test_state,
     };
     use crate::{
+        api::test_support::holdings_by_symbol,
+        clock::Clock,
         db::{self, prices},
         import::now_iso8601,
         market_data::SnapshotStatus,
         providers::{FakeFxRateProvider, FakePriceProvider, FxProvider, MarketDataProvider},
+        state::AppState,
     };
     use rust_decimal_macros::dec;
+
+    #[tokio::test]
+    #[ignore = "red: No valuation; status `unmapped`."]
+    async fn unmapped_instrument_in_a_subunit_currency_names_its_reason() {
+        let (pool, service) = test_state(FakePriceProvider::new(), FakeFxRateProvider::new()).await;
+        let id = instrument(&pool, "ZZRELAY", "XLON", "GBp").await;
+        buy(&pool, id, "2026-04-01", 1, "100", "GBp", Some("0.1")).await;
+        let clock = Clock::fixed("2026-04-30".parse().unwrap());
+        let state = AppState::with_market_data(pool, service).with_clock(clock);
+
+        let status = state
+            .market_data
+            .status(&state.pool, &state.clock)
+            .await
+            .unwrap();
+        let latest = serde_json::to_value(&status.instruments[0].latest_price).unwrap();
+        let holdings = holdings_by_symbol(&state).await;
+        let value = &holdings["ZZRELAY"]["valuation"]["market_value_base"];
+        assert_eq!(
+            (
+                value["status"].as_str(),
+                latest["status"].as_str(),
+                latest["reason"].as_str()
+            ),
+            (
+                Some("unavailable"),
+                Some("missing"),
+                Some("price_in_subunit_currency")
+            )
+        );
+        assert!(
+            value["reasons"].as_array().is_some_and(|reasons| {
+                reasons
+                    .iter()
+                    .any(|reason| reason == "price_in_subunit_currency")
+            }),
+            "{value}"
+        );
+    }
 
     #[tokio::test]
     async fn status_readiness_includes_convicted_never_traded_instrument() {

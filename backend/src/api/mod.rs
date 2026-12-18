@@ -22,7 +22,7 @@ mod rebalance;
 mod root;
 pub(crate) mod static_assets;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod transactions;
 mod valuation;
 mod valued_holdings;

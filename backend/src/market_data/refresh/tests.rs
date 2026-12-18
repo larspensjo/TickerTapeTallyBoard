@@ -8,6 +8,7 @@ mod instrument_selection;
 mod lease_coordination;
 mod market_indexes;
 mod multi_provider;
+mod subunit_prices;
 
 pub(crate) use multi_provider::{
     empty_search, map_nasdaq_symbol, multi_provider_service, silent_fake_price,

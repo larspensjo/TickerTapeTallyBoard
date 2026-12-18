@@ -230,6 +230,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "red: `Unique`."]
+    fn nasdaq_search_never_connects_a_subunit_listing() {
+        let mut candidate = nasdaq_match("SYNTH-1", "GBp", "SHARES");
+        candidate.name = Some("Example Switchgear".to_owned());
+        assert_eq!(
+            unique_currency_match("GBP", vec![candidate]),
+            CurrencyMatch::None
+        );
+    }
+
+    #[test]
     fn candidates_without_a_currency_are_never_connected() {
         let mut item = nasdaq_match("TX69", "SEK", "SHARES");
         item.currency = None;
