@@ -19,6 +19,7 @@ import {
   findPriceStatus,
   headerStatus,
   instrumentTransactions,
+  missingPriceLabel,
   parseInstrumentId,
   sharesSold,
   splitEvents,
@@ -314,7 +315,7 @@ describe("headerStatus", () => {
     });
   });
 
-  it.fails("headerStatus names an unsupported price unit", () => {
+  it("headerStatus names an unsupported price unit", () => {
     const priceStatus = makePriceStatus(1);
     priceStatus.latest_price = {
       ...priceStatus.latest_price,
@@ -326,6 +327,14 @@ describe("headerStatus", () => {
       label: "Price unit unsupported",
       tone: "warning",
     });
+  });
+
+  it('missingPriceLabel keeps "Missing price" for other reasons', () => {
+    const priceStatus = makePriceStatus(1);
+    priceStatus.latest_price.status = "missing";
+    priceStatus.latest_price.reason = "missing_price";
+
+    expect(missingPriceLabel(priceStatus.latest_price)).toBe("Missing price");
   });
 
   it("does not show a price-source warning for a working instrument", () => {

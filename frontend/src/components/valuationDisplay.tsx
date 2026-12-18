@@ -302,6 +302,10 @@ export function SummaryAvailabilityValue({
 export function reasonLabel(code: string): string {
   const normalized = code.toLowerCase();
 
+  if (normalized === "price_in_subunit_currency") {
+    return "The price source quotes this listing in a sub-unit such as pence; converting it is not supported yet.";
+  }
+
   if (normalized.startsWith("stale_price_")) {
     return normalized
       .replace("stale_price_", "Stale price ")
@@ -342,6 +346,12 @@ export function reasonLabel(code: string): string {
 
 export function reasonSummary(reasons: string[]): string {
   return reasons.map(reasonLabel).join(", ");
+}
+
+export function unavailableChipLabel(reasons: string[]): string {
+  return reasons.includes("price_in_subunit_currency")
+    ? "Price unit unsupported"
+    : "Valuation missing";
 }
 
 export function freshnessLabel(freshness: string): string {

@@ -28,6 +28,7 @@ import {
   deleteInstrumentDisabledReason,
   deriveAssetData,
   headerStatus,
+  missingPriceLabel,
   parseInstrumentId,
   type SplitEvent,
   splitEvents,
@@ -827,7 +828,9 @@ function providerContent(
         </div>
       ))}
       {priceStatus.latest_price.status === "missing" ? (
-        <span className="status-chip warning compact">Missing price</span>
+        <span className="status-chip warning compact">
+          {missingPriceLabel(priceStatus.latest_price)}
+        </span>
       ) : null}
       {priceStatus.latest_fx.status === "missing" ? (
         <span className="status-chip warning compact">Missing FX</span>

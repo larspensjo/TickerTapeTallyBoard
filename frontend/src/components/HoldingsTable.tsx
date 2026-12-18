@@ -54,6 +54,7 @@ import {
   isAvailable,
   parseFiniteNumber,
   reasonSummary,
+  unavailableChipLabel,
   unavailableValue,
 } from "./valuationDisplay";
 
@@ -163,9 +164,11 @@ function valuationMissingChip(holding: Holding) {
   return (
     <span
       className="status-chip warning"
-      title={reasons.length > 0 ? reasonSummary(reasons) : undefined}
+      title={
+        reasons.length > 0 ? reasonSummary([...new Set(reasons)]) : undefined
+      }
     >
-      Valuation missing
+      {unavailableChipLabel(reasons)}
     </span>
   );
 }

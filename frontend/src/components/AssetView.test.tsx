@@ -86,7 +86,7 @@ afterEach(() => {
 });
 
 describe("AssetView price source", () => {
-  it.fails("the price-source chip says the price unit is unsupported", () => {
+  it("the price-source chip says the price unit is unsupported", () => {
     const query = (data: unknown) => ({
       data,
       isPending: false,

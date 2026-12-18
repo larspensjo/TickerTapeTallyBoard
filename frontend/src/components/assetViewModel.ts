@@ -6,6 +6,7 @@ import type {
   Instrument,
   MoneyValue,
   PercentValue,
+  PriceSnapshotState,
   PriceStatusInstrument,
   Transaction,
 } from "../api/types";
@@ -317,7 +318,10 @@ export function headerStatus(
   }
 
   if (priceStatus && priceStatus.latest_price.status === "missing") {
-    return { label: "Missing price", tone: "warning" };
+    return {
+      label: missingPriceLabel(priceStatus.latest_price),
+      tone: "warning",
+    };
   }
 
   if (gain) {
@@ -339,4 +343,10 @@ export function headerStatus(
   }
 
   return { label: "No position", tone: "neutral" };
+}
+
+export function missingPriceLabel(state: PriceSnapshotState): string {
+  return state.reason === "price_in_subunit_currency"
+    ? "Price unit unsupported"
+    : "Missing price";
 }

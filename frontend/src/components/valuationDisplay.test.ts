@@ -10,6 +10,7 @@ import {
   parseFiniteNumber,
   reasonLabel,
   signedTone,
+  unavailableChipLabel,
 } from "./valuationDisplay";
 
 describe("isAvailable", () => {
@@ -183,7 +184,7 @@ describe("parseFiniteNumber", () => {
 });
 
 describe("reasonLabel", () => {
-  it.fails("reasonLabel names a sub-unit price", () => {
+  it("reasonLabel names a sub-unit price", () => {
     expect(reasonLabel("price_in_subunit_currency")).toBe(
       "The price source quotes this listing in a sub-unit such as pence; converting it is not supported yet.",
     );
@@ -193,5 +194,11 @@ describe("reasonLabel", () => {
     expect(reasonLabel("previous_close_source_mismatch")).toBe(
       "Day change unavailable across sources",
     );
+  });
+});
+
+describe("unavailableChipLabel", () => {
+  it('unavailableChipLabel keeps "Valuation missing" for other reasons', () => {
+    expect(unavailableChipLabel(["missing_price"])).toBe("Valuation missing");
   });
 });

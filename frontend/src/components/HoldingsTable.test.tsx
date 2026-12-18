@@ -357,7 +357,7 @@ describe("holdings company figures", () => {
   });
 });
 
-it.fails("an unpriced sub-unit holding says its price unit is unsupported", () => {
+it("an unpriced sub-unit holding says its price unit is unsupported", () => {
   const unsupportedPrice = holding(1, "Sub-unit listing", "SUB", "0");
   const reason = "price_in_subunit_currency";
   unsupportedPrice.valuation = {
@@ -374,10 +374,10 @@ it.fails("an unpriced sub-unit holding says its price unit is unsupported", () =
     within(row).getAllByText("Price unit unsupported").length,
   ).toBeGreaterThan(0);
   expect(
-    within(row).getByTitle(
+    within(row).getAllByTitle(
       "The price source quotes this listing in a sub-unit such as pence; converting it is not supported yet.",
-    ),
-  ).toBeTruthy();
+    ).length,
+  ).toBeGreaterThan(0);
 });
 
 describe("holdings consolidated columns", () => {
