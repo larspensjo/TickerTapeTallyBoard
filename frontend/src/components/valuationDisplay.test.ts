@@ -183,6 +183,12 @@ describe("parseFiniteNumber", () => {
 });
 
 describe("reasonLabel", () => {
+  it.fails("reasonLabel names a sub-unit price", () => {
+    expect(reasonLabel("price_in_subunit_currency")).toBe(
+      "The price source quotes this listing in a sub-unit such as pence; converting it is not supported yet.",
+    );
+  });
+
   it("uses the polished label for a source mismatch", () => {
     expect(reasonLabel("previous_close_source_mismatch")).toBe(
       "Day change unavailable across sources",

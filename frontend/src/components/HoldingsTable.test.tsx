@@ -357,6 +357,29 @@ describe("holdings company figures", () => {
   });
 });
 
+it.fails("an unpriced sub-unit holding says its price unit is unsupported", () => {
+  const unsupportedPrice = holding(1, "Sub-unit listing", "SUB", "0");
+  const reason = "price_in_subunit_currency";
+  unsupportedPrice.valuation = {
+    market_value_base: { status: "unavailable", reasons: [reason] },
+    unrealized_gain_base: { status: "unavailable", reasons: [reason] },
+    unrealized_gain_percent: { status: "unavailable", reasons: [reason] },
+    day_change_base: { status: "unavailable", reasons: [reason] },
+  };
+
+  renderHoldingsTable([unsupportedPrice]);
+
+  const row = screen.getByRole("row", { name: /Sub-unit listing/ });
+  expect(
+    within(row).getAllByText("Price unit unsupported").length,
+  ).toBeGreaterThan(0);
+  expect(
+    within(row).getByTitle(
+      "The price source quotes this listing in a sub-unit such as pence; converting it is not supported yet.",
+    ),
+  ).toBeTruthy();
+});
+
 describe("holdings consolidated columns", () => {
   it("renders the eight consolidated column headers", () => {
     renderHoldingsTable([holding(1, "Alpha Corp", "ALPHA", "100.00")]);

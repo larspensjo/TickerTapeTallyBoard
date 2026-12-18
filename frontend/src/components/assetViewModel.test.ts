@@ -314,6 +314,20 @@ describe("headerStatus", () => {
     });
   });
 
+  it.fails("headerStatus names an unsupported price unit", () => {
+    const priceStatus = makePriceStatus(1);
+    priceStatus.latest_price = {
+      ...priceStatus.latest_price,
+      status: "missing",
+      reason: "price_in_subunit_currency",
+    };
+
+    expect(headerStatus(null, priceStatus)).toEqual({
+      label: "Price unit unsupported",
+      tone: "warning",
+    });
+  });
+
   it("does not show a price-source warning for a working instrument", () => {
     expect(headerStatus(makeGainsRow(1, "open"), makePriceStatus(1))).toEqual({
       label: "Open position",
