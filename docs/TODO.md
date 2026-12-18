@@ -135,3 +135,8 @@ Listed only. Not approved and not designed.
   dividend without an amount fall on unmeasured days just before the same point, it
   names the dividend only. Reporting the earlier of the two dates, as the trade message
   does, would fix both.
+- **Sold and still-held split for a period (left out on purpose).** If wanted later, show
+  one line under Total return: "Sold during the period +X · Still held +Y". Sold is sale
+  proceeds minus the shares' value at the period's start (or their cost if bought in the
+  period); held is what the remaining shares earned plus dividends; the two sum to Total
+  return. Needs the server to divide a partial sale's period gain by average cost.
