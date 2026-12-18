@@ -8,6 +8,7 @@ use sqlx::sqlite::SqlitePool;
 
 use crate::{
     db::provider_symbols,
+    domain::currency::{quote_check, QuoteCheck},
     import::now_iso8601,
     market_data::symbol_matching::{
         self, best_yahoo_search_match, is_isin_like, is_plausible_symbol_recovery,
@@ -63,7 +64,11 @@ pub(crate) async fn price_history_with_symbol_recovery(
     match initial {
         Ok(rows) => {
             let latest_date = latest_close_date(&rows.closes);
-            if latest_date.is_some_and(|date| date >= window.end) {
+            if latest_date.is_some_and(|date| date >= window.end)
+                || rows.closes.iter().any(|row| {
+                    quote_check(&row.currency, &instrument.currency) == QuoteCheck::SubUnit
+                })
+            {
                 return Ok(ResolvedPriceHistory::new(mapped_symbol, rows));
             }
 
@@ -181,13 +186,25 @@ pub(crate) async fn recover_changed_yahoo_symbol(
             .await
         {
             Ok(rows) => rows,
-            Err(_) => continue,
+            Err(error) => {
+                if error.reason() == ProviderMissingReason::PriceInSubunitCurrency {
+                    log_quote_refusal(instrument.id, &candidate, &error);
+                }
+                continue;
+            }
         };
         if rows.closes.is_empty()
             || rows.closes.iter().any(|row| {
-                !row.currency
-                    .trim()
-                    .eq_ignore_ascii_case(instrument.currency.trim())
+                let check = quote_check(&row.currency, &instrument.currency);
+                if check == QuoteCheck::SubUnit {
+                    let error = ProviderError::price_in_subunit_currency(
+                        candidate.provider.as_str(),
+                        &row.currency,
+                        &instrument.currency,
+                    );
+                    log_quote_refusal(instrument.id, &candidate, &error);
+                }
+                check != QuoteCheck::Accept
             })
         {
             continue;
@@ -367,6 +384,19 @@ pub(crate) async fn seed_nasdaq_symbol(
         .filter(is_supported_quote)
         .collect::<Vec<_>>();
 
+    for candidate in &supported {
+        if let Some(currency) = candidate.currency.as_deref() {
+            if quote_check(currency, &instrument.currency) == QuoteCheck::SubUnit {
+                let error = ProviderError::price_in_subunit_currency(
+                    candidate.provider.as_str(),
+                    currency,
+                    &instrument.currency,
+                );
+                log_quote_refusal(instrument.id, candidate, &error);
+            }
+        }
+    }
+
     match symbol_matching::unique_currency_match(&instrument.currency, supported) {
         CurrencyMatch::Unique(candidate) => {
             let now = now_iso8601();
@@ -503,6 +533,17 @@ fn should_recover_symbol_after_error(error: &ProviderError) -> bool {
             | ProviderMissingReason::NotListed
             | ProviderMissingReason::NoDataInRange
     )
+}
+
+fn log_quote_refusal(
+    instrument_id: i64,
+    candidate: &crate::providers::SymbolSearchMatch,
+    error: &ProviderError,
+) {
+    crate::engine_warn!(
+        "market data refused symbol candidate instrument_id={} provider={} symbol={} reason={} message={}",
+        instrument_id, candidate.provider, candidate.provider_symbol, error.reason_code(), error.message()
+    );
 }
 
 fn latest_close_date(rows: &[crate::providers::DailyClose]) -> Option<NaiveDate> {

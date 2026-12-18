@@ -175,7 +175,6 @@ fn assert_refusal(item: &RefreshItem) {
 }
 
 #[tokio::test]
-#[ignore = "red: Stored and valued at 1,000 SEK; zero failed items."]
 async fn pence_closes_are_refused_in_latest_and_backfill() {
     let (state, id, price, fx) = fixture("GBP").await;
     let mut results = Vec::new();
@@ -210,7 +209,6 @@ async fn pence_closes_are_refused_in_latest_and_backfill() {
 }
 
 #[tokio::test]
-#[ignore = "red: Rows stored."]
 async fn history_topup_refuses_pence_closes() {
     let (state, id, price, fx) = fixture("GBP").await;
     price.push_response(Ok(vec![close(YAHOO_SYMBOL, today(), "GBP", dec!(1))]));
@@ -231,7 +229,6 @@ async fn history_topup_refuses_pence_closes() {
 }
 
 #[tokio::test]
-#[ignore = "red: The candidate is adopted."]
 async fn symbol_recovery_skips_a_pence_candidate() {
     const CANDIDATE: &str = "ZZSWITCH-NEW.L";
 
@@ -282,7 +279,6 @@ async fn symbol_recovery_skips_a_pence_candidate() {
 }
 
 #[tokio::test]
-#[ignore = "red: GBP closes accepted; GBP FX requested."]
 async fn instrument_in_a_subunit_currency_is_never_valued_as_its_main_unit() {
     let (state, id, price, fx) = fixture("GBp").await;
     price.push_response(Ok(vec![close(YAHOO_SYMBOL, today(), "GBP", dec!(1))]));
@@ -316,7 +312,25 @@ async fn instrument_in_a_subunit_currency_is_never_valued_as_its_main_unit() {
 }
 
 #[tokio::test]
-#[ignore = "red: The closes are stored in GBp and valued a hundred times too high."]
+async fn mirror_case_refusal_keeps_the_mapping_currency() {
+    let (state, id, price, _) = fixture("GBp").await;
+    price.push_response(Ok(vec![close(YAHOO_SYMBOL, today(), "GBP", dec!(1))]));
+    price.push_response(Ok(vec![close(
+        YAHOO_SYMBOL,
+        date("2026-03-10"),
+        "GBP",
+        dec!(1),
+    )]));
+
+    let response = refresh(&state, RefreshMode::Latest).await;
+    assert_refusal(item(&response, id, RefreshItemKind::Price));
+    assert_refusal(item(&response, id, RefreshItemKind::History));
+    assert!(stored_closes(&state.pool).await.is_empty());
+    let row = mapping(&state.pool, id).await;
+    assert_eq!((row.enabled, row.currency.as_deref()), (true, Some("GBP")));
+}
+
+#[tokio::test]
 async fn parsed_pence_chart_is_refused_through_refresh_and_marks_the_mapping() {
     let (state, id, price, fx) = fixture("GBP").await;
     push_chart(&price, today(), "GBp", 100, None);
@@ -336,7 +350,6 @@ async fn parsed_pence_chart_is_refused_through_refresh_and_marks_the_mapping() {
 }
 
 #[tokio::test]
-#[ignore = "red: Run 1 stores pence closes."]
 async fn a_later_main_unit_quote_clears_the_subunit_marking() {
     let (state, id, price, fx) = fixture("GBP").await;
     push_chart(&price, today(), "GBp", 100, None);
@@ -370,7 +383,6 @@ async fn a_later_main_unit_quote_clears_the_subunit_marking() {
 }
 
 #[tokio::test]
-#[ignore = "red: Top-up rows stored in GBp."]
 async fn topup_only_refusal_marks_the_mapping_and_a_later_topup_clears_it() {
     let (state, id, price, fx) = fixture("GBP").await;
     let history_day = date("2026-03-10");
@@ -432,7 +444,6 @@ fn coverage_ranges(data: &StoredDividends) -> Vec<(NaiveDate, NaiveDate, bool)> 
 }
 
 #[tokio::test]
-#[ignore = "red: The closes are stored and a failed dividend range is recorded."]
 async fn refused_subunit_chart_leaves_dividend_events_and_coverage_untouched() {
     let (state, id, price, fx) = fixture("GBP").await;
     push_chart(&price, today(), "GBP", 1, Some(2));

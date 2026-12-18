@@ -8,8 +8,9 @@ use crate::api::error::ApiError;
 use crate::api::valuation::load_position_inputs;
 use crate::db::{instruments, transactions};
 use crate::domain::{
-    derive_position, split_steps, Availability, ConvictionLevel, ConvictionTargetInput, FxSnapshot,
-    LedgerTransaction, MarketValueState, Position, PriceSnapshot, ValuationReason, ValuedHolding,
+    currency::subunit_of, derive_position, split_steps, Availability, ConvictionLevel,
+    ConvictionTargetInput, FxSnapshot, LedgerTransaction, MarketValueState, Position,
+    PriceSnapshot, ValuationReason, ValuedHolding,
 };
 
 #[derive(Debug)]
@@ -92,9 +93,20 @@ pub async fn load_valued_holdings(
         })?;
         let steps: Vec<_> = split_steps(&ledger, 0).collect();
         let inputs = load_position_inputs(pool, instrument, valuation_date, &steps, true).await?;
-        let (valuation, price_per_share) = if inputs.has_price_coverage {
-            let (valuation, price) =
-                inputs.value(&position, &instrument.currency, valuation_date, &steps);
+        let instrument_in_subunit = subunit_of(&instrument.currency).is_some();
+        let (valuation, price_per_share) = if inputs.has_price_coverage || instrument_in_subunit {
+            let missing_price_reason = if instrument_in_subunit || inputs.has_subunit_mapping {
+                ValuationReason::PriceInSubunitCurrency
+            } else {
+                ValuationReason::MissingPrice
+            };
+            let (valuation, price) = inputs.value(
+                &position,
+                &instrument.currency,
+                valuation_date,
+                &steps,
+                missing_price_reason,
+            );
             (Some(valuation), price)
         } else {
             (None, None)

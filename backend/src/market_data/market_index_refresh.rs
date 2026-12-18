@@ -9,7 +9,10 @@ use super::{
 use crate::{
     clock::Clock,
     db::{market_data_runs, market_indexes, transactions},
-    domain::market_index::MarketIndex,
+    domain::{
+        currency::{quote_check, QuoteCheck},
+        market_index::MarketIndex,
+    },
     providers::{MarketDataProvider, PriceHistoryRequest, ProviderError, ProviderMissingReason},
 };
 use sqlx::SqlitePool;
@@ -173,7 +176,7 @@ async fn fetch(
     if rows.iter().any(|row| {
         row.provider != provider
             || row.provider_symbol != index.provider_symbol
-            || !row.currency.eq_ignore_ascii_case(index.currency)
+            || quote_check(&row.currency, index.currency) != QuoteCheck::Accept
             || row.close <= rust_decimal::Decimal::ZERO
     }) {
         return Err(ProviderError::provider_error(

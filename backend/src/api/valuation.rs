@@ -6,10 +6,10 @@ use sqlx::sqlite::SqlitePool;
 use crate::api::error::ApiError;
 use crate::db::{fx_rates, instruments};
 use crate::domain::{
-    Availability, DataFreshness, FxCandidate, PriceCandidate, SplitStep, ValuationPrice,
-    ValuationReason,
+    currency::subunit_of, Availability, DataFreshness, FxCandidate, PriceCandidate, SplitStep,
+    ValuationPrice, ValuationReason,
 };
-use crate::market_data::effective_prices;
+use crate::market_data::effective_prices::{self, PriceSourceMapping};
 use crate::providers::BASE_FX_PROVIDER;
 
 pub(super) const BASE_CURRENCY: &str = "SEK";
@@ -59,6 +59,7 @@ pub(super) async fn load_valuation_inputs(
 
 pub(super) struct PositionInputs {
     pub has_price_coverage: bool,
+    pub has_subunit_mapping: bool,
     pub latest_price: Option<ValuationPrice>,
     pub previous_price: Option<ValuationPrice>,
     pub latest_fx: Option<FxCandidate>,
@@ -72,6 +73,7 @@ impl PositionInputs {
         currency: &str,
         date: NaiveDate,
         steps: &[SplitStep],
+        missing_price_reason: ValuationReason,
     ) -> (crate::domain::ValuedHolding, Option<Decimal>) {
         let latest_scale = self
             .latest_price
@@ -90,7 +92,9 @@ impl PositionInputs {
             position,
             currency,
             date,
-            (self.latest_price.map(|price| price.candidate), latest_scale),
+            self.latest_price
+                .map(|price| (price.candidate, latest_scale))
+                .ok_or(missing_price_reason),
             (
                 self.previous_price.map(|price| price.candidate),
                 previous_scale,
@@ -109,8 +113,10 @@ pub(super) async fn load_position_inputs(
     steps: &[SplitStep],
     include_previous: bool,
 ) -> Result<PositionInputs, ApiError> {
-    let has_price_coverage = effective_prices::has_price_coverage(pool, instrument.id).await?;
-    let latest_price = if has_price_coverage {
+    let sources = effective_prices::enabled_price_sources(pool, instrument.id).await?;
+    let has_price_coverage = !sources.is_empty();
+    let has_subunit_mapping = sources.iter().any(PriceSourceMapping::has_subunit_currency);
+    let latest_price = if has_price_coverage && subunit_of(&instrument.currency).is_none() {
         effective_prices::valuation_on_or_before(pool, instrument.id, valuation_date)
             .await?
             .map(|close| close.into_price(steps))
@@ -157,6 +163,7 @@ pub(super) async fn load_position_inputs(
 
     Ok(PositionInputs {
         has_price_coverage,
+        has_subunit_mapping,
         latest_price,
         previous_price,
         latest_fx,
@@ -204,6 +211,7 @@ where
 pub(super) fn serialize_valuation_reason(reason: &ValuationReason) -> String {
     match reason {
         ValuationReason::MissingPrice => "missing_price".to_string(),
+        ValuationReason::PriceInSubunitCurrency => "price_in_subunit_currency".to_string(),
         ValuationReason::SplitScaleUnknown => "split_scale_unknown".to_string(),
         ValuationReason::MissingFx => "missing_fx".to_string(),
         ValuationReason::MissingPreviousClose => "missing_previous_close".to_string(),

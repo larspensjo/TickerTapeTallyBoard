@@ -1,4 +1,4 @@
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnection, SqlitePool};
 
 use crate::{db::RepoError, providers::MarketDataProvider};
 
@@ -146,6 +146,33 @@ where
         .fetch_one(executor)
         .await?;
     row.try_into()
+}
+
+/// Change only the currency of the enabled mapping used for the fetch.
+pub(crate) async fn update_currency(
+    conn: &mut SqliteConnection,
+    instrument_id: i64,
+    provider: MarketDataProvider,
+    symbol: &str,
+    asset_class: Option<&str>,
+    previous_currency: Option<&str>,
+    currency: &str,
+) -> Result<bool, RepoError> {
+    let updated = sqlx::query(
+        "UPDATE instrument_provider_symbols SET currency = ?, updated_at = ? \
+         WHERE instrument_id = ? AND provider = ? AND provider_symbol = ? \
+         AND asset_class IS ? AND currency IS ? AND enabled = 1",
+    )
+    .bind(currency)
+    .bind(crate::clock::now_iso8601())
+    .bind(instrument_id)
+    .bind(provider.as_str())
+    .bind(symbol)
+    .bind(asset_class)
+    .bind(previous_currency)
+    .execute(conn)
+    .await?;
+    Ok(updated.rows_affected() != 0)
 }
 
 pub async fn delete_by_instrument_id_in_tx(

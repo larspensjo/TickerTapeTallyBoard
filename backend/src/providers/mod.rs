@@ -9,6 +9,8 @@ use std::{
 };
 use tokio::sync::Notify;
 
+use crate::domain::currency::subunit_of;
+
 pub mod frankfurter;
 pub(crate) mod http;
 pub mod nasdaq_earnings_calendar;
@@ -120,6 +122,7 @@ pub enum ProviderMissingReason {
     RateLimited,
     ProviderError,
     NoDataInRange,
+    PriceInSubunitCurrency,
     /// The provider could not be reached at all: a transport failure or a 5xx.
     /// Distinct from `ProviderError`, which means the provider answered badly
     /// (a malformed body, an unparsable field, a typed error envelope).
@@ -135,6 +138,7 @@ impl ProviderMissingReason {
             Self::RateLimited => "rate_limited",
             Self::ProviderError => "provider_error",
             Self::NoDataInRange => "no_data_in_range",
+            Self::PriceInSubunitCurrency => "price_in_subunit_currency",
             Self::ProviderUnavailable => "provider_unavailable",
         }
     }
@@ -197,6 +201,7 @@ pub struct ProviderError {
     reason: ProviderMissingReason,
     message: String,
     status: Option<u16>,
+    subunit_currency: Option<String>,
 }
 
 impl ProviderError {
@@ -210,6 +215,7 @@ impl ProviderError {
             reason,
             message: message.into(),
             status: None,
+            subunit_currency: None,
         }
     }
 
@@ -236,6 +242,26 @@ impl ProviderError {
 
     pub fn status(&self) -> Option<u16> {
         self.status
+    }
+
+    pub fn subunit_currency(&self) -> Option<&str> {
+        self.subunit_currency.as_deref()
+    }
+
+    pub(crate) fn price_in_subunit_currency(
+        provider: &str,
+        quoted: &str,
+        instrument_currency: &str,
+    ) -> Self {
+        let quoted_subunit = subunit_of(quoted).map(|_| quoted);
+        let subunit = quoted_subunit.unwrap_or(instrument_currency);
+        let mut error = Self::new(
+            provider,
+            ProviderMissingReason::PriceInSubunitCurrency,
+            format!("refused quoted currency {quoted:?} with sub-unit currency {subunit:?}"),
+        );
+        error.subunit_currency = quoted_subunit.map(str::to_owned);
+        error
     }
 
     #[allow(clippy::self_named_constructors)]

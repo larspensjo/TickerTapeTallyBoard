@@ -2,7 +2,8 @@ use chrono::Duration;
 use sqlx::sqlite::SqlitePool;
 
 use crate::{
-    db::{prices, provider_symbols},
+    db::{instruments::InstrumentRow, prices, provider_symbols},
+    domain::currency::{quote_check, QuoteCheck},
     import::now_iso8601,
     market_data::{effective_prices::PriceSourceMapping, symbol_seeding},
     providers::{MarketDataProvider, PriceHistoryRequest, ProviderError, ProviderMissingReason},
@@ -68,6 +69,9 @@ pub(super) async fn refresh_one_source(
                 error.reason_code(),
                 error.message()
             );
+            if let Some(currency) = error.subunit_currency() {
+                record_subunit_currency(pool, instrument.id, source, currency, lease).await?;
+            }
             return Ok(SourceRefreshOutcome::failed(RefreshItem {
                 kind: RefreshItemKind::Price,
                 instrument_id: Some(instrument.id),
@@ -83,10 +87,10 @@ pub(super) async fn refresh_one_source(
     let provider_symbol = resolved.provider_symbol;
     let rows = resolved.rows;
     let dividends = resolved.dividends;
-
-    if !provider_symbol.eq_ignore_ascii_case(&mapped_symbol) {
-        // The recovery path only accepts candidates whose rows quote in the
-        // instrument's own currency, so that is what the mapping records.
+    let recovered = !provider_symbol.eq_ignore_ascii_case(&mapped_symbol);
+    let was_marked = source.has_subunit_currency();
+    if recovered && !was_marked {
+        // Recovery probes only accept the instrument's own currency.
         persist_mapping(
             pool,
             instrument,
@@ -97,20 +101,42 @@ pub(super) async fn refresh_one_source(
             lease,
         )
         .await?;
-        crate::engine_info!(
-            "market data recovered changed yahoo symbol instrument_id={} isin={:?} old_symbol={} new_symbol={}",
-            instrument.id,
-            instrument.isin,
-            mapped_symbol,
-            provider_symbol
-        );
+        log_symbol_recovery(instrument, &mapped_symbol, &provider_symbol);
     }
 
-    if let Some(row) = rows.iter().find(|row| {
-        !row.currency
-            .trim()
-            .eq_ignore_ascii_case(instrument.currency.trim())
-    }) {
+    let refused = rows
+        .iter()
+        .map(|row| (row, quote_check(&row.currency, &instrument.currency)))
+        .filter(|(_, check)| *check != QuoteCheck::Accept)
+        .min_by_key(|(_, check)| *check != QuoteCheck::SubUnit);
+    if let Some((row, check)) = refused {
+        if check == QuoteCheck::SubUnit {
+            let error = ProviderError::price_in_subunit_currency(
+                source.provider.as_str(),
+                &row.currency,
+                &instrument.currency,
+            );
+            crate::engine_warn!(
+                "market data refresh price refusal instrument_id={} provider={} symbol={} reason={} message={}",
+                instrument.id,
+                source.provider,
+                provider_symbol,
+                error.reason_code(),
+                error.message()
+            );
+            if let Some(currency) = error.subunit_currency() {
+                record_subunit_currency(pool, instrument.id, source, currency, lease).await?;
+            }
+            return Ok(SourceRefreshOutcome::failed(RefreshItem {
+                kind: RefreshItemKind::Price,
+                instrument_id: Some(instrument.id),
+                provider: Some(source.provider.to_string()),
+                symbol_or_pair: provider_symbol,
+                status: RefreshItemStatus::Failed,
+                reason: Some(error.reason_code().to_owned()),
+                rows_written: 0,
+            }));
+        }
         // Keep the currency the mapping claimed: for Nasdaq it is what
         // stamped the rows, and it is the value that needs correcting.
         persist_mapping(
@@ -156,9 +182,38 @@ pub(super) async fn refresh_one_source(
     );
     let (start, end) = (window.start, window.end);
     let latest_close = rows.iter().map(|row| row.date).max();
-    let write =
+    let accepted_currency = rows
+        .first()
+        .filter(|_| was_marked)
+        .map(|row| row.currency.clone());
+    let recovered_mapping = accepted_currency
+        .as_ref()
+        .filter(|_| recovered)
+        .map(|currency| {
+            new_mapping(
+                instrument,
+                source,
+                &provider_symbol,
+                Some(currency.clone()),
+                true,
+            )
+        });
+    let recovered_marked_mapping = recovered_mapping.is_some();
+    let expected_mapping = source.clone();
+    let written =
         crate::db::market_data_runs::fenced_write(pool, lease.run_id, &lease.owner, |conn| {
             Box::pin(async move {
+                if let Some(currency) = accepted_currency {
+                    if !expected_mapping
+                        .update_currency(conn, instrument_id, &currency)
+                        .await?
+                    {
+                        return Ok(false);
+                    }
+                }
+                if let Some(mapping) = recovered_mapping {
+                    provider_symbols::upsert(&mut *conn, &mapping).await?;
+                }
                 for row in &rows_to_write {
                     prices::upsert(
                         &mut *conn,
@@ -183,12 +238,28 @@ pub(super) async fn refresh_one_source(
                     &dividends,
                 )
                 .await?;
-                Ok(())
+                Ok(true)
             })
         })
-        .await?;
-    if write.is_err() {
-        return Err(MarketDataError::LeaseLost);
+        .await?
+        .map_err(|_| MarketDataError::LeaseLost)?;
+    if !written {
+        crate::engine_warn!(
+            "market data refresh discarded changed mapping instrument_id={} provider={} symbol={} run_id={}",
+            instrument_id, provider, provider_symbol, lease.run_id
+        );
+        return Ok(SourceRefreshOutcome::failed(RefreshItem {
+            kind: RefreshItemKind::Price,
+            instrument_id: Some(instrument_id),
+            provider: Some(provider.to_string()),
+            symbol_or_pair: provider_symbol,
+            status: RefreshItemStatus::Missing,
+            reason: Some("mapping_changed".to_owned()),
+            rows_written: 0,
+        }));
+    }
+    if recovered_marked_mapping {
+        log_symbol_recovery(instrument, &mapped_symbol, &provider_symbol);
     }
     super::dividend_capture::log_invalid_item(
         dividend_item.as_ref(),
@@ -213,29 +284,26 @@ pub(super) async fn refresh_one_source(
     Ok(outcome)
 }
 
+fn log_symbol_recovery(instrument: &InstrumentRow, old_symbol: &str, new_symbol: &str) {
+    crate::engine_info!(
+        "market data recovered changed yahoo symbol instrument_id={} isin={:?} old_symbol={} new_symbol={}",
+        instrument.id, instrument.isin, old_symbol, new_symbol
+    );
+}
+
 /// Rewrite one mapping's enabled flag (and, after a symbol recovery, its
 /// identifier) while preserving the asset class and currency that make a
 /// Nasdaq mapping fetchable at all.
-pub(super) async fn persist_mapping(
+async fn persist_mapping(
     pool: &SqlitePool,
-    instrument: &crate::db::instruments::InstrumentRow,
+    instrument: &InstrumentRow,
     source: &PriceSourceMapping,
     provider_symbol: &str,
     currency: Option<String>,
     enabled: bool,
     lease: &RefreshLease,
 ) -> Result<(), MarketDataError> {
-    let now = now_iso8601();
-    let mapping = provider_symbols::NewProviderSymbol {
-        instrument_id: instrument.id,
-        provider: source.provider,
-        provider_symbol: provider_symbol.to_owned(),
-        asset_class: source.asset_class.clone(),
-        currency,
-        enabled,
-        created_at: now.clone(),
-        updated_at: now,
-    };
+    let mapping = new_mapping(instrument, source, provider_symbol, currency, enabled);
     let write =
         crate::db::market_data_runs::fenced_write(pool, lease.run_id, &lease.owner, |conn| {
             Box::pin(async move {
@@ -247,6 +315,51 @@ pub(super) async fn persist_mapping(
         .await?;
     if write.is_err() {
         return Err(MarketDataError::LeaseLost);
+    }
+    Ok(())
+}
+
+fn new_mapping(
+    instrument: &InstrumentRow,
+    source: &PriceSourceMapping,
+    provider_symbol: &str,
+    currency: Option<String>,
+    enabled: bool,
+) -> provider_symbols::NewProviderSymbol {
+    let now = now_iso8601();
+    provider_symbols::NewProviderSymbol {
+        instrument_id: instrument.id,
+        provider: source.provider,
+        provider_symbol: provider_symbol.to_owned(),
+        asset_class: source.asset_class.clone(),
+        currency,
+        enabled,
+        created_at: now.clone(),
+        updated_at: now,
+    }
+}
+
+async fn record_subunit_currency(
+    pool: &SqlitePool,
+    instrument_id: i64,
+    source: &PriceSourceMapping,
+    currency: &str,
+    lease: &RefreshLease,
+) -> Result<(), MarketDataError> {
+    let (provider, provider_symbol) = (source.provider, source.provider_symbol.clone());
+    let source = source.clone();
+    let recorded = currency.to_owned();
+    let written =
+        crate::db::market_data_runs::fenced_write(pool, lease.run_id, &lease.owner, |conn| {
+            Box::pin(async move { source.update_currency(conn, instrument_id, &recorded).await })
+        })
+        .await?
+        .map_err(|_| MarketDataError::LeaseLost)?;
+    if !written {
+        crate::engine_info!(
+            "market data skipped sub-unit marking on changed mapping instrument_id={} provider={} symbol={} currency={} run_id={}",
+            instrument_id, provider, provider_symbol, currency, lease.run_id
+        );
     }
     Ok(())
 }
@@ -320,9 +433,9 @@ pub(super) fn provider_error_status(error: &ProviderError) -> RefreshItemStatus 
         ProviderMissingReason::NotListed | ProviderMissingReason::MarketClosed => {
             RefreshItemStatus::Missing
         }
-        ProviderMissingReason::RateLimited | ProviderMissingReason::ProviderError => {
-            RefreshItemStatus::Failed
-        }
+        ProviderMissingReason::RateLimited
+        | ProviderMissingReason::ProviderError
+        | ProviderMissingReason::PriceInSubunitCurrency => RefreshItemStatus::Failed,
         ProviderMissingReason::ProviderUnavailable => RefreshItemStatus::Unavailable,
     }
 }

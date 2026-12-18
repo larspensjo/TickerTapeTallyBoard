@@ -1,9 +1,10 @@
 use chrono::{DateTime, NaiveDate, Utc};
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnection, SqlitePool};
 
 use crate::{
     db::{prices, provider_symbols, RepoError},
     domain::{
+        currency::{same_currency, subunit_of},
         pick_latest_on_or_before_by_date, resolve_series_by_date, PriceCandidate, ProviderCode,
         SplitStep, ValuationPrice,
     },
@@ -18,6 +19,41 @@ pub struct PriceSourceMapping {
     pub currency: Option<String>,
 }
 
+impl PriceSourceMapping {
+    pub(crate) fn has_subunit_currency(&self) -> bool {
+        self.currency.as_deref().and_then(subunit_of).is_some()
+    }
+
+    pub(super) async fn update_currency(
+        &self,
+        conn: &mut SqliteConnection,
+        instrument_id: i64,
+        currency: &str,
+    ) -> Result<bool, RepoError> {
+        provider_symbols::update_currency(
+            conn,
+            instrument_id,
+            self.provider,
+            &self.provider_symbol,
+            self.asset_class.as_deref(),
+            self.currency.as_deref(),
+            currency,
+        )
+        .await
+    }
+}
+
+impl From<provider_symbols::ProviderSymbolRow> for PriceSourceMapping {
+    fn from(mapping: provider_symbols::ProviderSymbolRow) -> Self {
+        Self {
+            provider: mapping.provider,
+            provider_symbol: mapping.provider_symbol,
+            asset_class: mapping.asset_class,
+            currency: mapping.currency,
+        }
+    }
+}
+
 pub async fn enabled_price_sources(
     pool: &SqlitePool,
     instrument_id: i64,
@@ -27,19 +63,10 @@ pub async fn enabled_price_sources(
         let mapping =
             provider_symbols::find_by_instrument_provider(pool, instrument_id, *provider).await?;
         if let Some(mapping) = mapping.filter(|mapping| mapping.enabled) {
-            sources.push(PriceSourceMapping {
-                provider: mapping.provider,
-                provider_symbol: mapping.provider_symbol,
-                asset_class: mapping.asset_class,
-                currency: mapping.currency,
-            });
+            sources.push(mapping.into());
         }
     }
     Ok(sources)
-}
-
-pub async fn has_price_coverage(pool: &SqlitePool, instrument_id: i64) -> Result<bool, RepoError> {
-    Ok(!enabled_price_sources(pool, instrument_id).await?.is_empty())
 }
 
 /// Keep provenance attached to the winning row until the ledger tells us
@@ -257,7 +284,7 @@ fn price_candidate(
         ))
     })?;
     if let Some(instrument_currency) = instrument_currency {
-        if !row.currency.eq_ignore_ascii_case(instrument_currency) {
+        if !same_currency(&row.currency, instrument_currency) {
             crate::engine_warn!(
                 "price-history currency mismatch instrument_id={} row_id={} row_currency={:?} instrument_currency={:?}",
                 instrument_id,

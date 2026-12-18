@@ -4,6 +4,7 @@ use sqlx::sqlite::SqlitePool;
 
 use crate::{
     db::{fx_rates, instruments, market_data_runs, provider_symbols, transactions},
+    domain::currency::subunit_of,
     market_data::{
         effective_prices::{self, PriceSourceMapping},
         refresh::{group_transactions, position_for_instrument},
@@ -42,7 +43,7 @@ pub(super) async fn price_status(
         let enabled_sources = effective_prices::enabled_price_sources(pool, instrument.id).await?;
 
         let latest_price =
-            latest_price_snapshot(pool, instrument.id, &enabled_sources, today).await?;
+            latest_price_snapshot(pool, &instrument, &enabled_sources, today).await?;
         let effective_price_source = latest_price.provider.clone();
 
         let latest_fx = latest_fx_snapshot(pool, &instrument.currency, today).await?;
@@ -107,18 +108,26 @@ async fn all_price_sources(
 /// off": a disabled mapping alongside an enabled one reports the resolved price.
 async fn latest_price_snapshot(
     pool: &SqlitePool,
-    instrument_id: i64,
+    instrument: &instruments::InstrumentRow,
     sources: &[PriceSourceMapping],
     as_of_date: NaiveDate,
 ) -> Result<PriceSnapshotState, MarketDataError> {
+    if subunit_of(&instrument.currency).is_some() {
+        return Ok(PriceSnapshotState::missing("price_in_subunit_currency"));
+    }
     if sources.is_empty() {
         return Ok(PriceSnapshotState::unmapped());
     }
 
     let candidate =
-        effective_prices::effective_latest_on_or_before(pool, instrument_id, as_of_date).await?;
+        effective_prices::effective_latest_on_or_before(pool, instrument.id, as_of_date).await?;
     let Some(candidate) = candidate else {
-        return Ok(PriceSnapshotState::missing("missing_price"));
+        let reason = if sources.iter().any(PriceSourceMapping::has_subunit_currency) {
+            "price_in_subunit_currency"
+        } else {
+            "missing_price"
+        };
+        return Ok(PriceSnapshotState::missing(reason));
     };
 
     let provider = candidate.source.as_str().to_owned();
@@ -172,7 +181,7 @@ mod tests {
     use crate::{
         api::test_support::holdings_by_symbol,
         clock::Clock,
-        db::{self, prices},
+        db::{self, prices, provider_symbols},
         import::now_iso8601,
         market_data::SnapshotStatus,
         providers::{FakeFxRateProvider, FakePriceProvider, FxProvider, MarketDataProvider},
@@ -181,7 +190,33 @@ mod tests {
     use rust_decimal_macros::dec;
 
     #[tokio::test]
-    #[ignore = "red: No valuation; status `unmapped`."]
+    async fn price_status_names_the_subunit_reason() {
+        let (pool, service) = test_state(FakePriceProvider::new(), FakeFxRateProvider::new()).await;
+        let id = instrument(&pool, "ZZRELAY", "XLON", "GBP").await;
+        provider_symbols::upsert(
+            &pool,
+            &provider_symbols::NewProviderSymbol {
+                instrument_id: id,
+                provider: MarketDataProvider::Yahoo,
+                provider_symbol: "ZZRELAY.L".to_owned(),
+                asset_class: None,
+                currency: Some("GBp".to_owned()),
+                enabled: true,
+                created_at: now_iso8601(),
+                updated_at: now_iso8601(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let clock = Clock::fixed("2026-04-30".parse().unwrap());
+        let status = service.status(&pool, &clock).await.unwrap();
+        let latest = &status.instruments[0].latest_price;
+        assert!(matches!(latest.status, SnapshotStatus::Missing));
+        assert_eq!(latest.reason.as_deref(), Some("price_in_subunit_currency"));
+    }
+
+    #[tokio::test]
     async fn unmapped_instrument_in_a_subunit_currency_names_its_reason() {
         let (pool, service) = test_state(FakePriceProvider::new(), FakeFxRateProvider::new()).await;
         let id = instrument(&pool, "ZZRELAY", "XLON", "GBp").await;

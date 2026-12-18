@@ -8,6 +8,7 @@ mod availability;
 pub(crate) mod calendar;
 mod cash_flow;
 mod conviction;
+pub(crate) mod currency;
 mod day_change;
 mod holding_period_return;
 pub mod market_index;

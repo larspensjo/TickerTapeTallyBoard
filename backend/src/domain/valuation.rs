@@ -50,7 +50,9 @@ pub fn value_position(
         position,
         native_currency,
         valuation_date,
-        (latest_price, Some(Decimal::ONE)),
+        latest_price
+            .map(|price| (price, Some(Decimal::ONE)))
+            .ok_or(ValuationReason::MissingPrice),
         (previous_price, Some(Decimal::ONE)),
         latest_fx,
         previous_fx,
@@ -61,7 +63,7 @@ pub(crate) fn value_position_with_scale(
     position: &Position,
     native_currency: &str,
     valuation_date: NaiveDate,
-    latest: (Option<PriceCandidate>, Option<Decimal>),
+    latest: Result<(PriceCandidate, Option<Decimal>), ValuationReason>,
     previous: (Option<PriceCandidate>, Option<Decimal>),
     latest_fx: Option<FxCandidate>,
     previous_fx: Option<FxCandidate>,
@@ -71,14 +73,17 @@ pub(crate) fn value_position_with_scale(
         "valuation expects a derived position"
     );
 
-    let (latest_price, latest_scale) = latest;
     let (previous_price, previous_scale) = previous;
-    let latest_quantity = latest_scale.map(|scale| valuation_quantity(position.quantity, scale));
+    let latest_quantity = latest
+        .as_ref()
+        .ok()
+        .and_then(|(_, scale)| *scale)
+        .map(|scale| valuation_quantity(position.quantity, scale));
     let previous_quantity =
         previous_scale.map(|scale| valuation_quantity(position.quantity, scale));
 
-    let latest_price = match latest_price {
-        Some(candidate) => {
+    let latest_price = match latest {
+        Ok((candidate, _)) => {
             let freshness = data_freshness(valuation_date, candidate.date);
             let snapshot = PriceSnapshot {
                 date: candidate.date,
@@ -89,7 +94,7 @@ pub(crate) fn value_position_with_scale(
             };
             Availability::available(snapshot)
         }
-        None => Availability::unavailable(ValuationReason::MissingPrice),
+        Err(reason) => Availability::unavailable(reason),
     };
 
     let latest_fx = fx_snapshot(native_currency, valuation_date, latest_fx, false);
@@ -112,7 +117,9 @@ pub(crate) fn value_position_with_scale(
     let market_value_native = match (latest_price.as_ref(), latest_quantity) {
         (Some(price), Some(quantity)) => Availability::available(price.close * quantity),
         (Some(_), None) => Availability::unavailable(ValuationReason::SplitScaleUnknown),
-        (None, _) => Availability::unavailable(ValuationReason::MissingPrice),
+        (None, _) => Availability::Unavailable {
+            reasons: latest_price.reasons(),
+        },
     };
 
     let Attribution {
@@ -227,7 +234,7 @@ mod tests {
             &pos,
             "SEK",
             d(2026, 6, 16),
-            (Some(price(d(2026, 6, 16), dec!(6), "SEK")), Some(dec!(2))),
+            Ok((price(d(2026, 6, 16), dec!(6), "SEK"), Some(dec!(2)))),
             (Some(price(d(2026, 6, 15), dec!(10), "SEK")), Some(dec!(1))),
             None,
             None,

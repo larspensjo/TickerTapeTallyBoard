@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use sqlx::sqlite::SqlitePool;
 
-use crate::{db::fx_rates, import::now_iso8601, providers::BASE_FX_PROVIDER};
+use crate::{
+    db::fx_rates, domain::currency::subunit_of, import::now_iso8601, providers::BASE_FX_PROVIDER,
+};
 
 use super::{
     price_source_refresh::provider_error_status,
@@ -30,9 +32,29 @@ pub(super) async fn refresh_fx_rates(
     let mut fx_rates_written = 0usize;
     let mut failed_items = 0usize;
     let mut items = Vec::new();
+    let mut attempted_currencies = BTreeSet::new();
 
     let currencies = target_currencies(targets);
     for currency in currencies {
+        if subunit_of(&currency).is_some() {
+            failed_items += 1;
+            crate::engine_warn!(
+                "market data refresh skipped fx currency={} run_id={} reason=fx_subunit_currency",
+                currency,
+                lease.run_id
+            );
+            items.push(RefreshItem {
+                kind: RefreshItemKind::Fx,
+                instrument_id: None,
+                provider: Some(BASE_FX_PROVIDER.to_string()),
+                symbol_or_pair: format!("{currency}/{SEK}"),
+                status: RefreshItemStatus::Unavailable,
+                reason: Some("fx_subunit_currency".to_owned()),
+                rows_written: 0,
+            });
+            continue;
+        }
+        attempted_currencies.insert(currency.clone());
         if currency.eq_ignore_ascii_case(SEK) {
             continue;
         }
@@ -106,7 +128,7 @@ pub(super) async fn refresh_fx_rates(
     }
 
     Ok(FxRefreshOutcome {
-        attempted_currencies: target_currencies(targets),
+        attempted_currencies,
         fx_rates_written,
         failed_items,
         items,
@@ -116,7 +138,14 @@ pub(super) async fn refresh_fx_rates(
 fn target_currencies(targets: &[RefreshTarget]) -> BTreeSet<String> {
     targets
         .iter()
-        .map(|target| target.currency.trim().to_ascii_uppercase())
+        .map(|target| {
+            let currency = target.currency.trim();
+            if subunit_of(currency).is_some() {
+                currency.to_owned()
+            } else {
+                currency.to_ascii_uppercase()
+            }
+        })
         .filter(|currency| !currency.is_empty())
         .collect()
 }

@@ -167,6 +167,7 @@ pub async fn list(
                     &instrument.currency,
                     end_date,
                     &period.split_steps,
+                    ValuationReason::MissingPrice,
                 )
                 .0
             });

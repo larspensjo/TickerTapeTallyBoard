@@ -4,6 +4,7 @@
 
 use crate::{
     db::instruments::InstrumentRow,
+    domain::currency::{quote_check, QuoteCheck},
     providers::{MarketDataProvider, SymbolSearchMatch},
 };
 
@@ -43,13 +44,12 @@ pub fn unique_currency_match(
     instrument_currency: &str,
     matches: Vec<SymbolSearchMatch>,
 ) -> CurrencyMatch {
-    let wanted = instrument_currency.trim();
     let mut narrowed = matches
         .into_iter()
         .filter(|item| {
-            item.currency
-                .as_deref()
-                .is_some_and(|currency| currency.trim().eq_ignore_ascii_case(wanted))
+            item.currency.as_deref().is_some_and(|currency| {
+                quote_check(currency, instrument_currency) == QuoteCheck::Accept
+            })
         })
         .collect::<Vec<_>>();
 
@@ -230,7 +230,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "red: `Unique`."]
     fn nasdaq_search_never_connects_a_subunit_listing() {
         let mut candidate = nasdaq_match("SYNTH-1", "GBp", "SHARES");
         candidate.name = Some("Example Switchgear".to_owned());

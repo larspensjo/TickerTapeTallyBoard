@@ -12,6 +12,7 @@ use crate::{
         transactions, RepoError,
     },
     domain::{
+        currency::{quote_check, subunit_of, QuoteCheck},
         opportunity_evidence::{
             lookback_series::{prepare_lookback, HistoryClose, HistoryTopUpNeed, LookbackSeries},
             parameters::LOOKBACK_DAYS,
@@ -22,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    effective_prices,
+    effective_prices::{self, PriceSourceMapping},
     price_source_refresh::provider_error_status,
     provider_registry::ProviderSet,
     refresh::{
@@ -424,25 +425,37 @@ async fn top_up_one(
             .into_iter()
             .filter(|row| row.date >= start && row.date <= today)
             .collect();
-        if rows.iter().any(|row| {
-            row.provider != mapping.provider || !row.currency.eq_ignore_ascii_case(&target.currency)
-        }) {
-            Err(ProviderError::provider_error(
+        let mut checked = rows
+            .iter()
+            .map(|row| (row, quote_check(&row.currency, &target.currency)));
+        if let Some((row, _)) = checked
+            .clone()
+            .find(|(_, check)| *check == QuoteCheck::SubUnit)
+        {
+            return Err(ProviderError::price_in_subunit_currency(
+                mapping.provider.as_str(),
+                &row.currency,
+                &target.currency,
+            ));
+        }
+        if checked
+            .any(|(row, check)| row.provider != mapping.provider || check != QuoteCheck::Accept)
+        {
+            return Err(ProviderError::provider_error(
                 mapping.provider.as_str(),
                 "invalid history row provider or currency",
-            ))
-        } else {
-            Ok((
-                crate::providers::PriceHistory {
-                    closes: rows,
-                    dividends: history.dividends,
-                },
-                latest_close,
-            ))
+            ));
         }
+        Ok((
+            crate::providers::PriceHistory {
+                closes: rows,
+                dividends: history.dividends,
+            },
+            latest_close,
+        ))
     });
     check_cancelled(lease)?;
-    let (rows, dividends, latest_close, status, reason, remaining) = match result {
+    let (rows, dividends, latest_close, status, reason, remaining, currency_update) = match result {
         Ok((history, latest_close)) => {
             let rows = history.closes;
             for row in &rows {
@@ -460,6 +473,13 @@ async fn top_up_one(
             series.closes.sort_by_key(|close| close.date);
             // The domain need classifier reads these merged closes; no second policy lives here.
             let mut remaining = NeedSnapshot::new(mapping, &target.currency, &series);
+            let currency_update = rows
+                .first()
+                .filter(|_| mapping.currency.as_deref().and_then(subunit_of).is_some())
+                .map(|row| row.currency.clone());
+            if let Some(currency) = &currency_update {
+                remaining.quote_currency = Some(currency.clone());
+            }
             // A split-day need must be seen as new once UTC advances past it.
             remaining.needs.retain(
                 |need| !matches!(need, RemainingNeed::SplitStale { date } if *date >= fetch_date),
@@ -477,6 +497,7 @@ async fn top_up_one(
                 RefreshItemStatus::Fetched,
                 None,
                 Some(remaining),
+                currency_update,
             )
         }
         Err(error) => {
@@ -492,6 +513,7 @@ async fn top_up_one(
                 provider_error_status(&error),
                 Some(error.reason_code().to_owned()),
                 None,
+                error.subunit_currency().map(str::to_owned),
             )
         }
     };
@@ -512,6 +534,11 @@ async fn top_up_one(
             if !history_topups::mapping_is_current(&mut *conn, &expected_mapping).await? {
                 history_topups::finish(conn, mapping_id, today, None, None).await?;
                 return Ok(false);
+            }
+            if let Some(currency) = currency_update {
+                PriceSourceMapping::from(expected_mapping)
+                    .update_currency(conn, instrument_id, &currency)
+                    .await?;
             }
             for row in rows {
                 prices::upsert(

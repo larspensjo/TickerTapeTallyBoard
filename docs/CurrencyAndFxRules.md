@@ -36,6 +36,16 @@ tax calculation.
 - Nasdaq Nordic price-row currency comes from the mapping because its price-history
   payload carries no currency; a `NASDAQ_NORDIC` mapping without a recorded
   currency is never fetched.
+- Closes quoted in a sub-unit currency such as GBp, GBX, ZAc or ILA are refused
+  with `price_in_subunit_currency`. The price mapping stays enabled and records
+  the sub-unit code in its currency field. A later accepted main-unit close
+  replaces that code with the accepted currency. With no stored close, Holdings
+  and price status report the same reason.
+- If the instrument itself uses a sub-unit currency, its closes are refused and
+  its valuation is unavailable even without a price mapping. A refused main-unit
+  quote leaves the mapping currency intact. FX refresh skips the code with
+  `fx_subunit_currency` and makes no request for its main currency on the
+  instrument's behalf.
 - FX provider: Frankfurter v2 pinned to `providers=ECB` when supported for the
   needed date and pair.
 - Frankfurter returns rates in the app's canonical shape when requested as

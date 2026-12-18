@@ -5,6 +5,8 @@ use serde::Deserialize;
 use serde_json::Number;
 use std::str::FromStr;
 
+use crate::domain::currency::subunit_of;
+
 use super::{
     DailyClose, DividendCapture, MarketDataProvider, PriceHistory, PriceHistoryRequest,
     ProviderError, ProviderMissingReason, ProviderResult, SymbolSearchMatch,
@@ -98,17 +100,24 @@ impl YahooChartClient {
         })?;
 
         let meta_symbol = result.meta.symbol.unwrap_or_else(|| symbol.to_owned());
-        let dividends = parse_dividends(
-            &result.events,
-            result.meta.currency.as_deref(),
-            result.meta.gmtoffset.unwrap_or(0),
-        );
         let currency = result.meta.currency.ok_or_else(|| {
             ProviderError::provider_error(
                 MarketDataProvider::Yahoo.as_str(),
                 format!("Yahoo chart response for {symbol} did not include a currency"),
             )
         })?;
+        if subunit_of(&currency).is_some() {
+            return Err(ProviderError::price_in_subunit_currency(
+                MarketDataProvider::Yahoo.as_str(),
+                &currency,
+                &currency,
+            ));
+        }
+        let dividends = parse_dividends(
+            &result.events,
+            Some(&currency),
+            result.meta.gmtoffset.unwrap_or(0),
+        );
         let quote = result.indicators.quote.into_iter().next().ok_or_else(|| {
             ProviderError::new(
                 MarketDataProvider::Yahoo.as_str(),
@@ -360,7 +369,7 @@ fn parse_dividends(
         let currency = currency
             .filter(|value| !value.trim().is_empty())
             .ok_or("dividend_currency_missing")?;
-        if matches!(currency, "GBp" | "GBX" | "ZAc" | "ILA") {
+        if subunit_of(currency).is_some() {
             return Err("dividend_currency_subunit_ambiguous");
         }
         if events.is_null() {
@@ -657,7 +666,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "red: The closes are returned with the sub-unit code."]
     fn yahoo_subunit_chart_currency_refuses_the_closes() {
         let currencies = ["GBp", "GBX", "ZAc", "ILA"];
         let outcomes = currencies.map(|currency| {
