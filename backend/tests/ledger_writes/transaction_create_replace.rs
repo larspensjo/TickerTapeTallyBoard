@@ -1,5 +1,5 @@
 use axum::http::{Method, StatusCode};
-use serde_json::Value;
+use serde_json::{json, Value};
 use ticker_tape_tally_board_backend::state::AppState;
 
 use super::{
@@ -31,6 +31,41 @@ async fn replace_buy(
         transaction_body(instrument_id, "Buy", date, quantity),
     )
     .await
+}
+
+#[tokio::test]
+#[ignore = "red: Accepted."]
+async fn manual_entry_in_pence_on_a_pound_instrument_is_refused() {
+    let state = race_state().await;
+    let (status, instrument) = send(
+        &state,
+        Method::POST,
+        "/api/instruments",
+        json!({
+            "symbol": "SYNTH-GBP",
+            "exchange": "LSE",
+            "name": "Synthetic Sterling Stock",
+            "type": "Stock",
+            "currency": "GBP"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create GBP instrument: {instrument}"
+    );
+    let instrument_id = instrument["id"].as_i64().expect("instrument id");
+
+    let mut buy = transaction_body(instrument_id, "Buy", BUY_1_DATE, 5);
+    buy["currency"] = json!("GBp");
+    let (status, body) = send(&state, Method::POST, "/api/transactions", buy).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "manual buy: {body}"
+    );
+    assert_eq!(body["error"]["code"], "currency_mismatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

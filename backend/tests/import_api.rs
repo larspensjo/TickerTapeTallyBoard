@@ -13,6 +13,8 @@ mod avanza_refresh_covered_period;
 mod conviction_guard;
 #[path = "support/lock_wait.rs"]
 mod lock_wait;
+#[path = "import_api/one_currency_per_security.rs"]
+mod one_currency_per_security;
 #[path = "import_api/overlapping_commits.rs"]
 mod overlapping_commits;
 #[path = "support/shared_ledger.rs"]
