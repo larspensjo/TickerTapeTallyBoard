@@ -393,6 +393,9 @@ rolling-year export, plus one follow-up breakdown run on fresh copies; copies de
   currency**. Its code comment says "set by the pre-registered rule; the calibration group
   was too small to state".
 - **Repair:** none needed.
+- **Follow-up count (2026-12-19, fresh copy of the latest launch backup; copy deleted):**
+  no SEK instrument has a dividend row in another currency, so Phase 4's SEK exception
+  flags nothing in the user's next refresh.
 
 **Gates.** Stop after Phase 1 and report to the orchestrator, who asks the user, if any of
 these holds:
