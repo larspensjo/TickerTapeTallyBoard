@@ -1,5 +1,6 @@
 pub mod conviction_guard;
 pub mod covered_period;
+pub(super) mod day_order;
 pub mod ignore_list;
 pub mod outcome;
 pub mod plan;

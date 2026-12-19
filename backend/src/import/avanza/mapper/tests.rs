@@ -814,7 +814,6 @@ fn dividend_excludes_same_day_later_buy_in_eligible_quantity() {
 }
 
 #[test]
-#[ignore = "red: eligible quantity is 5; the same-day split is not counted."]
 fn dividend_on_split_day_counts_post_split_shares() {
     let split_day = date(2026, 5, 20);
     let buy = RowSpec {

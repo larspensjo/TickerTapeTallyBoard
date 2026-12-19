@@ -9,6 +9,7 @@ use rust_decimal::Decimal;
 use crate::domain::{ProposedTransaction, TransactionKind};
 use crate::import::avanza::parser::{AvanzaKind, ParsedAvanzaReport, ParsedAvanzaRow};
 use crate::import::core::covered_period::CoveredPeriod;
+use crate::import::core::day_order::splits_first;
 use crate::import::core::outcome::{
     AssetSourceTally, InstrumentKey, MappedRow, PlanHeader, PreparedImport, RowNote, RowOutcome,
     SourceKindCounts,
@@ -16,42 +17,40 @@ use crate::import::core::outcome::{
 
 const TITLE: &str = "Avanza All Trades";
 
+struct PositionEvent {
+    date: NaiveDate,
+    source_row: usize,
+    kind: AvanzaKind,
+    delta: i64,
+}
+
+type PositionEvents = BTreeMap<String, Vec<PositionEvent>>;
+
 /// Build position events (sorted by (date, source_row)) from all buy/sell/split rows
 /// so dividend mapping can derive eligible share counts deterministically.
-fn build_position_events(
-    rows: &[ParsedAvanzaRow],
-) -> BTreeMap<String, Vec<(NaiveDate, usize, i64)>> {
-    let mut by_isin: BTreeMap<String, Vec<(NaiveDate, usize, i64)>> = BTreeMap::new();
+fn build_position_events(rows: &[ParsedAvanzaRow]) -> PositionEvents {
+    let mut by_isin = PositionEvents::new();
 
     // Buy and sell events directly
     for row in rows {
         if row.isin.trim().is_empty() {
             continue;
         }
-        match row.kind {
-            AvanzaKind::Buy => {
-                if let Some(q) = row.quantity.to_i64() {
-                    if q > 0 {
-                        by_isin.entry(row.isin.clone()).or_default().push((
-                            row.trade_date,
-                            row.source_row_number,
-                            q,
-                        ));
-                    }
-                }
-            }
-            AvanzaKind::Sell => {
-                if let Some(q) = row.quantity.abs().to_i64() {
-                    if q > 0 {
-                        by_isin.entry(row.isin.clone()).or_default().push((
-                            row.trade_date,
-                            row.source_row_number,
-                            -q,
-                        ));
-                    }
-                }
-            }
-            _ => {}
+        let delta = match row.kind {
+            AvanzaKind::Buy => row.quantity.to_i64().filter(|q| *q > 0),
+            AvanzaKind::Sell => row.quantity.abs().to_i64().filter(|q| *q > 0).map(|q| -q),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            by_isin
+                .entry(row.isin.clone())
+                .or_default()
+                .push(PositionEvent {
+                    date: row.trade_date,
+                    source_row: row.source_row_number,
+                    kind: row.kind,
+                    delta,
+                });
         }
     }
 
@@ -70,16 +69,18 @@ fn build_position_events(
     for ((date, isin), (net, first_row)) in split_groups {
         if let Some(delta) = net.to_i64() {
             if delta != 0 {
-                by_isin
-                    .entry(isin)
-                    .or_default()
-                    .push((date, first_row, delta));
+                by_isin.entry(isin).or_default().push(PositionEvent {
+                    date,
+                    source_row: first_row,
+                    kind: AvanzaKind::Split,
+                    delta,
+                });
             }
         }
     }
 
     for events in by_isin.values_mut() {
-        events.sort_by_key(|(d, row, _)| (*d, *row));
+        events.sort_by_key(|event| (event.date, event.source_row));
     }
 
     by_isin
@@ -89,15 +90,19 @@ fn eligible_quantity_at(
     isin: &str,
     date: NaiveDate,
     source_row: usize,
-    position_events: &BTreeMap<String, Vec<(NaiveDate, usize, i64)>>,
+    position_events: &PositionEvents,
 ) -> i64 {
     position_events
         .get(isin)
         .map(|events| {
             events
                 .iter()
-                .filter(|(d, row, _)| (*d, *row) <= (date, source_row))
-                .map(|(_, _, delta)| delta)
+                .filter(|event| {
+                    event.date < date
+                        || (event.date == date
+                            && (event.kind == AvanzaKind::Split || event.source_row <= source_row))
+                })
+                .map(|event| event.delta)
                 .sum::<i64>()
         })
         .unwrap_or(0)
@@ -192,7 +197,7 @@ pub fn to_prepared(report: &ParsedAvanzaReport) -> PreparedImport {
             asset_source_tallies,
         },
         counts,
-        outcomes,
+        outcomes: splits_first(outcomes),
     }
 }
 
@@ -289,7 +294,7 @@ fn map_buy_sell(row: &ParsedAvanzaRow, kind: TransactionKind) -> RowOutcome {
 
 fn map_dividend(
     row: &ParsedAvanzaRow,
-    position_events: &BTreeMap<String, Vec<(NaiveDate, usize, i64)>>,
+    position_events: &PositionEvents,
     instrument_by_isin: &BTreeMap<String, InstrumentKey>,
 ) -> RowOutcome {
     if row.isin.trim().is_empty() {

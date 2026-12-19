@@ -1,3 +1,4 @@
+use crate::import::core::day_order::splits_first;
 use crate::import::core::outcome::{
     PlanHeader, PreparedImport, RowNote, RowOutcome, SourceKindCounts,
 };
@@ -46,6 +47,6 @@ pub fn to_prepared(report: &ParsedReport) -> PreparedImport {
             asset_source_tallies: Default::default(),
         },
         counts,
-        outcomes,
+        outcomes: splits_first(outcomes),
     }
 }

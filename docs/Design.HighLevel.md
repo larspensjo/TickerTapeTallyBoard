@@ -202,7 +202,20 @@ Gains totals, rows, the Dashboard gain chart and the Dashboard gains breakdown m
 ### Sharesight import
 Sharesight's **All Trades Report** exports to XLS/Google Sheets with trade date, type (buy/sell/adjustment), quantity, price, fees, exchange rate, and trade value. Importer parses the export (convert XLS→CSV or parse XLS directly via `calamine` crate), maps rows to ledger transactions, matches/creates instruments, and tags everything with an `import_batch_id` so a bad import can be rolled back atomically. Dividends may need a second report (Taxable Income / dividend report) or manual entry — verify during Phase 0 spike.
 
+### Shared import rules
+
 The shared import rules require one trading currency per security and allow dividends in another main currency except on SEK securities.
+
+An imported split takes effect at market open, ahead of the same security's other
+mapped rows on that date. If there are no other such rows in the file, the split
+keeps the position of its first contributing row. If a new split would follow a
+stored buy or sell for that security on the same date, the preview shows
+`split_after_same_day_row` and commit refuses the import. A stored same-day
+dividend is allowed. The preview identifies the blocking trade and asks the user
+to note its details before deleting it. A trade confirmed as already imported in
+the preview is restored by importing again, after which the user can reapply any
+edits. For a trade absent from the export, the user re-enters it by hand after
+importing the split.
 
 ### Avanza import
 
@@ -217,6 +230,9 @@ refresh updates the latest Avanza batch in place. Its covered period runs from t
 earliest to the latest dated row, including skipped and deselected rows. Refresh
 requires at least one dated row, at least one buy or sell, and the same named
 account on every row.
+
+Dividend share counts inferred from the file include every same-day split and
+exclude trades listed after the dividend on that day.
 
 The export is authoritative inside that period for instruments and transaction
 kinds it contains. The refresh leaves deselected and unmentioned instruments

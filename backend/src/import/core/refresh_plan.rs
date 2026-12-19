@@ -4,6 +4,7 @@ use crate::domain::{self, ConvictionLevel, LedgerTransaction, TransactionKind};
 
 use super::conviction_guard::{net_quantity, predicted_quantity_from_ledger, GuardInstrument};
 use super::covered_period::{ExportScope, RefreshRefusal};
+use super::day_order::stored_trade_errors;
 use super::outcome::{PreparedImport, RowNote, RowOutcome};
 use super::plan::{
     asset_group_mut, duplicate_row_warnings, ledger_message, reconciliation_warning, AssetGroup,
@@ -195,12 +196,35 @@ pub fn build_refresh_plan(
         let provisional_rows: BTreeMap<_, _> = diff
             .inserts
             .iter()
-            .map(|insert| (insert.provisional_id, insert.row.source_row_number))
+            .map(|insert| (insert.provisional_id, &insert.row))
+            .collect();
+        let listed_trade_ids = diff
+            .kept
+            .iter()
+            .filter(|kept| kept.matched_source_row.is_some())
+            .map(|kept| kept.row.0.ledger.id)
+            .chain(
+                diff.matched_to_other
+                    .iter()
+                    .map(|matched| matched.row.0.ledger.id),
+            )
             .collect();
         for (key, ledger) in &diff.predicted_ledgers {
+            let split_errors = stored_trade_errors(
+                ledger,
+                refresh_ctx.max_existing_id,
+                &listed_trade_ids,
+                |id| provisional_rows.get(&id).copied(),
+            );
+            if let Some(group) = groups.get_mut(key) {
+                group.errors.extend(split_errors.iter().cloned());
+            }
+            errors.extend(split_errors);
             if let Err(error) = domain::derive_position(ledger) {
                 let note = RowNote {
-                    row: provisional_rows.get(&error.transaction_id()).copied(),
+                    row: provisional_rows
+                        .get(&error.transaction_id())
+                        .map(|row| row.source_row_number),
                     code: error.code(),
                     message: ledger_message(error),
                 };

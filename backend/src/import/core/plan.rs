@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -8,6 +8,7 @@ use crate::import::core::outcome::{
     InstrumentKey, MappedRow, PreparedImport, RowNote, RowOutcome, SourceKindCounts,
 };
 
+use super::day_order::stored_trade_errors;
 use super::row_identity::RowIdentity;
 use super::security_currency::{currency_error, trading_currencies};
 
@@ -115,15 +116,17 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     let mut seeded: BTreeSet<String> = BTreeSet::new();
     let mut skipped = 0usize;
 
-    // Count how many existing rows can match each instrument-scoped identity.
-    let mut available_matches: BTreeMap<RowIdentity, usize> = ctx
-        .existing_ledgers
-        .iter()
-        .flat_map(|(&id, txs)| txs.iter().map(move |tx| RowIdentity::from_ledger(id, tx)))
-        .fold(BTreeMap::new(), |mut bag, identity| {
-            *bag.entry(identity).or_insert(0) += 1;
-            bag
-        });
+    // Keep the ids so a split conflict can identify the exact matched trade.
+    let mut available_matches: BTreeMap<RowIdentity, VecDeque<i64>> = BTreeMap::new();
+    for (&id, ledger) in &ctx.existing_ledgers {
+        for tx in ledger {
+            available_matches
+                .entry(RowIdentity::from_ledger(id, tx))
+                .or_default()
+                .push_back(tx.id);
+        }
+    }
+    let mut listed_trade_ids = BTreeSet::new();
 
     for (index, outcome) in prepared.outcomes.iter().enumerate() {
         match outcome {
@@ -148,20 +151,15 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                     .find(|e| e.matches(&mapped.instrument))
                     .map(|e| e.id);
 
-                let already_imported = existing_id.is_some_and(|id| {
+                let matched_id = existing_id.and_then(|id| {
                     let identity = RowIdentity::from_proposed(id, &mapped.proposed);
-                    if let Some(count) = available_matches
+                    available_matches
                         .get_mut(&identity)
-                        .filter(|count| **count > 0)
-                    {
-                        *count -= 1;
-                        true
-                    } else {
-                        false
-                    }
+                        .and_then(VecDeque::pop_front)
                 });
 
-                if already_imported {
+                if let Some(id) = matched_id {
+                    listed_trade_ids.insert(id);
                     // Track the row in the preview without adding it to the ledger again.
                     match mapped.proposed.kind {
                         TransactionKind::Buy => group.already_imported_buys += 1,
@@ -228,7 +226,7 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     // Use all_mapped_rows so that duplicate warnings fire even when one of the
     // duplicate pair was already imported (and thus absent from mapped_rows).
     duplicate_row_warnings(&all_mapped_rows, &mut warnings);
-    ledger_errors(&mut ledgers, ctx, prepared, &mut errors);
+    ledger_errors(&mut ledgers, ctx, prepared, &listed_trade_ids, &mut errors);
     attach_asset_notes(&mut assets, &warnings, &errors, &mapped_rows);
     for (key, error) in currency_errors {
         assets
@@ -571,20 +569,30 @@ fn ledger_errors(
     ledgers: &mut BTreeMap<String, Vec<LedgerTransaction>>,
     ctx: &PlanContext,
     prepared: &PreparedImport,
+    listed_trade_ids: &BTreeSet<i64>,
     errors: &mut Vec<RowNote>,
 ) {
+    let mapped_row = |id| {
+        prepared
+            .outcomes
+            .get((id - ctx.max_existing_id - 1) as usize)
+            .and_then(|outcome| match outcome {
+                RowOutcome::Mapped(mapped) => Some(mapped),
+                _ => None,
+            })
+    };
     for ledger in ledgers.values_mut() {
         ledger.sort_by_key(|tx| (tx.trade_date, tx.id));
+        errors.extend(stored_trade_errors(
+            ledger,
+            ctx.max_existing_id,
+            listed_trade_ids,
+            mapped_row,
+        ));
         if let Err(ledger_error) = domain::derive_position(ledger) {
             let id = ledger_error.transaction_id();
             let row = if id > ctx.max_existing_id {
-                prepared
-                    .outcomes
-                    .get((id - ctx.max_existing_id - 1) as usize)
-                    .and_then(|outcome| match outcome {
-                        RowOutcome::Mapped(mapped) => Some(mapped.source_row_number),
-                        _ => None,
-                    })
+                mapped_row(id).map(|mapped| mapped.source_row_number)
             } else {
                 None
             };

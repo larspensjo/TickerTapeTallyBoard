@@ -90,7 +90,6 @@ fn assert_split_refusal_message(error: &Value, recovery_phrases: &[&str]) {
 }
 
 #[tokio::test]
-#[ignore = "red: Preview error and commit 422 sell_exceeds_position."]
 async fn same_day_split_comes_before_a_sale_in_either_file_order() {
     for (order, rows) in [
         (
@@ -136,7 +135,6 @@ async fn sale_on_the_day_before_a_split_is_still_refused() {
 }
 
 #[tokio::test]
-#[ignore = "red: Preview error and commit 422."]
 async fn refresh_places_a_new_split_before_a_new_same_day_sale() {
     let state = test_state().await;
     let batch_id = first_import(&state, &avanza_csv(&[STOCK_BUY])).await;
@@ -157,7 +155,6 @@ async fn refresh_places_a_new_split_before_a_new_same_day_sale() {
 }
 
 #[tokio::test]
-#[ignore = "red: 422 (file order)."]
 async fn sharesight_split_after_a_same_day_sale_comes_first() {
     let state = test_state().await;
     let csv = concat!(
@@ -173,7 +170,6 @@ async fn sharesight_split_after_a_same_day_sale_comes_first() {
 }
 
 #[tokio::test]
-#[ignore = "red: No error; the commit answers 200 and the split lands after the sale."]
 async fn new_split_after_a_stored_same_day_trade_is_refused_in_append() {
     let state = test_state().await;
     let original = avanza_csv(&[BUY_TEN, SELL_THREE]);
@@ -193,7 +189,6 @@ async fn new_split_after_a_stored_same_day_trade_is_refused_in_append() {
 }
 
 #[tokio::test]
-#[ignore = "red: No error; commit 200."]
 async fn new_split_after_a_stored_same_day_trade_is_refused_in_refresh() {
     let state = test_state().await;
     let original = avanza_csv(&[BUY_TEN, SELL_THREE]);
@@ -218,7 +213,35 @@ async fn new_split_after_a_stored_same_day_trade_is_refused_in_refresh() {
 }
 
 #[tokio::test]
-#[ignore = "red: No error."]
+async fn refresh_with_a_split_conflict_asks_to_confirm_removals_then_refuses() {
+    let state = test_state().await;
+    let extra_buy = "2026-01-02;ISK;Köp;Synthetic Stock;2;10;-200;SEK;0;10;USD;US0000000001;";
+    let original = avanza_csv(&[BUY_TEN, extra_buy, SELL_THREE]);
+    let batch_id = first_import(&state, &original).await;
+    let before = get(&state, "/api/transactions").await;
+    let csv = avanza_csv(&[BUY_TEN, SELL_THREE, SPLIT_DELTA_FIVE]);
+
+    let shown = preview(&state, AVANZA_PREVIEW, &csv).await;
+    preview_error(&shown, SPLIT_REFUSAL);
+    assert_eq!(shown["refresh"]["requires_removal_tick"], true, "{shown}");
+    let token = shown["refresh"]["change_token"]
+        .as_str()
+        .expect("refresh preview change token");
+    assert!(!token.is_empty(), "{shown}");
+
+    let uri = format!("{AVANZA_COMMIT}?mode=replace&replace_batch_id={batch_id}");
+    let (status, body) = send_bytes(&state, &uri, csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "refresh_changes_unconfirmed");
+    assert_eq!(get(&state, "/api/transactions").await, before);
+
+    let confirmed_uri = format!("{uri}&confirm_changes={token}");
+    let (status, body) = send_bytes(&state, &confirmed_uri, csv.as_bytes()).await;
+    assert_commit_refused(status, &body, SPLIT_REFUSAL, &shown);
+    assert_eq!(get(&state, "/api/transactions").await, before);
+}
+
+#[tokio::test]
 async fn split_after_a_hand_entered_same_day_trade_says_to_re_enter_it() {
     let state = test_state().await;
     first_import(&state, &avanza_csv(&[BUY_TEN])).await;
