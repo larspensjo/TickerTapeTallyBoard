@@ -509,6 +509,11 @@ fn refresh_preview(
     plan: &RefreshPlan,
     closing: &[ClosingConvictedPosition],
 ) -> ImportPreview {
+    let currencies: BTreeMap<_, _> = plan
+        .assets
+        .iter()
+        .map(|group| (&group.asset.asset_key, &group.asset.currency))
+        .collect();
     let new_instruments = plan.changes.as_ref().map_or_else(
         |_| Vec::new(),
         |diff| {
@@ -520,7 +525,13 @@ fn refresh_preview(
                         && insert.row.proposed.kind != TransactionKind::Split
                         && seen.insert(&insert.asset_key)
                 })
-                .map(|insert| new_instrument_dto(&insert.row.instrument))
+                .map(|insert| {
+                    let mut instrument = new_instrument_dto(&insert.row.instrument);
+                    if let Some(currency) = currencies.get(&insert.asset_key) {
+                        instrument.currency = (*currency).clone();
+                    }
+                    instrument
+                })
                 .collect()
         },
     );

@@ -140,3 +140,12 @@ Listed only. Not approved and not designed.
   proceeds minus the shares' value at the period's start (or their cost if bought in the
   period); held is what the remaining shares earned plus dividends; the two sum to Total
   return. Needs the server to divide a partial sale's period gain by average cost.
+- **Editing an imported foreign-currency dividend can relabel it.** A
+  `PUT /api/transactions/{id}` on a dividend whose currency differs from its
+  security's, sent without `currency`, stores the security's currency. No screen
+  sends such a request today; keeping the stored currency when it is omitted would
+  close it.
+- **Import error order differs between first import and refresh.** The commit's
+  422 headline is the first error: a first import lists currency conflicts after
+  position errors, a refresh before them. Every error is still listed; merging
+  them in row order would make the headline consistent.

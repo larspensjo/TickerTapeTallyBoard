@@ -116,6 +116,15 @@ pub struct PreparedImport {
     pub outcomes: Vec<RowOutcome>,
 }
 
+impl PreparedImport {
+    pub(super) fn mapped_rows(&self) -> impl Iterator<Item = &MappedRow> {
+        self.outcomes.iter().filter_map(|outcome| match outcome {
+            RowOutcome::Mapped(row) => Some(row),
+            _ => None,
+        })
+    }
+}
+
 /// A parse-stage failure with optional row context and a stable code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {

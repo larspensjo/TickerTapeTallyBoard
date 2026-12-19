@@ -29,6 +29,14 @@ tax calculation.
 - Historical FX must be available from the earliest trade date needed for
   valuation, not only for the latest date.
 
+### Import currency rule
+
+Avanza and Sharesight imports require all buys and sells for a security to use
+its trading currency. Dividends may use another main currency, but dividends on SEK
+securities must be in SEK. Imports refuse dividends in sub-unit currencies such
+as GBp. A refresh also checks file rows that match rows already in the ledger.
+Deselect a security with a currency conflict to continue the refresh.
+
 ## Provider Rules
 
 - Equity EOD/history providers: Yahoo Finance chart endpoint and Nasdaq Nordic,

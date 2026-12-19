@@ -9,6 +9,7 @@ use crate::import::core::outcome::{
 };
 
 use super::row_identity::RowIdentity;
+use super::security_currency::{currency_error, trading_currencies};
 
 const RECONCILIATION_FLOOR_SEK: Decimal = dec!(300);
 const RECONCILIATION_RATE: Decimal = dec!(0.01);
@@ -102,12 +103,11 @@ pub struct AssetGroup {
 pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     let mut warnings: Vec<RowNote> = Vec::new();
     let mut errors: Vec<RowNote> = Vec::new();
+    let mut currency_errors = Vec::new();
     let mut new_instruments: Vec<InstrumentKey> = Vec::new();
     let mut mapped_rows: Vec<MappedRow> = Vec::new();
-    // all_mapped_rows is populated from every Mapped outcome before the already-imported
-    // check, so duplicate_row_warnings sees the full set even when one of a pair is
-    // already imported.
-    let mut all_mapped_rows: Vec<MappedRow> = Vec::new();
+    let all_mapped_rows: Vec<_> = prepared.mapped_rows().collect();
+    let currencies = trading_currencies(&all_mapped_rows, ctx);
 
     let mut asset_order: Vec<String> = Vec::new();
     let mut assets: BTreeMap<String, AssetGroup> = BTreeMap::new();
@@ -128,9 +128,18 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     for (index, outcome) in prepared.outcomes.iter().enumerate() {
         match outcome {
             RowOutcome::Mapped(mapped) => {
-                // Track every mapped row before any filtering, so duplicate_row_warnings
-                // sees the full source set even when one of a pair is already imported.
-                all_mapped_rows.push(mapped.clone());
+                let key = mapped.instrument.asset_key();
+                let currency = currencies[&key];
+                let group = asset_group_mut(
+                    &mut assets,
+                    &mut asset_order,
+                    &key,
+                    Some(&mapped.instrument.name),
+                    Some(currency),
+                );
+                if let Some(error) = currency_error(mapped, currency) {
+                    currency_errors.push((key, error));
+                }
 
                 // Detect rows already present in the DB by identity.
                 let existing_id = ctx
@@ -153,16 +162,7 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                 });
 
                 if already_imported {
-                    // Track the row so the asset group is created with correct name/currency,
-                    // but do not add it to the ledger or to mapped_rows for error checking.
-                    let key = mapped.instrument.asset_key();
-                    let group = asset_group_mut(
-                        &mut assets,
-                        &mut asset_order,
-                        &key,
-                        Some(&mapped.instrument.name),
-                        Some(&mapped.instrument.currency),
-                    );
+                    // Track the row in the preview without adding it to the ledger again.
                     match mapped.proposed.kind {
                         TransactionKind::Buy => group.already_imported_buys += 1,
                         TransactionKind::Sell => group.already_imported_sells += 1,
@@ -176,14 +176,13 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                 process_mapped(
                     index,
                     mapped,
+                    group,
                     ctx,
                     &mut ledgers,
                     &mut seeded,
                     &mut new_instruments,
                     &mut warnings,
                     &mut errors,
-                    &mut asset_order,
-                    &mut assets,
                 );
             }
             RowOutcome::Skip {
@@ -210,7 +209,7 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
                         &mut asset_order,
                         key,
                         name.as_deref(),
-                        currency.as_deref(),
+                        currencies.get(key).copied().or(currency.as_deref()),
                     );
                     group.skipped_reason = Some(note.message.clone());
                     group.default_selected = false;
@@ -231,10 +230,23 @@ pub fn build_plan(prepared: &PreparedImport, ctx: &PlanContext) -> ImportPlan {
     duplicate_row_warnings(&all_mapped_rows, &mut warnings);
     ledger_errors(&mut ledgers, ctx, prepared, &mut errors);
     attach_asset_notes(&mut assets, &warnings, &errors, &mapped_rows);
+    for (key, error) in currency_errors {
+        assets
+            .get_mut(&key)
+            .expect("mapped asset group")
+            .errors
+            .push(error.clone());
+        errors.push(error);
+    }
 
+    // A skip reason locks the checkbox, so currency conflicts must stay selectable.
     for group in assets.values_mut() {
         if group.buys + group.sells + group.splits + group.dividends == 0
             && (!group.warnings.is_empty() || !group.errors.is_empty())
+            && !group
+                .errors
+                .iter()
+                .any(|error| error.code == "currency_mismatch")
         {
             group.skipped_reason = Some("no writable rows (all skipped)".to_string());
             group.default_selected = false;
@@ -396,7 +408,7 @@ pub(super) fn asset_group_mut<'a>(
     if let Some(name) = name.filter(|value| !value.trim().is_empty()) {
         group.name = name.to_string();
     }
-    if let Some(currency) = currency.filter(|value| !value.trim().is_empty()) {
+    if let Some(currency) = currency.filter(|_| group.currency.is_empty()) {
         group.currency = currency.to_string();
     }
 
@@ -407,23 +419,15 @@ pub(super) fn asset_group_mut<'a>(
 fn process_mapped(
     index: usize,
     mapped: &MappedRow,
+    group: &mut AssetGroup,
     ctx: &PlanContext,
     ledgers: &mut BTreeMap<String, Vec<LedgerTransaction>>,
     seeded: &mut BTreeSet<String>,
     new_instruments: &mut Vec<InstrumentKey>,
     warnings: &mut Vec<RowNote>,
     errors: &mut Vec<RowNote>,
-    asset_order: &mut Vec<String>,
-    assets: &mut BTreeMap<String, AssetGroup>,
 ) {
-    let key = mapped.instrument.asset_key();
-    let group = asset_group_mut(
-        assets,
-        asset_order,
-        &key,
-        Some(&mapped.instrument.name),
-        Some(&mapped.instrument.currency),
-    );
+    let key = &group.asset_key;
 
     match mapped.proposed.kind {
         TransactionKind::Buy => group.buys += 1,
@@ -437,20 +441,6 @@ fn process_mapped(
         .iter()
         .find(|instrument| instrument.matches(&mapped.instrument))
     {
-        if !existing
-            .currency
-            .eq_ignore_ascii_case(&mapped.instrument.currency)
-            && !mapped.instrument.currency.trim().is_empty()
-        {
-            errors.push(RowNote {
-                row: Some(mapped.source_row_number),
-                code: "currency_mismatch",
-                message: format!(
-                    "row currency {} differs from stored {}",
-                    mapped.instrument.currency, existing.currency
-                ),
-            });
-        }
         if seeded.insert(key.clone()) {
             ledgers.insert(
                 key.clone(),
@@ -463,10 +453,10 @@ fn process_mapped(
     } else {
         seeded.insert(key.clone());
         ledgers.entry(key.clone()).or_default();
-        if mapped.proposed.kind != TransactionKind::Split
-            && !new_instruments.contains(&mapped.instrument)
-        {
-            new_instruments.push(mapped.instrument.clone());
+        if mapped.proposed.kind != TransactionKind::Split && !group.is_new_instrument {
+            let mut instrument = mapped.instrument.clone();
+            instrument.currency.clone_from(&group.currency);
+            new_instruments.push(instrument);
             group.is_new_instrument = true;
         }
     }
@@ -543,7 +533,7 @@ fn reconciliation_threshold(source_value: Decimal) -> Decimal {
     proportional.max(RECONCILIATION_FLOOR_SEK)
 }
 
-pub(super) fn duplicate_row_warnings(mapped: &[MappedRow], warnings: &mut Vec<RowNote>) {
+pub(super) fn duplicate_row_warnings(mapped: &[&MappedRow], warnings: &mut Vec<RowNote>) {
     type DuplicateKey = (
         String,
         &'static str,

@@ -9,7 +9,9 @@ use crate::{
         instruments::{self, InstrumentRow},
         transactions::{self, NewTransaction, TransactionRow},
     },
-    domain::{self, LedgerTransaction, ProposedTransaction, TransactionKind},
+    domain::{
+        self, currency::same_currency, LedgerTransaction, ProposedTransaction, TransactionKind,
+    },
 };
 
 const PROSPECTIVE_TRANSACTION_ID: i64 = i64::MAX;
@@ -195,7 +197,7 @@ fn assert_currency_matches(
         return Ok(());
     }
     if let Some(currency) = proposed.currency.as_deref() {
-        if !currency.eq_ignore_ascii_case(&instrument.currency) {
+        if !same_currency(currency, &instrument.currency) {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "currency_mismatch",

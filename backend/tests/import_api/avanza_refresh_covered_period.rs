@@ -1071,6 +1071,14 @@ async fn invalid_refresh_is_rejected_atomically() {
     assert_eq!(shown["errors"][0]["code"], "sell_exceeds_position");
     assert!(!token(&shown).is_empty());
 
+    let (status, body) = send_refresh(&state, id, &refresh, &[]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "refresh_changes_unconfirmed");
+
+    let (status, body) = send_refresh(&state, id, &refresh, &[("confirm_changes", "stale")]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "refresh_changes_changed");
+
     let (status, body) = commit_from_preview(&state, id, &refresh, &shown).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["code"], "sell_exceeds_position");

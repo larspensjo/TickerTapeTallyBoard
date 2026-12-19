@@ -13,6 +13,7 @@ use crate::import::core::outcome::{InstrumentKey, MappedRow, PreparedImport, Row
 use crate::import::core::plan::{build_plan, exclude_assets, ImportPlan};
 use crate::import::core::refresh_diff::{KeepReason, RefreshDiff, RefreshInsert, RemovalReason};
 use crate::import::core::refresh_plan::build_refresh_plan;
+use crate::import::core::security_currency::{file_currency_rows, is_trade, row_currency};
 use crate::import::now_iso8601;
 use crate::import::plan_context::load_append_context;
 use crate::import::refresh_inputs::load_refresh_context_in_tx;
@@ -143,15 +144,19 @@ async fn resolve_instruments_for_mapped_rows(
     let mut id_by_asset_key: BTreeMap<String, i64> = BTreeMap::new();
     let mut key_by_instrument_id: BTreeMap<i64, String> = BTreeMap::new();
 
-    // Pass 1: resolve Buy, Sell, and Dividend instruments
-    for row in mapped {
-        if row.proposed.kind == domain::TransactionKind::Split {
-            continue;
-        }
+    // Resolve trades before dividends. Ledger rows are inserted in their original order.
+    let currency_rows = file_currency_rows(mapped);
+    let trades = mapped.iter().filter(|row| is_trade(row));
+    let dividends = mapped
+        .iter()
+        .filter(|row| row.proposed.kind == domain::TransactionKind::Dividend);
+    for row in trades.chain(dividends) {
         let key = row.instrument.asset_key();
         if !id_by_asset_key.contains_key(&key) {
+            let mut instrument = row.instrument.clone();
+            instrument.currency = row_currency(currency_rows[&key]).to_string();
             let instrument_id =
-                resolve_buy_sell_instrument(conn, refresh_log_source, &row.instrument).await?;
+                resolve_buy_sell_instrument(conn, refresh_log_source, &instrument).await?;
             id_by_asset_key.insert(key.clone(), instrument_id);
             key_by_instrument_id
                 .entry(instrument_id)

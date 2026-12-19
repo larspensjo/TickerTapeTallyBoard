@@ -202,7 +202,15 @@ Gains totals, rows, the Dashboard gain chart and the Dashboard gains breakdown m
 ### Sharesight import
 Sharesight's **All Trades Report** exports to XLS/Google Sheets with trade date, type (buy/sell/adjustment), quantity, price, fees, exchange rate, and trade value. Importer parses the export (convert XLS→CSV or parse XLS directly via `calamine` crate), maps rows to ledger transactions, matches/creates instruments, and tags everything with an `import_batch_id` so a bad import can be rolled back atomically. Dividends may need a second report (Taxable Income / dividend report) or manual entry — verify during Phase 0 spike.
 
+The shared import rules require one trading currency per security and allow dividends in another main currency except on SEK securities.
+
 ### Avanza import
+
+Each security must use one trading currency for buys and sells. Dividends may use
+another main currency, but dividends on SEK securities must be in SEK. Imports
+refuse dividends in sub-unit currencies. Refresh checks these rules even on file
+rows that match already-imported ledger rows. Deselect a security with a currency
+conflict to continue the refresh.
 
 Avanza CSV imports write buys, sells, splits and supported dividends to the ledger. A
 refresh updates the latest Avanza batch in place. Its covered period runs from the

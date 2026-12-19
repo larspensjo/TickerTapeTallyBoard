@@ -4,7 +4,7 @@ use crate::domain::{self, ConvictionLevel, LedgerTransaction, TransactionKind};
 
 use super::conviction_guard::{net_quantity, predicted_quantity_from_ledger, GuardInstrument};
 use super::covered_period::{ExportScope, RefreshRefusal};
-use super::outcome::{MappedRow, PreparedImport, RowNote, RowOutcome};
+use super::outcome::{PreparedImport, RowNote, RowOutcome};
 use super::plan::{
     asset_group_mut, duplicate_row_warnings, ledger_message, reconciliation_warning, AssetGroup,
     ExistingInstrument, PlanContext,
@@ -13,6 +13,7 @@ use super::refresh_diff::{
     build_refresh_diff, RefreshAssetCounts, RefreshDiff, RefreshInputs, RemovalLabel, RemovalReason,
 };
 use super::row_identity::stored_quantity;
+use super::security_currency::{currency_error, trading_currencies};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshAssetGroup {
@@ -70,6 +71,8 @@ pub fn build_refresh_plan(
 ) -> RefreshPlan {
     let scope = ExportScope::from_prepared(prepared);
     let changes = build_refresh_diff(prepared, ctx, refresh_ctx, &scope, exclude);
+    let all_mapped_rows: Vec<_> = prepared.mapped_rows().collect();
+    let currencies = trading_currencies(&all_mapped_rows, ctx);
     let mut groups = BTreeMap::new();
     let mut order = Vec::new();
     let mut warnings = Vec::new();
@@ -80,16 +83,21 @@ pub fn build_refresh_plan(
         match outcome {
             RowOutcome::Mapped(row) => {
                 let key = row.instrument.asset_key();
-                asset_group_mut(
+                let currency = currencies[&key];
+                let group = asset_group_mut(
                     &mut groups,
                     &mut order,
                     &key,
                     Some(&row.instrument.name),
-                    Some(&row.instrument.currency),
+                    Some(currency),
                 );
                 if !exclude.contains(&key) {
+                    if let Some(error) = currency_error(row, currency) {
+                        group.errors.push(error.clone());
+                        errors.push(error);
+                    }
                     row_keys.insert(row.source_row_number, key);
-                    mapped_rows.push(row.clone());
+                    mapped_rows.push(row);
                 }
             }
             RowOutcome::Skip {
@@ -116,7 +124,7 @@ pub fn build_refresh_plan(
                         &mut order,
                         key,
                         name.as_deref(),
-                        currency.as_deref(),
+                        currencies.get(key).copied().or(currency.as_deref()),
                     );
                     group.skipped_reason = Some(note.message.clone());
                     group.default_selected = false;
@@ -159,7 +167,12 @@ pub fn build_refresh_plan(
                 count_kind(group, insert.row.proposed.kind, false);
                 group.is_new_instrument |= insert.instrument_id.is_none();
             }
-            if let Some(error) = mapped_error(&insert.row, ctx) {
+            if let Err(validation) = domain::validate(&insert.row.proposed) {
+                let error = RowNote {
+                    row: Some(insert.row.source_row_number),
+                    code: validation.code(),
+                    message: validation.message().to_string(),
+                };
                 if let Some(group) = groups.get_mut(&insert.asset_key) {
                     group.errors.push(error.clone());
                 }
@@ -215,14 +228,6 @@ pub fn build_refresh_plan(
         warnings.push(note);
     }
 
-    let mapped_keys: BTreeSet<_> = prepared
-        .outcomes
-        .iter()
-        .filter_map(|outcome| match outcome {
-            RowOutcome::Mapped(row) => Some(row.instrument.asset_key()),
-            _ => None,
-        })
-        .collect();
     let mut assets = Vec::new();
     let mut already_imported_assets = Vec::new();
     for key in order {
@@ -239,7 +244,7 @@ pub fn build_refresh_plan(
         if has_proposed_change {
             asset.default_selected = true;
             asset.skipped_reason = None;
-        } else if !mapped_keys.contains(&key) && asset.skipped_reason.is_none() {
+        } else if !currencies.contains_key(&key) && asset.skipped_reason.is_none() {
             asset.skipped_reason = Some("no writable rows (all skipped)".to_string());
             asset.default_selected = false;
         }
@@ -248,7 +253,10 @@ pub fn build_refresh_plan(
             counts,
             has_proposed_change,
         };
-        if !has_proposed_change && group.counts.already_imported > 0 {
+        if !has_proposed_change
+            && group.asset.errors.is_empty()
+            && group.counts.already_imported > 0
+        {
             already_imported_assets.push(group);
         } else {
             assets.push(group);
@@ -282,32 +290,6 @@ fn count_kind(group: &mut AssetGroup, kind: TransactionKind, already_imported: b
         (TransactionKind::Dividend, true) => &mut group.already_imported_dividends,
     };
     *count += 1;
-}
-
-fn mapped_error(row: &MappedRow, ctx: &PlanContext) -> Option<RowNote> {
-    let note = |code, message| RowNote {
-        row: Some(row.source_row_number),
-        code,
-        message,
-    };
-    if let Err(error) = domain::validate(&row.proposed) {
-        return Some(note(error.code(), error.message().to_string()));
-    }
-    let existing = ctx
-        .existing_instruments
-        .iter()
-        .find(|existing| existing.matches(&row.instrument))?;
-    let currency = &row.instrument.currency;
-    if !currency.trim().is_empty() && !currency.eq_ignore_ascii_case(&existing.currency) {
-        return Some(note(
-            "currency_mismatch",
-            format!(
-                "row currency {currency} differs from stored {}",
-                existing.currency
-            ),
-        ));
-    }
-    None
 }
 
 fn change_warnings(diff: &RefreshDiff) -> Vec<(&str, RowNote)> {

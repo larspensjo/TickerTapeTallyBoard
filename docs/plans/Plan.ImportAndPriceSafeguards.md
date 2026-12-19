@@ -919,11 +919,20 @@ Context: A split moved behind a same-day sale, so a valid sale was refused and a
 Consequences: The order of same-day buys and sells still follows the export; the import-sequence column anticipated by the Ledger Ordering entry remains the general fix.
 ```
 
+```
+## 2026-12-DD - Imported dividends may be paid in another currency — refines 2026-06-23 Dividend Transaction Model
+Decision: An imported dividend may be in another main currency than its security, except on a SEK security; buys and sells keep the security's one trading currency, and sub-unit dividend currencies are refused.
+Context: Some securities trade in one currency and pay dividends in another; income already converts each dividend at its own rate.
+Consequences: Manual entry still requires the security's currency; a refresh also checks rows already in the ledger, so a conflicting security must be deselected.
+```
+
+(Added after the Phase 4b review: the 2026-06-23 entry says a dividend's currency is
+the instrument's currency, which imports no longer require.)
+
 **Considered and not proposed:**
 
 - One trading currency per security within an import enforces the existing 2026-06-14
-  Instrument Identity rule. Accepting dividends in another currency matches what the
-  ledger already holds and is recorded in `docs/CurrencyAndFxRules.md`.
+  Instrument Identity rule.
 - The dividend warnings inform within the existing 2026-12-02 "re-stated dividends always
   need the tick" commitment.
 

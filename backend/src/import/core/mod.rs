@@ -6,4 +6,5 @@ pub mod plan;
 pub mod refresh_diff;
 pub mod refresh_plan;
 pub mod row_identity;
+mod security_currency;
 pub mod writer;

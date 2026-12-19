@@ -69,6 +69,43 @@ fn mapped(prepared: &PreparedImport) -> Vec<&MappedRow> {
 }
 
 #[test]
+fn foreign_dividend_keeps_the_trade_instrument_key_and_its_own_currency() {
+    let prepared = to_prepared(&report(vec![
+        row(RowSpec {
+            source_row_number: 2,
+            trade_date: date(2026, 5, 20),
+            raw_kind: "Utdelning",
+            name: "Synthetic Stock",
+            quantity: dec!(5),
+            price: Some(dec!(0.5)),
+            amount: Some(dec!(25)),
+            transaction_currency: "SEK",
+            brokerage: None,
+            fx_rate: Some(dec!(10)),
+            instrument_currency: "USD",
+            isin: "DE0000000003",
+        }),
+        row(RowSpec {
+            source_row_number: 3,
+            trade_date: date(2026, 5, 1),
+            raw_kind: "Köp",
+            name: "Synthetic Stock",
+            quantity: dec!(5),
+            price: Some(dec!(5)),
+            amount: Some(dec!(-275)),
+            transaction_currency: "SEK",
+            brokerage: None,
+            fx_rate: Some(dec!(11)),
+            instrument_currency: "EUR",
+            isin: "DE0000000003",
+        }),
+    ]));
+    let rows = mapped(&prepared);
+    assert_eq!(rows[0].instrument, rows[1].instrument);
+    assert_eq!(rows[0].proposed.currency.as_deref(), Some("USD"));
+}
+
+#[test]
 fn buy_sell_rows_keep_fx_and_source_currency() {
     let prepared = to_prepared(&report(vec![row(RowSpec {
         source_row_number: 2,

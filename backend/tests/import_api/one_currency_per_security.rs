@@ -65,7 +65,6 @@ async fn batch_and_ledger(state: &AppState, batch_id: i64) -> (String, Option<St
 }
 
 #[tokio::test]
-#[ignore = "red: The preview has no error; the commit answers 200 with one holding at a native average of 55 USD."]
 async fn one_isin_in_two_currencies_is_refused_in_either_order() {
     let sek_buy = "2026-01-02;ISK;Köp;Synthetic Stock;5;100;-500;SEK;0;;SEK;US0000000001;";
     let mut outcomes = Vec::new();
@@ -89,7 +88,62 @@ async fn one_isin_in_two_currencies_is_refused_in_either_order() {
 }
 
 #[tokio::test]
-#[ignore = "red: The refresh checks only inserts against stored instruments: no preview error, commit 200."]
+async fn append_with_only_matched_rows_and_a_warning_defaults_to_deselected() {
+    let state = test_state().await;
+    first_import(&state, &[STOCK_BUY]).await;
+    let unsupported = "2026-01-20;ISK;Unsupported;Synthetic Stock;0;;;SEK;;;;US0000000001;";
+    let csv = avanza_csv(&[STOCK_BUY, unsupported]);
+    let (status, shown) = send_bytes(
+        &state,
+        "/api/import/avanza/preview?mode=append",
+        csv.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let asset = &items(&shown, "assets")[0];
+    assert_eq!(asset["asset_key"], STOCK_ISIN);
+    assert_eq!(asset["already_imported_buys"], 1);
+    assert_eq!(asset["buys"], 0);
+    assert_eq!(asset["warnings"][0]["code"], "unsupported_type");
+    assert_eq!(asset["default_selected"], false);
+    assert_eq!(asset["skipped_reason"], "no writable rows (all skipped)");
+}
+
+#[tokio::test]
+async fn append_currency_conflict_on_a_matched_row_stays_deselectable() {
+    let state = test_state().await;
+    first_import(&state, &[STOCK_BUY]).await;
+    let before = get(&state, "/api/transactions").await;
+    let matched_in_sek = "2026-01-01;ISK;Köp;Synthetic Stock;5;10;-50;SEK;0;;SEK;US0000000001;";
+    let csv = avanza_csv(&[matched_in_sek, NEW_BUY_USD]);
+    let (status, shown) = send_bytes(
+        &state,
+        "/api/import/avanza/preview?mode=append",
+        csv.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_currency_error(&shown, 2);
+    let asset = items(&shown, "assets")
+        .iter()
+        .find(|asset| asset["asset_key"] == STOCK_ISIN)
+        .expect("the conflicting security is listed with selectable assets");
+    assert_eq!(asset["already_imported_buys"], 1);
+    assert_eq!(asset["buys"], 0);
+    assert_eq!(asset["default_selected"], true);
+    assert!(asset["skipped_reason"].is_null(), "{asset}");
+
+    let (status, body) = send_bytes(&state, APPEND, csv.as_bytes()).await;
+    assert_currency_refusal(status, &body);
+    assert_eq!(get(&state, "/api/transactions").await, before);
+
+    let uri = format!("{APPEND}?mode=append&exclude={STOCK_ISIN}");
+    let (status, body) = send_bytes(&state, &uri, csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "append with exclusion: {body}");
+    assert_eq!(body["counts"]["buys"], 1);
+}
+
+#[tokio::test]
 async fn refresh_with_one_isin_in_two_currencies_is_refused_in_either_order() {
     let mut outcomes = Vec::new();
     for (first, second) in [(NEW_BUY_USD, NEW_SELL_SEK), (NEW_SELL_SEK, NEW_BUY_USD)] {
@@ -116,7 +170,6 @@ async fn refresh_with_one_isin_in_two_currencies_is_refused_in_either_order() {
 }
 
 #[tokio::test]
-#[ignore = "red: No error: matched rows are not checked, and the security sits in the disabled already-imported section."]
 async fn currency_conflict_on_an_already_matched_row_is_refused_and_deselectable() {
     let state = test_state().await;
     let batch_id = first_import(&state, &[STOCK_BUY, STOCK_EXTRA]).await;
@@ -144,7 +197,6 @@ async fn currency_conflict_on_an_already_matched_row_is_refused_and_deselectable
 }
 
 #[tokio::test]
-#[ignore = "red: Today's mapped_error refuses it: preview error currency_mismatch, commit 422."]
 async fn dividend_in_another_currency_is_accepted_on_a_stored_security() {
     let state = test_state().await;
     let batch_id = first_import(&state, &[EUR_BUY_TEN, STOCK_EXTRA]).await;
@@ -224,7 +276,6 @@ async fn dividend_in_another_currency_is_accepted_on_a_new_security_and_does_not
 }
 
 #[tokio::test]
-#[ignore = "red: No error: within-file rows are not checked; the dividend would be counted at a rate of 1."]
 async fn foreign_dividend_on_a_sek_security_is_refused() {
     let state = test_state().await;
     let csv = avanza_csv(&[
@@ -237,10 +288,29 @@ async fn foreign_dividend_on_a_sek_security_is_refused() {
 
     assert_currency_error(&shown, 4);
     assert_currency_refusal(status, &body);
+    assert_eq!(
+        body["error"]["message"],
+        "Dividend currency \"USD\" differs from SEK security currency. A SEK security's dividends must be in SEK."
+    );
 }
 
 #[tokio::test]
-#[ignore = "red: They are equal case-insensitively."]
+async fn dividend_in_a_subunit_currency_is_refused() {
+    let state = test_state().await;
+    let csv = avanza_csv(&[
+        "2026-01-01;ISK;Köp;Synthetic Sterling Stock;5;2;-130;SEK;0;13;GBP;GB0000000004;",
+        "2026-01-10;ISK;Utdelning;Synthetic Sterling Stock;5;10;6,50;SEK;;0,13;GBp;GB0000000004;",
+    ]);
+    let shown = preview(&state, &csv).await;
+    let (status, body) = send_bytes(&state, APPEND, csv.as_bytes()).await;
+
+    assert_currency_error(&shown, 3);
+    assert_currency_refusal(status, &body);
+    assert_eq!(get(&state, "/api/instruments").await, json!([]));
+    assert_eq!(get(&state, "/api/transactions").await, json!([]));
+}
+
+#[tokio::test]
 async fn pounds_and_pence_for_one_isin_are_refused() {
     let state = test_state().await;
     let csv = avanza_csv(&[

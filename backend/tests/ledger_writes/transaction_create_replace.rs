@@ -34,7 +34,6 @@ async fn replace_buy(
 }
 
 #[tokio::test]
-#[ignore = "red: Accepted."]
 async fn manual_entry_in_pence_on_a_pound_instrument_is_refused() {
     let state = race_state().await;
     let (status, instrument) = send(
