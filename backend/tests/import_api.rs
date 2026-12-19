@@ -11,6 +11,8 @@ mod avanza_refresh;
 mod avanza_refresh_covered_period;
 #[path = "import_api/conviction_guard.rs"]
 mod conviction_guard;
+#[path = "import_api/dividend_amount_check.rs"]
+mod dividend_amount_check;
 #[path = "support/lock_wait.rs"]
 mod lock_wait;
 #[path = "import_api/one_currency_per_security.rs"]
