@@ -23,6 +23,8 @@ mod overlapping_commits;
     reason = "Some lock scenarios are only used by other test suites"
 )]
 mod shared_ledger;
+#[path = "import_api/split_day_order.rs"]
+mod split_day_order;
 
 const SYNTHETIC: &[u8] = include_bytes!("fixtures/sharesight_synthetic.csv");
 const AVANZA: &[u8] = include_bytes!("fixtures/avanza_synthetic.csv");

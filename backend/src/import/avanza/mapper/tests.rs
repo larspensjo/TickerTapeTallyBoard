@@ -812,3 +812,67 @@ fn dividend_excludes_same_day_later_buy_in_eligible_quantity() {
     // Only the prior buy of 5 counts; the same-day later buy of 10 is excluded.
     assert_eq!(dividend.proposed.quantity, 5);
 }
+
+#[test]
+#[ignore = "red: eligible quantity is 5; the same-day split is not counted."]
+fn dividend_on_split_day_counts_post_split_shares() {
+    let split_day = date(2026, 5, 20);
+    let buy = RowSpec {
+        source_row_number: 2,
+        trade_date: date(2026, 5, 19),
+        raw_kind: "Köp",
+        name: "Synthetic Stock",
+        quantity: dec!(5),
+        price: Some(dec!(10)),
+        amount: Some(dec!(-500)),
+        transaction_currency: "SEK",
+        brokerage: None,
+        fx_rate: Some(dec!(10)),
+        instrument_currency: "USD",
+        isin: "US0000000001",
+    };
+    let split = RowSpec {
+        source_row_number: 4,
+        trade_date: split_day,
+        raw_kind: "Split värdepapper",
+        quantity: dec!(2),
+        price: None,
+        amount: None,
+        fx_rate: None,
+        ..buy
+    };
+    let dividend = row(RowSpec {
+        source_row_number: 3,
+        trade_date: split_day,
+        raw_kind: "Utdelning",
+        quantity: dec!(0),
+        price: Some(dec!(1)),
+        amount: Some(dec!(100)),
+        ..buy
+    });
+    let second_split = row(RowSpec {
+        source_row_number: 5,
+        quantity: dec!(3),
+        ..split
+    });
+    let later_buy = row(RowSpec {
+        source_row_number: 6,
+        trade_date: split_day,
+        quantity: dec!(3),
+        amount: Some(dec!(-300)),
+        ..buy
+    });
+    let prepared = to_prepared(&report(vec![
+        row(buy),
+        dividend,
+        row(split),
+        second_split,
+        later_buy,
+    ]));
+
+    let dividend = mapped(&prepared)
+        .into_iter()
+        .find(|r| r.proposed.kind == TransactionKind::Dividend)
+        .expect("dividend row");
+    assert_eq!(dividend.proposed.quantity, 10);
+}

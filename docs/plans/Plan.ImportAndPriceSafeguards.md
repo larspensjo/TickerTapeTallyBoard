@@ -719,6 +719,9 @@ import`.
 
 **Changed on purpose:** any existing mapper or import test that pins split outcomes after
 the other rows. Phase 5a lists them by name.
+**Audit (Phase 5a, 2026-12-19):** none found. `split_rows_are_netted_to_one_delta`,
+`provisional_ids_sort_imported_rows_after_existing_same_day_rows` and
+`avanza_refresh_preserves_dividend_transaction_id` stay valid under split-first order.
 
 Commit: `Plan.ImportAndPriceSafeguards Phase 5a: Failing tests for split order within a day`.
 
