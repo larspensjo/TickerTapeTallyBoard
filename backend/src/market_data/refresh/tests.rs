@@ -8,6 +8,7 @@ mod instrument_selection;
 mod lease_coordination;
 mod market_indexes;
 mod multi_provider;
+mod progress;
 mod subunit_prices;
 
 pub(crate) use multi_provider::{

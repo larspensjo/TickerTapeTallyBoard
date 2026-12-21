@@ -83,6 +83,16 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "red: The key is absent."]
+    async fn data_version_reports_null_progress_when_idle() {
+        let state = AppState::for_tests().await;
+        let body = get_data_version(&state).await;
+
+        assert_eq!(body["prices_refreshing"], false);
+        assert_eq!(body.get("refresh_progress"), Some(&Value::Null));
+    }
+
+    #[tokio::test]
     async fn reads_do_not_change_the_revision() {
         let state = AppState::for_tests().await;
         let before = state.revision.current().await.expect("revision reads");
