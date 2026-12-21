@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as queries from "./queries";
@@ -47,6 +54,12 @@ function stubFetch(
       } as unknown as Response);
     }),
   );
+}
+
+function HoldingsProbe({ onRender }: { onRender: () => void }) {
+  onRender();
+  const holdings = queries.useHoldings();
+  return <p>{holdings.isSuccess ? "Holdings loaded" : "Loading holdings"}</p>;
 }
 
 afterEach(() => {
@@ -259,6 +272,103 @@ describe("opportunities window request parameters", () => {
 });
 
 describe("a snapshot change refetches data", () => {
+  it.fails("a progress-only version change neither refetches nor re-renders a panel", async () => {
+    let done = 12;
+    let renders = 0;
+    const holdingsRequests: string[] = [];
+    let releaseHoldings: () => void = () => undefined;
+    const holdingsReady = new Promise<void>((resolve) => {
+      releaseHoldings = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/data-version") {
+          return Response.json({
+            ...VERSION,
+            prices_refreshing: true,
+            refresh_progress: {
+              stage: "step",
+              steps: [{ id: "prices", label: "Prices" }],
+              step_index: 0,
+              part: null,
+              done,
+              total: 40,
+              prices_published: false,
+            },
+          });
+        }
+        if (url === "/api/holdings") {
+          holdingsRequests.push(url);
+          await holdingsReady;
+          return Response.json({
+            rows: [],
+            data_revision: VERSION.data_revision,
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    function activeHoldingsKeys() {
+      return client
+        .getQueryCache()
+        .findAll({ queryKey: ["holdings"], type: "active" })
+        .map((query) => query.queryKey);
+    }
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        render(
+          <QueryClientProvider client={client}>
+            <HoldingsProbe
+              onRender={() => {
+                renders++;
+              }}
+            />
+          </QueryClientProvider>,
+        );
+      });
+      // Enable holdings before releasing its response outside the timer callback.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(holdingsRequests).toEqual(["/api/holdings"]);
+      await act(async () => {
+        releaseHoldings();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Holdings loaded")).toBeVisible();
+      const keysBefore = activeHoldingsKeys();
+      const rendersBefore = renders;
+
+      done = 13;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["data-version"] });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(client.getQueryData(["data-version"])).toMatchObject({
+        refresh_progress: { done: 13 },
+      });
+      expect(holdingsRequests).toEqual(["/api/holdings"]);
+      expect(activeHoldingsKeys()).toEqual(keysBefore);
+      expect(renders).toBe(rendersBefore);
+    } finally {
+      releaseHoldings();
+      cleanup();
+      client.clear();
+      vi.useRealTimers();
+    }
+  });
+
   it("surfaces a heartbeat failure and retries the heartbeat", async () => {
     let versionAvailable = false;
     let versionRequests = 0;

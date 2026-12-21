@@ -110,6 +110,72 @@ afterEach(() => {
 });
 
 describe("usePriceRefresh", () => {
+  it.fails("a progress-only version change does not re-render the refresh controller", async () => {
+    let done = 12;
+    let renders = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: RequestInfo | URL) => {
+        if (String(url) !== "/api/data-version") {
+          throw new Error(`Unexpected request: ${url}`);
+        }
+        return Promise.resolve(
+          response({
+            data_revision: "ledger-a:1",
+            valuation_date: "2026-10-05",
+            prices_refreshing: true,
+            refresh_progress: {
+              stage: "step",
+              steps: [{ id: "prices", label: "Prices" }],
+              step_index: 0,
+              part: null,
+              done,
+              total: 40,
+              prices_published: false,
+            },
+          }),
+        );
+      }),
+    );
+    vi.useFakeTimers();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    clients.push(client);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result, unmount } = renderHook(
+      () => {
+        renders++;
+        return usePriceRefresh();
+      },
+      { wrapper },
+    );
+
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current.status.running).toBe(true);
+      const rendersBefore = renders;
+
+      done = 13;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["data-version"] });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(client.getQueryData(["data-version"])).toMatchObject({
+        refresh_progress: { done: 13 },
+      });
+      expect(renders).toBe(rendersBefore);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("reports the header request as running until it finishes and ignores another click", async () => {
     const context = setup();
     await context.observeHeartbeat(false);
