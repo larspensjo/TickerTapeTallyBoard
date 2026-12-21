@@ -399,7 +399,7 @@ fn assert_step(body: &Value, mode: RefreshMode, index: usize, published: bool) {
     assert_eq!(progress["steps"], Value::Array(steps));
     assert_eq!(progress["step_index"], index);
     assert_eq!(progress["prices_published"], published);
-    assert_eq!(progress.get("total"), Some(&Value::Null));
+    assert_eq!(progress.get("total"), Some(&json!(1)));
 }
 
 #[tokio::test]
@@ -840,7 +840,8 @@ fn assert_interrupted_pass(state: &AppState, run_id: i64, step: RefreshStep, out
             step,
             part: None,
             outcome,
-            done: 0
+            done: 0,
+            total: Some(1),
         })
     );
     assert_eq!(pass_events.next(), None, "no later pass can begin");
@@ -1071,7 +1072,6 @@ fn queued_fx(currencies: &[&str]) -> FakeFxRateProvider {
 }
 
 #[tokio::test]
-#[ignore = "red: total null, done 0"]
 async fn price_step_counts_instrument_by_source_units() {
     let pool = db::testing::memory_pool().await;
     let both = held_instrument(&pool, "ATALLY.ST", "XSTO", "SEK").await;
@@ -1115,7 +1115,6 @@ async fn price_step_counts_instrument_by_source_units() {
 }
 
 #[tokio::test]
-#[ignore = "red: Null/0"]
 async fn exchange_rate_step_counts_only_currencies_it_requests() {
     let pool = db::testing::memory_pool().await;
     for (symbol, currency) in [("ATALLY", "SEK"), ("BTALLY", "USD"), ("CTALLY", "EUR")] {
@@ -1175,7 +1174,6 @@ fn search_registry(
 }
 
 #[tokio::test]
-#[ignore = "red: Null/0"]
 async fn symbol_matching_predicts_only_instruments_that_search() {
     let pool = db::testing::memory_pool().await;
     seed_search_cases(&pool).await;
@@ -1315,7 +1313,6 @@ fn figures_response(currency: &str) -> FakeFundamentalsProvider {
 }
 
 #[tokio::test]
-#[ignore = "red: part null, total null"]
 async fn company_figures_counts_only_due_instruments() {
     let pool = db::testing::memory_pool().await;
     let recent = watched_stock(&pool, "ATALLY.ST").await;
@@ -1383,7 +1380,6 @@ fn reporting_calendar() -> FakeEarningsCalendarProvider {
 }
 
 #[tokio::test]
-#[ignore = "red: part null"]
 async fn company_figures_parts_follow_its_sub_work() {
     let pool = db::testing::memory_pool().await;
     let stored = watched_stock(&pool, "TALLYSTORED.ST").await;
@@ -1462,7 +1458,6 @@ async fn attempted_top_up_today(pool: &SqlitePool, mapping: i64) {
 }
 
 #[tokio::test]
-#[ignore = "red: Null/0"]
 async fn history_step_counts_only_mappings_due_for_a_top_up() {
     let pool = db::testing::memory_pool().await;
     let attempted = held_instrument(&pool, "ATALLY.ST", "XSTO", "SEK").await;
@@ -1511,7 +1506,6 @@ async fn history_step_counts_only_mappings_due_for_a_top_up() {
 }
 
 #[tokio::test]
-#[ignore = "red: Null/0"]
 async fn market_index_step_counts_needed_indexes() {
     let pool = db::testing::memory_pool().await;
     for symbol in ["ATALLY.ST", "BTALLY.ST"] {
@@ -1563,7 +1557,6 @@ async fn market_index_step_counts_needed_indexes() {
 }
 
 #[tokio::test]
-#[ignore = "red: total null"]
 async fn predicted_totals_match_the_calls_made() {
     let pool = db::testing::memory_pool().await;
     seed_search_cases(&pool).await;
@@ -1753,9 +1746,8 @@ async fn predicted_totals_match_the_calls_made() {
         "recorded fixture work"
     );
 
-    // Totals stay fixed for a visit. Read them at provider entry, since finish
-    // events currently carry only done. Match finish events in execution order
-    // so the two report-currency completions are checked independently.
+    // Match finish events in execution order so the two report-currency
+    // completions are checked independently.
     let events = state.market_data.inner.progress.events();
     let mut finishes = events.iter().filter(|event| event.run_id == run.run_id);
     for ((step, id, part, units), body) in work.into_iter().zip(&snapshots) {
@@ -1764,18 +1756,23 @@ async fn predicted_totals_match_the_calls_made() {
         if let Some((_, part_id)) = part {
             assert_eq!(progress["part"]["id"], part_id);
         }
-        let done = finishes
+        let (done, total) = finishes
             .find_map(|event| match event.kind {
                 ProgressEventKind::Finish {
                     step: ended,
                     part: ended_part,
                     done,
+                    total,
                     ..
-                } if ended == step && ended_part == part.map(|(kind, _)| kind) => Some(done),
+                } if ended == step && ended_part == part.map(|(kind, _)| kind) => {
+                    Some((done, total))
+                }
                 _ => None,
             })
             .expect("finish event for the observed work");
+        assert_eq!(total, Some(units), "final total for {id}, {part:?}");
         assert_eq!(done, units, "final done for {id}, {part:?}");
+        assert_eq!(Some(done), total, "finished count for {id}, {part:?}");
     }
 }
 
@@ -1911,4 +1908,221 @@ async fn a_rate_limit_skips_every_later_figures_target_whatever_its_due_state() 
     );
     assert_eq!(figures.calls().len(), 1);
     assert_eq!(figures.calls()[0].symbol, "ATALLY.ST");
+}
+
+#[tokio::test]
+async fn rate_limited_figures_still_complete_their_count() {
+    let pool = db::testing::memory_pool().await;
+    for symbol in ["ATALLY.ST", "BTALLY.ST", "CTALLY.ST"] {
+        let id = watched_stock(&pool, symbol).await;
+        figures_link(&pool, id, Some(symbol)).await;
+    }
+    let figures = FakeFundamentalsProvider::new();
+    figures.push_response(Err(ProviderError::with_http_status(
+        "YAHOO",
+        429,
+        "fake limit",
+    )));
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_fundamentals_provider(figures.clone())
+            .with_earnings_calendar_provider(FakeEarningsCalendarProvider::new()),
+    );
+    let run = latest_refresh(&state, RefreshTrigger::Manual).await;
+    assert_eq!(figures.calls().len(), 1);
+    let events = state.market_data.inner.progress.events();
+    let mut parts = events.iter().filter(|event| event.run_id == run.run_id);
+    assert!(parts.any(|event| event.kind
+        == ProgressEventKind::Finish {
+            step: RefreshStep::CompanyFigures,
+            part: Some(StepPart::Figures),
+            outcome: StepOutcome::Completed,
+            done: 3,
+            total: Some(3),
+        }));
+    assert!(parts.any(|event| event.kind
+        == ProgressEventKind::Begin {
+            step: RefreshStep::CompanyFigures,
+            part: Some(StepPart::ReportDayChecks),
+        }));
+}
+
+#[tokio::test]
+async fn failed_presence_check_preparation_finishes_the_report_day_checks_part() {
+    let pool = db::testing::memory_pool().await;
+    let id = watched_stock(&pool, "TALLY.ST").await;
+    figures_link(&pool, id, Some("TALLY.ST")).await;
+    let figures_gate = Gate::default();
+    let state = counting_state(
+        pool.clone(),
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_fundamentals_provider(Gated::new(
+                figures_response("SEK"),
+                &[(Pass::CompanyFigures, figures_gate.clone())],
+            ))
+            .with_earnings_calendar_provider(FakeEarningsCalendarProvider::new()),
+    );
+
+    let mut refresh = std::pin::pin!(latest_refresh(&state, RefreshTrigger::Manual));
+    figures_gate.wait_for(refresh.as_mut()).await;
+    // The first calendar visit has finished. Fail resolution on the next visit.
+    sqlx::query("DROP TABLE report_announcements")
+        .execute(&pool)
+        .await
+        .unwrap();
+    figures_gate.release();
+    let run = refresh.await;
+
+    assert!(state
+        .market_data
+        .inner
+        .progress
+        .events()
+        .iter()
+        .any(|event| {
+            event.run_id == run.run_id
+                && event.kind
+                    == ProgressEventKind::Finish {
+                        step: RefreshStep::CompanyFigures,
+                        part: Some(StepPart::ReportDayChecks),
+                        outcome: StepOutcome::Error,
+                        done: 0,
+                        total: None,
+                    }
+        }));
+}
+
+struct CalendarGates {
+    fake: FakeEarningsCalendarProvider,
+    gates: [(&'static str, Gate); 4],
+}
+
+#[async_trait::async_trait]
+impl EarningsCalendarProvider for CalendarGates {
+    async fn report_date(&self, symbol: &str) -> ProviderResult<SymbolReportDate> {
+        let (_, gate) = self
+            .gates
+            .iter()
+            .find(|(ticker, _)| *ticker == symbol)
+            .unwrap();
+        gate.pause_on_call().await;
+        self.fake.report_date(symbol).await
+    }
+
+    async fn calendar(
+        &self,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> ProviderResult<Vec<CalendarSighting>> {
+        self.fake.calendar(day, today).await
+    }
+}
+
+#[tokio::test]
+async fn report_date_lookups_count_as_each_call_returns() {
+    let pool = db::testing::memory_pool().await;
+    let symbols = ["ATALLY", "BTALLY", "CTALLY", "DTALLY"];
+    let calendar = FakeEarningsCalendarProvider::new();
+    for symbol in symbols {
+        let id = instrument(&pool, symbol, "NASDAQ", "USD").await;
+        set_conviction(&pool, id, "HIGH").await;
+        yahoo_listing(&pool, id, symbol, "USD").await;
+        calendar.push_response(Ok(SymbolReportDate::None));
+    }
+    let [a, b, c, d] = symbols.map(|_| Gate::default());
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&["USD"]))
+            .with_price_provider(
+                MarketDataProvider::Yahoo,
+                queued_prices(
+                    MarketDataProvider::Yahoo,
+                    &symbols.map(|symbol| (symbol, "USD")),
+                ),
+            )
+            .with_earnings_calendar_provider(CalendarGates {
+                fake: calendar.clone(),
+                gates: [
+                    (symbols[0], a.clone()),
+                    (symbols[1], b.clone()),
+                    (symbols[2], c.clone()),
+                    (symbols[3], d.clone()),
+                ],
+            }),
+    );
+    let mut run = std::pin::pin!(latest_refresh(&state, RefreshTrigger::Manual));
+    for gate in [&a, &b, &c, &d] {
+        gate.wait_for(run.as_mut()).await;
+    }
+    a.release();
+    b.release();
+    // Drive the two released futures to completion; the other two still wait
+    // on their gates, so response processing cannot have started.
+    assert!(futures::poll!(run.as_mut()).is_pending());
+    assert_eq!(calendar.calls().len(), 2);
+    let body = data_version(&state).await;
+    let progress = step_progress(&body, "company_figures");
+    assert_eq!(progress["part"]["id"], "report_dates");
+    assert_total(progress, 4);
+    assert_eq!(progress["done"], 2);
+    c.release();
+    d.release();
+    run.await;
+    assert_eq!(calendar.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn a_stopped_history_pass_ends_its_step_short() {
+    let pool = db::testing::memory_pool().await;
+    for symbol in ["ATALLY.ST", "BTALLY.ST"] {
+        let id = held_instrument(&pool, symbol, "XSTO", "SEK").await;
+        yahoo_listing(&pool, id, symbol, "SEK").await;
+    }
+    let prices = queued_prices(
+        MarketDataProvider::Yahoo,
+        &[("ATALLY.ST", "SEK"), ("BTALLY.ST", "SEK")],
+    );
+    prices.push_response(Err(ProviderError::with_http_status(
+        "YAHOO",
+        429,
+        "fake limit",
+    )));
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_price_provider(MarketDataProvider::Yahoo, prices.clone()),
+    );
+    let run = latest_refresh(&state, RefreshTrigger::Manual).await;
+    assert_eq!(
+        prices
+            .calls()
+            .iter()
+            .filter(|call| price_call_pass(call) == Pass::PriceHistory)
+            .count(),
+        1
+    );
+    let events = state.market_data.inner.progress.events();
+    assert!(events.iter().any(|event| event.run_id == run.run_id
+        && event.kind
+            == ProgressEventKind::Finish {
+                step: RefreshStep::PriceHistory,
+                part: None,
+                outcome: StepOutcome::ProviderStopped,
+                done: 1,
+                total: Some(2),
+            }));
+    assert!(events.iter().any(|event| event.run_id == run.run_id
+        && event.kind == ProgressEventKind::Skip(RefreshStep::MarketIndexes)));
+    assert!(!events.iter().any(|event| matches!(
+        event.kind,
+        ProgressEventKind::Begin {
+            step: RefreshStep::MarketIndexes,
+            ..
+        }
+    )));
 }

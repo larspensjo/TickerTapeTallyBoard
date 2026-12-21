@@ -1,5 +1,8 @@
 //! Repair long-history needs after the ordinary latest refresh has published prices.
-use std::{collections::BTreeMap, sync::atomic::Ordering};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::Ordering,
+};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -30,6 +33,7 @@ use super::{
         position_for_instrument, MarketDataError, RefreshItem, RefreshItemKind, RefreshItemStatus,
         RefreshLease, RefreshTarget,
     },
+    refresh_progress::{RefreshStep, StepOutcome},
 };
 
 /// Boundaries are observed closes, never a moving look-back start or close count.
@@ -142,12 +146,15 @@ struct HistoryContext<'a> {
     symbol: &'a str,
     start: NaiveDate,
     end: NaiveDate,
+    predicting: bool,
 }
 
 impl HistoryContext<'_> {
     fn error(&self, operation: &str, error: impl Into<MarketDataError>) -> MarketDataError {
         let error = error.into();
-        crate::engine_warn!("history top-up failure run_id={} instrument_id={} provider={} symbol={} start={} end={} operation={} error={}", self.lease.run_id, self.target.instrument.id, self.provider.map_or("none", |provider| provider.as_str()), self.symbol, self.start, self.end, operation, error);
+        if !self.predicting {
+            crate::engine_warn!("history top-up failure run_id={} instrument_id={} provider={} symbol={} start={} end={} operation={} error={}", self.lease.run_id, self.target.instrument.id, self.provider.map_or("none", |provider| provider.as_str()), self.symbol, self.start, self.end, operation, error);
+        }
         error
     }
 }
@@ -169,6 +176,7 @@ pub(super) async fn run(
     items: &mut Vec<RefreshItem>,
 ) -> Result<PassOutcome, MarketDataError> {
     let (start, today) = request_range(clock.today());
+    let mut predicted = BTreeSet::new();
     for target in targets {
         let context = HistoryContext {
             lease,
@@ -177,95 +185,155 @@ pub(super) async fn run(
             symbol: &target.instrument.symbol,
             start,
             end: today,
+            predicting: true,
         };
-        check_cancelled(lease)?;
-        if position_for_instrument(grouped, target.instrument.id)
-            .map_err(|error| context.error("derive_position", error))?
-            .quantity
-            <= 0
-        {
-            continue;
-        }
-        // Select the instrument's latest source once; never join different feeds into history.
-        let latest =
-            effective_prices::effective_latest_on_or_before(pool, target.instrument.id, today)
-                .await
-                .map_err(|error| context.error("effective_latest", error))?;
-        let sources = effective_prices::enabled_price_sources(pool, target.instrument.id)
-            .await
-            .map_err(|error| context.error("enabled_sources", error))?;
-        let selected = latest
-            .as_ref()
-            .map(|close| close.source.clone())
-            .or_else(|| {
-                sources
-                    .first()
-                    .map(|source| ProviderCode::new(source.provider.as_str()))
-            });
-        for source in sources
-            .into_iter()
-            .filter(|source| Some(ProviderCode::new(source.provider.as_str())) == selected)
-        {
-            let context = HistoryContext {
-                provider: Some(source.provider),
-                symbol: &source.provider_symbol,
-                ..context
+        let prediction = async {
+            let Some(mapping) = selected_mapping(pool, grouped, &context).await? else {
+                return Ok(false);
             };
-            let Some(mapping) = provider_symbols::find_by_instrument_provider(
-                pool,
-                target.instrument.id,
-                source.provider,
-            )
-            .await
-            .map_err(|error| context.error("mapping_lookup", error))?
-            else {
-                continue;
-            };
-            if !mapping.enabled {
-                continue;
-            }
             let context = HistoryContext {
                 provider: Some(mapping.provider),
                 symbol: &mapping.provider_symbol,
                 ..context
             };
-            check_cancelled(lease)?;
-            let mut stop_pass = false;
-            match top_up_one(
-                providers,
-                pool,
-                &mapping,
-                grouped,
-                clock,
-                &context,
-                &mut stop_pass,
-            )
-            .await
-            {
-                Ok(Some(item)) => {
-                    items.push(item.history);
-                    items.extend(item.dividend);
-                }
-                Ok(None) => {}
-                Err(MarketDataError::LeaseLost) => return Err(MarketDataError::LeaseLost),
-                Err(_) => {
-                    // Logged at the failing operation with this instrument's context.
-                    items.push(history_item(
-                        target,
-                        &mapping,
-                        RefreshItemStatus::Failed,
-                        Some("repository_error".to_owned()),
-                        0,
-                    ));
-                }
+            topup_needed(pool, &mapping, grouped, clock, &context)
+                .await
+                .map(|need| need.is_some())
+        }
+        .await;
+        match prediction {
+            Ok(true) => {
+                predicted.insert(target.instrument.id);
             }
-            // Stop on throttling or outage even if persisting its outcome failed.
-            if stop_pass {
-                return Ok(PassOutcome::ProviderStopped);
-            }
+            Ok(false) => {}
+            Err(_) => crate::engine_warn!(
+                "market data refresh prediction failed run_id={} step=price_history operation=read_topup_state instrument_id={}",
+                lease.run_id,
+                target.instrument.id
+            ),
         }
     }
-    Ok(PassOutcome::Completed)
+
+    let mut step = lease
+        .progress
+        .begin_step(RefreshStep::PriceHistory, Some(predicted.len()));
+    let result = async {
+        for target in targets {
+            let context = HistoryContext {
+                lease,
+                target,
+                provider: None,
+                symbol: &target.instrument.symbol,
+                start,
+                end: today,
+                predicting: false,
+            };
+            check_cancelled(lease)?;
+            let predicted = predicted.contains(&target.instrument.id);
+            if let Some(mapping) = selected_mapping(pool, grouped, &context).await? {
+                let context = HistoryContext {
+                    provider: Some(mapping.provider),
+                    symbol: &mapping.provider_symbol,
+                    ..context
+                };
+                check_cancelled(lease)?;
+                let mut stop_pass = false;
+                match top_up_one(
+                    providers,
+                    pool,
+                    &mapping,
+                    grouped,
+                    clock,
+                    &context,
+                    &mut stop_pass,
+                )
+                .await
+                {
+                    Ok(Some(item)) => {
+                        items.push(item.history);
+                        items.extend(item.dividend);
+                    }
+                    Ok(None) => {}
+                    Err(MarketDataError::LeaseLost) => return Err(MarketDataError::LeaseLost),
+                    Err(_) => {
+                        // Logged at the failing operation with this instrument's context.
+                        items.push(history_item(
+                            target,
+                            &mapping,
+                            RefreshItemStatus::Failed,
+                            Some("repository_error".to_owned()),
+                            0,
+                        ));
+                    }
+                }
+                // Stop on throttling or outage even if persisting its outcome failed.
+                if stop_pass {
+                    if predicted {
+                        lease.progress.advance();
+                    }
+                    return Ok(PassOutcome::ProviderStopped);
+                }
+            }
+            if predicted {
+                lease.progress.advance();
+            }
+        }
+        Ok(PassOutcome::Completed)
+    }
+    .await;
+    if matches!(result, Ok(PassOutcome::ProviderStopped)) {
+        step.fail(StepOutcome::ProviderStopped);
+    } else {
+        step.finish_result(&result);
+    }
+    result
+}
+
+async fn selected_mapping(
+    pool: &SqlitePool,
+    grouped: &BTreeMap<i64, Vec<transactions::TransactionRow>>,
+    context: &HistoryContext<'_>,
+) -> Result<Option<provider_symbols::ProviderSymbolRow>, MarketDataError> {
+    let target = context.target;
+    let today = context.end;
+    if position_for_instrument(grouped, target.instrument.id)
+        .map_err(|error| context.error("derive_position", error))?
+        .quantity
+        <= 0
+    {
+        return Ok(None);
+    }
+    // Select the instrument's latest source once; never join different feeds into history.
+    let latest = effective_prices::effective_latest_on_or_before(pool, target.instrument.id, today)
+        .await
+        .map_err(|error| context.error("effective_latest", error))?;
+    let sources = effective_prices::enabled_price_sources(pool, target.instrument.id)
+        .await
+        .map_err(|error| context.error("enabled_sources", error))?;
+    let selected = latest
+        .as_ref()
+        .map(|close| close.source.clone())
+        .or_else(|| {
+            sources
+                .first()
+                .map(|source| ProviderCode::new(source.provider.as_str()))
+        });
+    let Some(source) = sources
+        .into_iter()
+        .find(|source| Some(ProviderCode::new(source.provider.as_str())) == selected)
+    else {
+        return Ok(None);
+    };
+    let context = HistoryContext {
+        provider: Some(source.provider),
+        symbol: &source.provider_symbol,
+        ..*context
+    };
+    let mapping =
+        provider_symbols::find_by_instrument_provider(pool, target.instrument.id, source.provider)
+            .await
+            .map_err(|error| context.error("mapping_lookup", error))?;
+    Ok(mapping.filter(|mapping| mapping.enabled))
 }
 
 async fn load_series(
@@ -333,15 +401,13 @@ struct TopUpOutcome {
     dividend: Option<RefreshItem>,
 }
 
-async fn top_up_one(
-    providers: &ProviderSet,
+async fn topup_needed(
     pool: &SqlitePool,
     mapping: &provider_symbols::ProviderSymbolRow,
     grouped: &BTreeMap<i64, Vec<transactions::TransactionRow>>,
     clock: &Clock,
     context: &HistoryContext<'_>,
-    stop_pass: &mut bool,
-) -> Result<Option<TopUpOutcome>, MarketDataError> {
+) -> Result<Option<(LookbackSeries, DateTime<Utc>)>, MarketDataError> {
     let target = context.target;
     let lease = context.lease;
     let (start, today) = (context.start, context.end);
@@ -351,7 +417,7 @@ async fn top_up_one(
     {
         return Ok(None);
     }
-    let mut series = load_series(pool, target, mapping, grouped, context).await?;
+    let series = load_series(pool, target, mapping, grouped, context).await?;
     let snapshot = NeedSnapshot::new(mapping, &target.currency, &series);
     let fetched_at = clock.now_utc();
     let fetch_date = fetched_at.date_naive();
@@ -384,11 +450,32 @@ async fn top_up_one(
             });
         match decoded {
             Ok(old) if snapshot.covered_by(&old, series.start) => return Ok(None),
-            Ok(_) => {}
-            Err(error) => crate::engine_warn!("history top-up snapshot decode failure run_id={} instrument_id={} mapping_id={} provider={} symbol={} start={} end={} error={}", lease.run_id, target.instrument.id, mapping.id, mapping.provider, mapping.provider_symbol, start, today, error),
+            Err(error) if !context.predicting => crate::engine_warn!("history top-up snapshot decode failure run_id={} instrument_id={} mapping_id={} provider={} symbol={} start={} end={} error={}", lease.run_id, target.instrument.id, mapping.id, mapping.provider, mapping.provider_symbol, start, today, error),
+            Ok(_) | Err(_) => {}
         }
     }
+    Ok(Some((series, fetched_at)))
+}
+
+async fn top_up_one(
+    providers: &ProviderSet,
+    pool: &SqlitePool,
+    mapping: &provider_symbols::ProviderSymbolRow,
+    grouped: &BTreeMap<i64, Vec<transactions::TransactionRow>>,
+    clock: &Clock,
+    context: &HistoryContext<'_>,
+    stop_pass: &mut bool,
+) -> Result<Option<TopUpOutcome>, MarketDataError> {
+    let target = context.target;
+    let lease = context.lease;
+    let (start, today) = (context.start, context.end);
+    let Some((mut series, fetched_at)) =
+        topup_needed(pool, mapping, grouped, clock, context).await?
+    else {
+        return Ok(None);
+    };
     check_cancelled(lease)?;
+    let fetch_date = fetched_at.date_naive();
     let mapping_id = mapping.id;
     let reserved = market_data_runs::fenced_write(pool, lease.run_id, &lease.owner, |conn| {
         Box::pin(async move { history_topups::begin(conn, mapping_id, today, start, today).await })

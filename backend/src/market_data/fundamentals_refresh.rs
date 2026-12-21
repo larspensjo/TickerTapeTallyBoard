@@ -3,6 +3,7 @@ use super::{
     provider_registry::ProviderSet,
     refresh::{RefreshLease, RefreshTarget},
     refresh_contract::MarketDataError,
+    refresh_progress::StepPart,
 };
 use crate::domain::fundamentals::FundamentalsStatus;
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::sync::atomic::Ordering;
+use std::{collections::BTreeSet, sync::atomic::Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -283,6 +284,136 @@ pub(super) fn local_day(
     .transpose()
 }
 
+enum FiguresInputs {
+    NotApplicable(fundamentals_sources::Classification),
+    Timing {
+        today: NaiveDate,
+        timing: FetchTiming,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FiguresDecision {
+    NotApplicable(&'static str),
+    NotDue,
+    Due {
+        previous_success_on: Option<NaiveDate>,
+    },
+}
+
+fn figures_decision(inputs: &FiguresInputs) -> FiguresDecision {
+    match inputs {
+        FiguresInputs::NotApplicable(classification) => {
+            FiguresDecision::NotApplicable(match classification {
+                fundamentals_sources::Classification::Fund => "fund_or_etf",
+                fundamentals_sources::Classification::Certificate => "certificate",
+                _ => "not_a_company",
+            })
+        }
+        FiguresInputs::Timing { today, timing } => {
+            match report_dates::fetch_decision(*today, timing) {
+                FetchDecision::NotDue => FiguresDecision::NotDue,
+                _ => FiguresDecision::Due {
+                    previous_success_on: timing.last_success,
+                },
+            }
+        }
+    }
+}
+
+// The caller reads the link first because even a rate-limited item reports its
+// linked symbol. The remaining reads are only needed for applicable items.
+async fn read_figures_inputs(
+    pool: &SqlitePool,
+    clock: &crate::clock::Clock,
+    id: i64,
+    today: NaiveDate,
+    link: Option<&fundamentals_sources::SourceLink>,
+) -> Result<FiguresInputs, MarketDataError> {
+    if let Some(link) = link.filter(|link| link.definition.status == LinkStatus::NotApplicable) {
+        return Ok(FiguresInputs::NotApplicable(link.definition.classification));
+    }
+    let values = fundamental_values::active_values(pool, id).await?;
+    let observed = crate::db::report_announcements::observations(pool, id).await?;
+    let latest = values
+        .iter()
+        .filter(|v| v.input.period_type == PeriodType::Quarter)
+        .map(|v| v.input.period_end)
+        .max();
+    let annual: Vec<_> = values
+        .iter()
+        .filter(|v| v.input.period_type == PeriodType::Annual)
+        .map(|v| v.input.period_end)
+        .collect();
+    let announcements = crate::db::report_announcements::current(pool, id).await?;
+    let real = report_dates::real_report_history(&announcements, &observed);
+    let source = crate::domain::company_figures::SourceState {
+        classification: link.map_or(fundamentals_sources::Classification::Unknown, |s| {
+            s.definition.classification
+        }),
+        status: link.map_or(LinkStatus::Pending, |s| s.definition.status),
+        awaiting_figures: false,
+        unreachable: link.is_some_and(|s| s.last_attempt_status == Some(AttemptStatus::Failed)),
+        last_success: local_day(clock, link.and_then(|s| s.last_success_at.as_deref()))?,
+    };
+    let next = report_dates::scheduled_next(
+        today,
+        report_dates::next_report(today, latest, &annual, &real, &source),
+        &announcements,
+    );
+    let timing = FetchTiming {
+        last_attempt: local_day(clock, link.and_then(|s| s.last_attempt_at.as_deref()))?,
+        last_success: local_day(clock, link.and_then(|s| s.last_success_at.as_deref()))?,
+        previous_failed: link.is_some_and(|s| {
+            s.last_attempt_status == Some(AttemptStatus::Failed)
+                && matches!(
+                    s.last_attempt_reason.as_deref(),
+                    Some("rate_limited" | "provider_unavailable")
+                )
+        }),
+        next_report: next.date,
+        unresolved_announcement: matches!(
+            next.basis,
+            Some(
+                report_dates::EstimateBasis::CompanyAnnounced
+                    | report_dates::EstimateBasis::NasdaqExpected
+            )
+        ),
+        newer_quarter_seen_on: None,
+    };
+    Ok(FiguresInputs::Timing { today, timing })
+}
+
+async fn predict_figures(
+    pool: &SqlitePool,
+    targets: &[RefreshTarget],
+    clock: &crate::clock::Clock,
+    lease: &RefreshLease,
+) -> BTreeSet<i64> {
+    let mut predicted = BTreeSet::new();
+    for target in targets {
+        let today = clock.today();
+        let id = target.instrument.id;
+        let inputs = async {
+            let link = fundamentals_sources::find(pool, id).await?;
+            read_figures_inputs(pool, clock, id, today, link.as_ref()).await
+        }
+        .await;
+        match inputs {
+            Ok(inputs) if matches!(figures_decision(&inputs), FiguresDecision::Due { .. }) => {
+                predicted.insert(id);
+            }
+            Ok(_) => {}
+            Err(_) => crate::engine_warn!(
+                "market data refresh prediction failed run_id={} step=company_figures part=figures operation=read_figures_state instrument_id={}",
+                lease.run_id,
+                id
+            ),
+        }
+    }
+    predicted
+}
+
 pub(super) async fn refresh(
     providers: &ProviderSet,
     pool: &SqlitePool,
@@ -290,11 +421,34 @@ pub(super) async fn refresh(
     clock: &crate::clock::Clock,
     lease: &RefreshLease,
 ) -> Result<FundamentalsSummary, MarketDataError> {
-    let mut summary = FundamentalsSummary::default();
     if providers.fundamentals_provider().is_none() {
-        return Ok(summary);
+        lease
+            .progress
+            .begin_part(StepPart::Figures, Some(0))
+            .finish();
+        return Ok(FundamentalsSummary::default());
     }
-    summary.status = FundamentalsStatus::Succeeded;
+    let predicted = predict_figures(pool, targets, clock, lease).await;
+    let part = lease
+        .progress
+        .begin_part(StepPart::Figures, Some(predicted.len()));
+    let result = fetch_due_figures(providers, pool, targets, clock, lease, &predicted).await;
+    part.finish_result(&result);
+    result
+}
+
+async fn fetch_due_figures(
+    providers: &ProviderSet,
+    pool: &SqlitePool,
+    targets: &[RefreshTarget],
+    clock: &crate::clock::Clock,
+    lease: &RefreshLease,
+    predicted: &BTreeSet<i64>,
+) -> Result<FundamentalsSummary, MarketDataError> {
+    let mut summary = FundamentalsSummary {
+        status: FundamentalsStatus::Succeeded,
+        ..Default::default()
+    };
     let mut limited = false;
     for target in targets {
         if lease.cancelled.load(Ordering::Acquire) {
@@ -321,87 +475,20 @@ pub(super) async fn refresh(
                 item.reason = Some("skipped_rate_limited".to_owned());
                 return Ok(());
             }
-            if link
-                .as_ref()
-                .is_some_and(|s| s.definition.status == LinkStatus::NotApplicable)
-            {
-                item.reason = Some(
-                    match link.as_ref().expect("link").definition.classification {
-                        fundamentals_sources::Classification::Fund => "fund_or_etf",
-                        fundamentals_sources::Classification::Certificate => "certificate",
-                        _ => "not_a_company",
-                    }
-                    .to_owned(),
-                );
-                return Ok(());
-            }
-            let values = fundamental_values::active_values(pool, id).await?;
-            let observed = crate::db::report_announcements::observations(pool, id).await?;
-            let latest = values
-                .iter()
-                .filter(|v| v.input.period_type == PeriodType::Quarter)
-                .map(|v| v.input.period_end)
-                .max();
-            let annual: Vec<_> = values
-                .iter()
-                .filter(|v| v.input.period_type == PeriodType::Annual)
-                .map(|v| v.input.period_end)
-                .collect();
-            let announcements = crate::db::report_announcements::current(pool, id).await?;
-            let real = report_dates::real_report_history(&announcements, &observed);
-            let source = crate::domain::company_figures::SourceState {
-                classification: link
-                    .as_ref()
-                    .map_or(fundamentals_sources::Classification::Unknown, |s| {
-                        s.definition.classification
-                    }),
-                status: link
-                    .as_ref()
-                    .map_or(LinkStatus::Pending, |s| s.definition.status),
-                awaiting_figures: false,
-                unreachable: link
-                    .as_ref()
-                    .is_some_and(|s| s.last_attempt_status == Some(AttemptStatus::Failed)),
-                last_success: local_day(
-                    clock,
-                    link.as_ref().and_then(|s| s.last_success_at.as_deref()),
-                )?,
+            let inputs = read_figures_inputs(pool, clock, id, today, link.as_ref()).await?;
+            let previous_success_on = match figures_decision(&inputs) {
+                FiguresDecision::NotApplicable(reason) => {
+                    item.reason = Some(reason.to_owned());
+                    return Ok(());
+                }
+                FiguresDecision::NotDue => {
+                    item.reason = Some("not_due".to_owned());
+                    return Ok(());
+                }
+                FiguresDecision::Due {
+                    previous_success_on,
+                } => previous_success_on,
             };
-            let next = report_dates::scheduled_next(
-                today,
-                report_dates::next_report(today, latest, &annual, &real, &source),
-                &announcements,
-            );
-            let timing = FetchTiming {
-                last_attempt: local_day(
-                    clock,
-                    link.as_ref().and_then(|s| s.last_attempt_at.as_deref()),
-                )?,
-                last_success: local_day(
-                    clock,
-                    link.as_ref().and_then(|s| s.last_success_at.as_deref()),
-                )?,
-                previous_failed: link.as_ref().is_some_and(|s| {
-                    s.last_attempt_status == Some(AttemptStatus::Failed)
-                        && matches!(
-                            s.last_attempt_reason.as_deref(),
-                            Some("rate_limited" | "provider_unavailable")
-                        )
-                }),
-                next_report: next.date,
-                unresolved_announcement: matches!(
-                    next.basis,
-                    Some(
-                        report_dates::EstimateBasis::CompanyAnnounced
-                            | report_dates::EstimateBasis::NasdaqExpected
-                    )
-                ),
-                newer_quarter_seen_on: None,
-            };
-            if report_dates::fetch_decision(today, &timing) == FetchDecision::NotDue {
-                item.reason = Some("not_due".to_owned());
-                return Ok(());
-            }
             let rediscover = link.as_ref().is_none_or(|s| {
                 s.definition.origin == LinkOrigin::Discovered
                     && (matches!(
@@ -439,7 +526,7 @@ pub(super) async fn refresh(
                 splits: Vec::new(),
                 at: clock.now_utc().to_rfc3339(),
                 seen_on: clock.today(),
-                previous_success_on: timing.last_success,
+                previous_success_on,
                 status: AttemptStatus::Failed,
                 reason: None,
             };
@@ -512,6 +599,9 @@ pub(super) async fn refresh(
         }
         crate::engine_info!("fundamentals result instrument_id={} symbol={:?} endpoint={} run_id={} link_generation={} status={:?} reason={:?}", id, item.symbol, TIMESERIES_ENDPOINT, lease.run_id, generation, item.status, item.reason);
         summary.push(item);
+        if predicted.contains(&id) {
+            lease.progress.advance();
+        }
     }
     Ok(summary)
 }
@@ -600,6 +690,53 @@ async fn fetch_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn figures_decision_is_shared_by_prediction_and_refresh() {
+        use fundamentals_sources::Classification::{Certificate, Fund, Unknown};
+        for (classification, reason) in [
+            (Fund, "fund_or_etf"),
+            (Certificate, "certificate"),
+            (Unknown, "not_a_company"),
+        ] {
+            assert_eq!(
+                figures_decision(&FiguresInputs::NotApplicable(classification)),
+                FiguresDecision::NotApplicable(reason)
+            );
+        }
+
+        let today = "2026-11-11".parse().unwrap();
+        let decide = |last_attempt, last_success, next_report| {
+            figures_decision(&FiguresInputs::Timing {
+                today,
+                timing: FetchTiming {
+                    last_attempt,
+                    last_success,
+                    previous_failed: false,
+                    next_report,
+                    unresolved_announcement: false,
+                    newer_quarter_seen_on: None,
+                },
+            })
+        };
+        assert_eq!(
+            decide(Some(today), Some(today), None),
+            FiguresDecision::NotDue
+        );
+        assert_eq!(
+            decide(None, None, None),
+            FiguresDecision::Due {
+                previous_success_on: None
+            }
+        );
+        let yesterday = today.pred_opt().unwrap();
+        assert_eq!(
+            decide(Some(yesterday), Some(yesterday), Some(today)),
+            FiguresDecision::Due {
+                previous_success_on: Some(yesterday)
+            }
+        );
+    }
+
     #[test]
     fn date_counts_preserve_figures_items_and_choose_the_worse_outcome() {
         for (figures, dates, expected) in [

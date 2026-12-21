@@ -270,7 +270,6 @@ impl ProgressReporter {
         StepGuard::new(self, step, None, progress)
     }
 
-    #[allow(dead_code)]
     pub(super) fn begin_part(&self, part: StepPart, total: Option<usize>) -> PartGuard {
         let step = RefreshStep::CompanyFigures;
         let progress = Arc::new(PassProgress::new(total));
@@ -285,7 +284,6 @@ impl ProgressReporter {
         StepGuard::new(self, step, Some(part), progress)
     }
 
-    #[allow(dead_code)]
     pub(super) fn advance(&self) {
         self.update(|run| {
             if let Some(pass) = run.visible_pass().filter(|_| run.step_active) {
@@ -428,6 +426,18 @@ impl StepGuard {
         self.outcome = outcome;
     }
 
+    pub(super) fn finish_result<T>(
+        mut self,
+        result: &Result<T, super::refresh_contract::MarketDataError>,
+    ) {
+        use super::refresh_contract::MarketDataError;
+        self.outcome = match result {
+            Ok(_) => StepOutcome::Completed,
+            Err(MarketDataError::LeaseLost) => StepOutcome::LeaseLost,
+            Err(_) => StepOutcome::Error,
+        };
+    }
+
     pub(super) fn finish(mut self) {
         self.outcome = StepOutcome::Completed;
     }
@@ -458,6 +468,8 @@ impl Drop for StepGuard {
         let step_id = self.step.view().id;
         let outcome = self.outcome.id();
         let duration_ms = progress.started.elapsed().as_millis();
+        // Advances go through the live run slot. After a lost lease clears it,
+        // the finish records the count at the time of clearing.
         let done = progress.done();
         let total = log_total(progress.total);
         if let Some(part) = self.part {
@@ -472,6 +484,7 @@ impl Drop for StepGuard {
             part: self.part,
             outcome: self.outcome,
             done,
+            total: progress.total,
         });
     }
 }
@@ -498,6 +511,7 @@ pub(super) enum ProgressEventKind {
         part: Option<StepPart>,
         outcome: StepOutcome,
         done: usize,
+        total: Option<usize>,
     },
     Skip(RefreshStep),
     Finishing,
@@ -569,15 +583,31 @@ mod tests {
                     part: Some(part),
                     outcome: StepOutcome::LeaseLost,
                     done: 0,
+                    total: Some(2),
                 },
                 ProgressEventKind::Finish {
                     step,
                     part: None,
                     outcome: StepOutcome::LeaseLost,
                     done: 0,
+                    total: None,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn advance_never_exceeds_a_known_total() {
+        let store = Arc::new(RefreshProgressStore::default());
+        let reporter = store.start(1, "test-owner", RefreshMode::Latest);
+        for (total, done) in [(Some(2), 2), (Some(0), 0), (None, 3)] {
+            let step = reporter.begin_step(RefreshStep::Prices, total);
+            for _ in 0..3 {
+                reporter.advance();
+            }
+            assert_eq!(store.view_for_claim(1, "test-owner").unwrap().done, done);
+            step.finish();
+        }
     }
 
     #[test]

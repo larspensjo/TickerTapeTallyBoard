@@ -169,6 +169,7 @@ async fn local_day_ahead_of_utc_defers_split_only_and_omits_split_from_mixed_sna
             symbol: &mapping.provider_symbol,
             start,
             end,
+            predicting: false,
         };
         let fake = FakePriceProvider::new();
         if other_need {

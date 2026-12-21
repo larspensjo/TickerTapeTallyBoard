@@ -65,18 +65,28 @@ pub(super) async fn execute_refresh(
     request: &RefreshPricesRequest,
     lease: &RefreshLease,
 ) -> Result<RefreshOutcome, MarketDataError> {
-    let mut matching_step = lease.progress.begin_step(RefreshStep::SymbolMatching, None);
     let today = clock.today();
-    let target_window = refresh::refresh_window(request, pool, today)
-        .await
-        .inspect_err(|_| matching_step.fail(StepOutcome::Error))?;
-    let transactions = transactions::all_for_holdings(pool)
-        .await
-        .inspect_err(|_| matching_step.fail(StepOutcome::Error))?;
-    let grouped = group_transactions(transactions);
-    let instruments = instruments::list(pool)
-        .await
-        .inspect_err(|_| matching_step.fail(StepOutcome::Error))?;
+    let inputs = async {
+        let target_window = refresh::refresh_window(request, pool, today).await?;
+        let transactions = transactions::all_for_holdings(pool).await?;
+        let grouped = group_transactions(transactions);
+        let instruments = instruments::list(pool).await?;
+        Ok::<_, MarketDataError>((target_window, grouped, instruments))
+    }
+    .await;
+    if inputs.is_err() {
+        lease
+            .progress
+            .begin_step(RefreshStep::SymbolMatching, None)
+            .finish_result(&inputs);
+    }
+    let (target_window, grouped, instruments) = inputs?;
+    let search_providers = providers.symbol_search_providers();
+    let predicted_searches =
+        symbol_seeding::predict_searches(pool, &instruments, search_providers, lease).await;
+    let mut matching_step = lease
+        .progress
+        .begin_step(RefreshStep::SymbolMatching, Some(predicted_searches.len()));
     let mut prices_written = 0usize;
     let mut fx_rates_written = 0usize;
     let mut unmapped_instruments = 0usize;
@@ -85,8 +95,9 @@ pub(super) async fn execute_refresh(
     let ambiguous = match symbol_seeding::seed_provider_symbols(
         pool,
         &instruments,
-        providers.symbol_search_providers(),
+        search_providers,
         lease,
+        &predicted_searches,
     )
     .await
     {
@@ -102,49 +113,39 @@ pub(super) async fn execute_refresh(
     };
     matching_step.finish();
 
-    let mut prices_step = lease.progress.begin_step(RefreshStep::Prices, None);
-    let mut targets = Vec::new();
-    for instrument in instruments {
-        let has_history = grouped.contains_key(&instrument.id);
-        let position = position_for_instrument(&grouped, instrument.id)
-            .inspect_err(|_| prices_step.fail(StepOutcome::Error))?;
-        let should_skip = match request.mode {
-            RefreshMode::Latest => {
-                let conviction = match domain::ConvictionLevel::from_db_str(&instrument.conviction)
-                {
-                    Some(conviction) => conviction,
-                    None => {
-                        prices_step.fail(StepOutcome::Error);
-                        return Err(MarketDataError::internal(format!(
-                            "stored unknown conviction {:?} for instrument {}",
-                            instrument.conviction, instrument.id
-                        )));
-                    }
-                };
-                position.quantity == 0
-                    && !matches!(
-                        conviction,
-                        domain::ConvictionLevel::Low
-                            | domain::ConvictionLevel::Medium
-                            | domain::ConvictionLevel::High
-                    )
-            }
-            RefreshMode::Backfill => !has_history,
-        };
-        if should_skip {
-            continue;
-        }
-
-        let currency = instrument.currency.clone();
-        targets.push(RefreshTarget {
-            instrument,
-            currency,
-        });
+    let targets = select_targets(instruments, &grouped, request.mode);
+    if targets.is_err() {
+        lease
+            .progress
+            .begin_step(RefreshStep::Prices, None)
+            .finish_result(&targets);
     }
-
+    let targets = targets?;
+    let mut predicted_sources = Vec::with_capacity(targets.len());
+    for target in &targets {
+        let sources = match effective_prices::enabled_price_sources(pool, target.instrument.id)
+            .await
+        {
+            Ok(sources) => sources
+                .into_iter()
+                .map(|source| source.provider)
+                .collect::<Vec<_>>(),
+            Err(_) => {
+                crate::engine_warn!(
+                    "market data refresh prediction failed run_id={} step=prices operation=read_mappings instrument_id={}",
+                    lease.run_id,
+                    target.instrument.id
+                );
+                Vec::new()
+            }
+        };
+        predicted_sources.push(sources);
+    }
+    let total = predicted_sources.iter().map(Vec::len).sum();
+    let mut prices_step = lease.progress.begin_step(RefreshStep::Prices, Some(total));
     let mut rows_by_provider: Vec<(MarketDataProvider, usize)> = Vec::new();
 
-    for target in &targets {
+    for (target, mut predicted) in targets.iter().zip(predicted_sources) {
         if lease.cancelled.load(Ordering::Acquire) {
             prices_step.fail(StepOutcome::LeaseLost);
             return Ok(RefreshOutcome::lease_lost(
@@ -162,7 +163,6 @@ pub(super) async fn execute_refresh(
         if sources.is_empty() {
             unmapped_instruments += 1;
             items.push(unsourced_item(target, &ambiguous));
-            continue;
         }
 
         for source in &sources {
@@ -216,6 +216,16 @@ pub(super) async fn execute_refresh(
             }
             items.push(outcome.item);
             items.extend(outcome.dividend_item);
+            if let Some(index) = predicted
+                .iter()
+                .position(|provider| *provider == source.provider)
+            {
+                predicted.swap_remove(index);
+                lease.progress.advance();
+            }
+        }
+        for _ in predicted {
+            lease.progress.advance();
         }
     }
 
@@ -230,11 +240,15 @@ pub(super) async fn execute_refresh(
         ));
     }
     prices_step.finish();
-    let mut fx_step = lease.progress.begin_step(RefreshStep::ExchangeRates, None);
+    let currencies = fx_refresh::target_currencies(&targets);
+    let mut fx_step = lease.progress.begin_step(
+        RefreshStep::ExchangeRates,
+        Some(fx_refresh::requested_currency_count(&currencies)),
+    );
     let fx_outcome = match fx_refresh::refresh_fx_rates(
         providers,
         pool,
-        &targets,
+        currencies,
         &target_window,
         lease,
     )
@@ -303,7 +317,6 @@ pub(super) async fn execute_refresh(
 
     let mut history_provider_stopped = false;
     if request.mode == RefreshMode::Latest {
-        let mut history_step = lease.progress.begin_step(RefreshStep::PriceHistory, None);
         let history_result = super::history_topup::run(
             providers, pool, &targets, &grouped, clock, lease, &mut items,
         )
@@ -312,15 +325,9 @@ pub(super) async fn execute_refresh(
             Ok(outcome) => {
                 history_provider_stopped =
                     outcome == super::history_topup::PassOutcome::ProviderStopped;
-                if history_provider_stopped {
-                    history_step.fail(StepOutcome::ProviderStopped);
-                } else {
-                    history_step.finish();
-                }
             }
             Err(error) => {
                 if matches!(error, MarketDataError::LeaseLost) {
-                    history_step.fail(StepOutcome::LeaseLost);
                     return Ok(RefreshOutcome {
                         fundamentals,
                         ..RefreshOutcome::lease_lost(
@@ -332,7 +339,6 @@ pub(super) async fn execute_refresh(
                         )
                     });
                 }
-                history_step.fail(StepOutcome::Error);
                 // The history pass logs the failing operation with its instrument context.
                 items.push(RefreshItem {
                     kind: RefreshItemKind::History,
@@ -350,7 +356,6 @@ pub(super) async fn execute_refresh(
     if history_provider_stopped {
         lease.progress.skip_step(RefreshStep::MarketIndexes);
     } else if request.mode == RefreshMode::Latest {
-        let mut index_step = lease.progress.begin_step(RefreshStep::MarketIndexes, None);
         if let Err(error) = super::market_index_refresh::run(
             super::market_index_refresh::IndexRefresh {
                 providers,
@@ -366,7 +371,6 @@ pub(super) async fn execute_refresh(
         .await
         {
             if matches!(error, MarketDataError::LeaseLost) {
-                index_step.fail(StepOutcome::LeaseLost);
                 return Ok(RefreshOutcome {
                     fundamentals,
                     ..RefreshOutcome::lease_lost(
@@ -378,7 +382,6 @@ pub(super) async fn execute_refresh(
                     )
                 });
             }
-            index_step.fail(StepOutcome::Error);
             crate::engine_warn!("market index refresh failure run_id={} index=unknown provider=YAHOO symbol=unknown start={} end={} reason=repository_error message={}", lease.run_id, target_window.start, target_window.end, error);
             items.push(RefreshItem {
                 kind: RefreshItemKind::MarketIndex,
@@ -389,8 +392,6 @@ pub(super) async fn execute_refresh(
                 reason: Some("repository_error".to_owned()),
                 rows_written: 0,
             });
-        } else {
-            index_step.finish();
         }
     }
 
@@ -420,6 +421,51 @@ pub(super) async fn execute_refresh(
         failed_items,
         items,
     })
+}
+
+fn select_targets(
+    instruments: Vec<instruments::InstrumentRow>,
+    grouped: &BTreeMap<i64, Vec<crate::db::transactions::TransactionRow>>,
+    mode: RefreshMode,
+) -> Result<Vec<RefreshTarget>, MarketDataError> {
+    let mut targets = Vec::new();
+    for instrument in instruments {
+        let has_history = grouped.contains_key(&instrument.id);
+        let position = position_for_instrument(grouped, instrument.id)?;
+        let should_skip = match mode {
+            RefreshMode::Latest => {
+                let conviction = match domain::ConvictionLevel::from_db_str(&instrument.conviction)
+                {
+                    Some(conviction) => conviction,
+                    None => {
+                        return Err(MarketDataError::internal(format!(
+                            "stored unknown conviction {:?} for instrument {}",
+                            instrument.conviction, instrument.id
+                        )));
+                    }
+                };
+                position.quantity == 0
+                    && !matches!(
+                        conviction,
+                        domain::ConvictionLevel::Low
+                            | domain::ConvictionLevel::Medium
+                            | domain::ConvictionLevel::High
+                    )
+            }
+            RefreshMode::Backfill => !has_history,
+        };
+        if should_skip {
+            continue;
+        }
+
+        let currency = instrument.currency.clone();
+        targets.push(RefreshTarget {
+            instrument,
+            currency,
+        });
+    }
+
+    Ok(targets)
 }
 
 pub(super) fn group_transactions(

@@ -1,16 +1,21 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::sqlite::SqlitePool;
 
 use crate::{
-    db::fx_rates, domain::currency::subunit_of, import::now_iso8601, providers::BASE_FX_PROVIDER,
+    db::{fundamental_values, fundamentals_sources, fx_rates, market_data_runs},
+    domain::currency::subunit_of,
+    import::now_iso8601,
+    providers::BASE_FX_PROVIDER,
 };
 
 use super::{
+    fundamentals_refresh::{FundamentalsItem, FundamentalsItemStatus},
     price_source_refresh::provider_error_status,
     provider_registry::ProviderSet,
     refresh::{RefreshLease, RefreshTarget, RefreshWindow},
     refresh_contract::{MarketDataError, RefreshItem, RefreshItemKind, RefreshItemStatus},
+    refresh_progress::StepPart,
 };
 
 const SEK: &str = "SEK";
@@ -25,7 +30,7 @@ pub(super) struct FxRefreshOutcome {
 pub(super) async fn refresh_fx_rates(
     providers: &ProviderSet,
     pool: &SqlitePool,
-    targets: &[RefreshTarget],
+    currencies: BTreeSet<String>,
     window: &RefreshWindow,
     lease: &RefreshLease,
 ) -> Result<FxRefreshOutcome, MarketDataError> {
@@ -34,8 +39,8 @@ pub(super) async fn refresh_fx_rates(
     let mut items = Vec::new();
     let mut attempted_currencies = BTreeSet::new();
 
-    let currencies = target_currencies(targets);
     for currency in currencies {
+        let should_request = requests_rate(&currency);
         if subunit_of(&currency).is_some() {
             failed_items += 1;
             crate::engine_warn!(
@@ -55,7 +60,7 @@ pub(super) async fn refresh_fx_rates(
             continue;
         }
         attempted_currencies.insert(currency.clone());
-        if currency.eq_ignore_ascii_case(SEK) {
+        if !should_request {
             continue;
         }
 
@@ -125,6 +130,7 @@ pub(super) async fn refresh_fx_rates(
                 });
             }
         }
+        lease.progress.advance();
     }
 
     Ok(FxRefreshOutcome {
@@ -135,7 +141,7 @@ pub(super) async fn refresh_fx_rates(
     })
 }
 
-fn target_currencies(targets: &[RefreshTarget]) -> BTreeSet<String> {
+pub(super) fn target_currencies(targets: &[RefreshTarget]) -> BTreeSet<String> {
     targets
         .iter()
         .map(|target| {
@@ -150,6 +156,17 @@ fn target_currencies(targets: &[RefreshTarget]) -> BTreeSet<String> {
         .collect()
 }
 
+pub(super) fn requested_currency_count(currencies: &BTreeSet<String>) -> usize {
+    currencies
+        .iter()
+        .filter(|currency| requests_rate(currency))
+        .count()
+}
+
+fn requests_rate(currency: &str) -> bool {
+    subunit_of(currency).is_none() && !currency.eq_ignore_ascii_case(SEK)
+}
+
 /// Verified ECB reference currencies. Unsupported report currencies remain an
 /// explicit FX gap and are never sent to the provider.
 pub use crate::domain::fundamentals::ECB_CURRENCIES;
@@ -161,27 +178,48 @@ pub(super) async fn complete_report_fx(
     window: &RefreshWindow,
     lease: &RefreshLease,
     attempted: &mut BTreeSet<String>,
-) -> Result<Vec<super::fundamentals_refresh::FundamentalsItem>, MarketDataError> {
-    use super::fundamentals_refresh::{FundamentalsItem, FundamentalsItemStatus};
-    use crate::db::{fundamental_values, fundamentals_sources, market_data_runs};
-    let mut needed =
-        std::collections::BTreeMap::<String, Vec<(i64, fundamentals_sources::LinkToken)>>::new();
-    for target in targets {
-        let id = target.instrument.id;
-        if let Some(link) = fundamentals_sources::find(pool, id).await? {
-            for currency in fundamental_values::report_currencies(pool, id).await? {
-                if currency != SEK
-                    && ECB_CURRENCIES.contains(&currency.as_str())
-                    && !attempted.contains(&currency)
-                {
-                    needed
-                        .entry(currency)
-                        .or_default()
-                        .push((id, link.token.clone()));
+) -> Result<Vec<FundamentalsItem>, MarketDataError> {
+    let needed = async {
+        let mut needed = BTreeMap::<String, Vec<(i64, fundamentals_sources::LinkToken)>>::new();
+        for target in targets {
+            let id = target.instrument.id;
+            if let Some(link) = fundamentals_sources::find(pool, id).await? {
+                for currency in fundamental_values::report_currencies(pool, id).await? {
+                    if currency != SEK
+                        && ECB_CURRENCIES.contains(&currency.as_str())
+                        && !attempted.contains(&currency)
+                    {
+                        needed
+                            .entry(currency)
+                            .or_default()
+                            .push((id, link.token.clone()));
+                    }
                 }
             }
         }
+        Ok::<_, MarketDataError>(needed)
     }
+    .await;
+    let part = lease.progress.begin_part(
+        StepPart::ReportCurrencyRates,
+        needed.as_ref().ok().map(BTreeMap::len),
+    );
+    let result = match needed {
+        Ok(needed) => fetch_report_fx(providers, pool, window, lease, attempted, needed).await,
+        Err(error) => Err(error),
+    };
+    part.finish_result(&result);
+    result
+}
+
+async fn fetch_report_fx(
+    providers: &ProviderSet,
+    pool: &SqlitePool,
+    window: &RefreshWindow,
+    lease: &RefreshLease,
+    attempted: &mut BTreeSet<String>,
+    needed: BTreeMap<String, Vec<(i64, fundamentals_sources::LinkToken)>>,
+) -> Result<Vec<FundamentalsItem>, MarketDataError> {
     let mut items = Vec::new();
     for (currency, links) in needed {
         if lease.cancelled.load(std::sync::atomic::Ordering::Acquire) {
@@ -264,6 +302,7 @@ pub(super) async fn complete_report_fx(
                 fx_pair: Some(format!("{currency}/SEK")),
             });
         }
+        lease.progress.advance();
     }
     Ok(items)
 }

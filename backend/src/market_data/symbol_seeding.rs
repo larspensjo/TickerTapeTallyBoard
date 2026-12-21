@@ -241,6 +241,93 @@ pub(crate) async fn recover_changed_yahoo_symbol(
     })
 }
 
+pub(super) async fn predict_searches(
+    pool: &SqlitePool,
+    instruments: &[crate::db::instruments::InstrumentRow],
+    providers: &[(
+        MarketDataProvider,
+        Arc<dyn SymbolSearchProvider + Send + Sync>,
+    )],
+    lease: &RefreshLease,
+) -> BTreeSet<i64> {
+    let mut predicted = BTreeSet::new();
+    for instrument in instruments {
+        let prediction = async {
+            let yahoo = provider_symbols::find_by_instrument_provider(
+                pool,
+                instrument.id,
+                MarketDataProvider::Yahoo,
+            )
+            .await?;
+            let nasdaq = provider_symbols::find_by_instrument_provider(
+                pool,
+                instrument.id,
+                MarketDataProvider::NasdaqNordic,
+            )
+            .await?;
+            Ok::<_, crate::db::RepoError>(seeding_will_search(
+                instrument,
+                yahoo.as_ref(),
+                nasdaq.as_ref(),
+                providers,
+            ))
+        }
+        .await;
+        match prediction {
+            Ok(true) => {
+                predicted.insert(instrument.id);
+            }
+            Ok(false) => {}
+            Err(_) => crate::engine_warn!(
+                "market data refresh prediction failed run_id={} step=symbol_matching operation=read_mappings instrument_id={}",
+                lease.run_id,
+                instrument.id
+            ),
+        }
+    }
+    predicted
+}
+
+// Mirrors seed_provider_symbols and seed_nasdaq_symbol and must change with them.
+fn seeding_will_search(
+    instrument: &crate::db::instruments::InstrumentRow,
+    yahoo: Option<&provider_symbols::ProviderSymbolRow>,
+    nasdaq: Option<&provider_symbols::ProviderSymbolRow>,
+    providers: &[(
+        MarketDataProvider,
+        Arc<dyn SymbolSearchProvider + Send + Sync>,
+    )],
+) -> bool {
+    if yahoo.is_some_and(|mapping| mapping.enabled) {
+        return false;
+    }
+    let seed = known_yahoo_seed(instrument).or_else(|| {
+        if yahoo.is_none() {
+            yahoo_seed_for_exchange(&instrument.exchange, &instrument.symbol)
+        } else {
+            None
+        }
+    });
+    if seed.as_ref().is_some_and(|seed| seed.enabled) {
+        return false;
+    }
+    if seed.is_none()
+        && yahoo.is_none()
+        && yahoo_search_query(instrument).is_some()
+        && symbol_search_provider(providers, MarketDataProvider::Yahoo).is_some()
+    {
+        return true;
+    }
+    nasdaq.is_none()
+        && isin_like_identifier(instrument).is_some()
+        && symbol_search_provider(providers, MarketDataProvider::NasdaqNordic).is_some()
+}
+
+fn known_yahoo_seed(instrument: &crate::db::instruments::InstrumentRow) -> Option<YahooSeed> {
+    yahoo_seed_for_known_isin(instrument.isin.as_deref())
+        .or_else(|| yahoo_seed_for_known_isin(Some(&instrument.symbol)))
+}
+
 /// Create the mappings a refresh will then fetch through.
 ///
 /// Yahoo seeding is unchanged. Nasdaq is consulted only for instruments
@@ -257,6 +344,7 @@ pub(crate) async fn seed_provider_symbols(
         Arc<dyn SymbolSearchProvider + Send + Sync>,
     )],
     lease: &RefreshLease,
+    predicted: &BTreeSet<i64>,
 ) -> Result<BTreeMap<i64, String>, MarketDataError> {
     let mut ambiguous = BTreeMap::new();
 
@@ -267,8 +355,7 @@ pub(crate) async fn seed_provider_symbols(
             MarketDataProvider::Yahoo,
         )
         .await?;
-        let known_seed = yahoo_seed_for_known_isin(instrument.isin.as_deref())
-            .or_else(|| yahoo_seed_for_known_isin(Some(&instrument.symbol)));
+        let known_seed = known_yahoo_seed(instrument);
 
         let seed = match &existing_mapping {
             Some(mapping) if mapping.enabled => None,
@@ -317,14 +404,15 @@ pub(crate) async fn seed_provider_symbols(
             }
         }
 
-        if yahoo_enabled {
-            continue;
+        if !yahoo_enabled {
+            if let Some(candidates) =
+                seed_nasdaq_symbol(pool, instrument, symbol_search_providers, lease).await?
+            {
+                ambiguous.insert(instrument.id, candidates);
+            }
         }
-
-        if let Some(candidates) =
-            seed_nasdaq_symbol(pool, instrument, symbol_search_providers, lease).await?
-        {
-            ambiguous.insert(instrument.id, candidates);
+        if predicted.contains(&instrument.id) {
+            lease.progress.advance();
         }
     }
 
@@ -459,6 +547,18 @@ pub(crate) async fn seed_nasdaq_symbol(
     }
 }
 
+fn yahoo_search_query(instrument: &crate::db::instruments::InstrumentRow) -> Option<&str> {
+    if !instrument.exchange.trim().eq_ignore_ascii_case("AVANZA") {
+        return None;
+    }
+
+    instrument
+        .isin
+        .as_deref()
+        .filter(|value| is_isin_like(value))
+        .or_else(|| is_isin_like(&instrument.symbol).then_some(instrument.symbol.as_str()))
+}
+
 pub(crate) async fn yahoo_seed_from_search(
     instrument: &crate::db::instruments::InstrumentRow,
     symbol_search_providers: &[(
@@ -466,16 +566,7 @@ pub(crate) async fn yahoo_seed_from_search(
         Arc<dyn SymbolSearchProvider + Send + Sync>,
     )],
 ) -> Option<YahooSeed> {
-    if !instrument.exchange.trim().eq_ignore_ascii_case("AVANZA") {
-        return None;
-    }
-
-    let query = instrument
-        .isin
-        .as_deref()
-        .filter(|value| is_isin_like(value))
-        .or_else(|| is_isin_like(&instrument.symbol).then_some(instrument.symbol.as_str()))?;
-
+    let query = yahoo_search_query(instrument)?;
     let search = symbol_search_provider(symbol_search_providers, MarketDataProvider::Yahoo)?;
     let matches = match search.search(query).await {
         Ok(matches) => matches,
@@ -606,4 +697,85 @@ fn yahoo_seed_for_known_isin(isin: Option<&str>) -> Option<YahooSeed> {
         provider_symbol: provider_symbol.to_owned(),
         enabled: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{db::instruments::InstrumentRow, providers::FakeSymbolSearchProvider};
+
+    #[test]
+    fn seeding_will_search_follows_the_seeding_rules() {
+        use MarketDataProvider::{NasdaqNordic, Yahoo};
+        let providers: Vec<(_, Arc<dyn SymbolSearchProvider + Send + Sync>)> =
+            [Yahoo, NasdaqNordic]
+                .into_iter()
+                .map(|provider| {
+                    let fake: Arc<dyn SymbolSearchProvider + Send + Sync> =
+                        Arc::new(FakeSymbolSearchProvider::with_provider(provider));
+                    (provider, fake)
+                })
+                .collect();
+        let mapping = |provider| provider_symbols::ProviderSymbolRow {
+            id: 1,
+            instrument_id: 1,
+            provider,
+            provider_symbol: "TALLY".into(),
+            asset_class: None,
+            currency: None,
+            enabled: true,
+            created_at: "2026-11-11T12:00:00Z".into(),
+            updated_at: "2026-11-11T12:00:00Z".into(),
+        };
+        let yahoo = mapping(Yahoo);
+        let nasdaq = mapping(NasdaqNordic);
+        let cases = [
+            (
+                "AVANZA",
+                "MAPPED",
+                Some("US0000000001"),
+                Some(&yahoo),
+                None,
+                false,
+            ),
+            ("AVANZA", "KNOWN", Some("US02079K3059"), None, None, false),
+            (
+                "NASDAQ",
+                "EXCHANGE",
+                Some("US0000000003"),
+                None,
+                None,
+                false,
+            ),
+            ("AVANZA", "NOISIN", None, None, None, false),
+            ("XETR", "US0000000005", None, None, Some(&nasdaq), false),
+            ("AVANZA", "SEARCH", Some("US0000000006"), None, None, true),
+            ("XETR", "DISABLED", Some("US0000000007"), None, None, true),
+        ];
+        for (exchange, symbol, isin, yahoo, nasdaq, expected) in cases {
+            let instrument = InstrumentRow {
+                id: 1,
+                symbol: symbol.into(),
+                exchange: exchange.into(),
+                name: "Tally Testing".into(),
+                kind: "STOCK".into(),
+                currency: "SEK".into(),
+                isin: isin.map(str::to_owned),
+                conviction: "OTHER".into(),
+            };
+            assert_eq!(
+                seeding_will_search(&instrument, yahoo, nasdaq, &providers),
+                expected,
+                "{exchange} {symbol}"
+            );
+            if symbol == "DISABLED" {
+                assert!(!seeding_will_search(
+                    &instrument,
+                    yahoo,
+                    nasdaq,
+                    &providers[..1]
+                ));
+            }
+        }
+    }
 }
