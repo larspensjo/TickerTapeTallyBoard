@@ -1,5 +1,6 @@
 import { useIsMutating } from "@tanstack/react-query";
 import { useReducer } from "react";
+import { selectRefreshing } from "../api/dataVersion";
 import {
   PRICE_REFRESH_MUTATION_KEY,
   useDataVersion,
@@ -24,14 +25,15 @@ export function usePriceRefresh(): PriceRefreshController {
     priceRefreshFeedbackReducer,
     initialPriceRefreshFeedback,
   );
-  const heartbeat = useDataVersion();
   const requestCount = useIsMutating({
     mutationKey: PRICE_REFRESH_MUTATION_KEY,
   });
+  const requestInFlight = requestCount > 0;
+  const heartbeat = useDataVersion(selectRefreshing, { requestInFlight });
   const refreshPrices = useRefreshPrices();
   const status = priceRefreshStatus({
-    serverRefreshing: heartbeat.data?.prices_refreshing === true,
-    requestInFlight: requestCount > 0,
+    serverRefreshing: heartbeat.data === true,
+    requestInFlight,
     feedback,
   });
 

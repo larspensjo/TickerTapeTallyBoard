@@ -32,6 +32,7 @@ function setup() {
             data_revision: "ledger-a:1",
             valuation_date: "2026-10-05",
             prices_refreshing: serverRefreshing,
+            refresh_progress: null,
           }),
         );
       }
@@ -110,7 +111,7 @@ afterEach(() => {
 });
 
 describe("usePriceRefresh", () => {
-  it.fails("a progress-only version change does not re-render the refresh controller", async () => {
+  it("a progress-only version change does not re-render the refresh controller", async () => {
     let done = 12;
     let renders = 0;
     vi.stubGlobal(

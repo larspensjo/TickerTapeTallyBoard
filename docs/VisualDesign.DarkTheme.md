@@ -159,11 +159,16 @@ The board's defining surface. Holdings and transactions share one table system.
 **App bar** — ~56px, `--canvas` floor, bottom `--hairline`. Brand wordmark with a
 9px accent dot left; nav items (13/500) with active item marked by a 2px
 `--accent` bottom indicator; right side: an app-wide actions cluster with a compact outline
-"Refresh" button and icon, plus a warning indicator beside it. The cluster is
-reserved for future Undo/History controls and stays on the navigation row at
-≤900px. The summary band beneath belongs to the portfolio tabs only, showing
-portfolio value in Number-lg and today-change in `--up`/`--down`. "Add
-transaction" is a secondary button in the Transactions panel header.
+"Refresh" button and icon, plus a warning indicator beside it. During a refresh,
+a single 12px `--text-secondary` progress line with tabular numerals sits to the
+left of the warning and button. It shows the current step and any known count,
+with an ellipsis when space is tight. On desktop the wordmark and navigation
+keep their full width and the progress line uses the remaining space. At ≤900px
+the short form keeps the label and count, and the cluster stays on the navigation
+row. The cluster is reserved for future Undo/History controls. The summary band
+beneath belongs to the portfolio tabs only, showing portfolio value in Number-lg
+and today-change in `--up`/`--down`. "Add transaction" is a secondary button in
+the Transactions panel header.
 
 **Holdings / transactions tables** — the density spec above. Transactions adds a
 filter input (`--surface-2`) and neutral type chips (Buy/Sell/Split use neutral

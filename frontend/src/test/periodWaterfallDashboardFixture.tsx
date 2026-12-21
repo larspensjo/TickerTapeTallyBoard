@@ -62,6 +62,7 @@ export function stubFetch(
             data_revision: dataRevision,
             valuation_date: valuationDate,
             prices_refreshing: false,
+            refresh_progress: null,
           });
         case "/api/portfolio/value-history":
           return Response.json({

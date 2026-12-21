@@ -13,7 +13,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Instrument, Transaction } from "../api/types";
 import { TransactionsPage } from "./TransactionsPage";
 
-const useDataVersion = vi.fn();
 const useDeleteTransaction = vi.fn();
 const useInstruments = vi.fn();
 const useTransactions = vi.fn();
@@ -22,7 +21,12 @@ const useUpsertInstrument = vi.fn();
 const useAppMode = vi.fn();
 
 vi.mock("../api/queries", () => ({
-  useDataVersion: (...args: unknown[]) => useDataVersion(...args),
+  useDataVersion: (
+    select?: (version: { valuation_date: string }) => unknown,
+  ) => {
+    const version = { valuation_date: "2026-10-04" };
+    return { data: select ? select(version) : version };
+  },
   useDeleteTransaction: (...args: unknown[]) => useDeleteTransaction(...args),
   useInstruments: (...args: unknown[]) => useInstruments(...args),
   useTransactions: (...args: unknown[]) => useTransactions(...args),
@@ -35,7 +39,6 @@ vi.mock("./useAppMode", () => ({
 }));
 
 function setupQueries() {
-  useDataVersion.mockReturnValue({ data: { valuation_date: "2026-10-04" } });
   useDeleteTransaction.mockReturnValue({
     mutateAsync: vi.fn(),
     isPending: false,

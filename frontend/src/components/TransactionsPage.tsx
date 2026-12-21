@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
+import { selectValuationDate } from "../api/dataVersion";
 import {
   useDataVersion,
   useDeleteTransaction,
@@ -25,7 +26,7 @@ export function TransactionsPage() {
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const appMode = useAppMode();
   const instrumentsQuery = useInstruments();
-  const dataVersionQuery = useDataVersion();
+  const { data: valuationDate } = useDataVersion(selectValuationDate);
   const transactionsQuery = useTransactions();
   const deleteTransaction = useDeleteTransaction();
   const handleRequestDelete = useCallback(
@@ -87,7 +88,7 @@ export function TransactionsPage() {
             <h2>Add transaction</h2>
             <AddTransactionForm
               instruments={instrumentsQuery.data ?? []}
-              tradeDate={dataVersionQuery.data?.valuation_date ?? ""}
+              tradeDate={valuationDate ?? ""}
               onClose={handleCloseForm}
             />
           </section>

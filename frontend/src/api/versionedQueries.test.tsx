@@ -18,6 +18,7 @@ const VERSION = {
   data_revision: "ledger-a:1",
   valuation_date: "2026-09-12",
   prices_refreshing: false,
+  refresh_progress: null,
 };
 
 // Hooks that deliberately do not name a snapshot: the heartbeat itself, and
@@ -272,7 +273,7 @@ describe("opportunities window request parameters", () => {
 });
 
 describe("a snapshot change refetches data", () => {
-  it.fails("a progress-only version change neither refetches nor re-renders a panel", async () => {
+  it("a progress-only version change neither refetches nor re-renders a panel", async () => {
     let done = 12;
     let renders = 0;
     const holdingsRequests: string[] = [];

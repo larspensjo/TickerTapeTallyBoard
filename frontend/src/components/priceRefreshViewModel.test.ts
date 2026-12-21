@@ -1,10 +1,113 @@
 import { describe, expect, it } from "vitest";
+import { heartbeatInterval, type RefreshProgress } from "../api/dataVersion";
 import { refreshResult } from "../test/priceRefresh";
 import {
   initialPriceRefreshFeedback,
   priceRefreshFeedbackReducer,
 } from "./priceRefreshFeedback";
-import { backfillOutcome, priceRefreshStatus } from "./priceRefreshViewModel";
+import {
+  backfillOutcome,
+  priceRefreshStatus,
+  refreshProgressLine,
+} from "./priceRefreshViewModel";
+
+const pricesProgress: RefreshProgress = {
+  stage: "step",
+  steps: [
+    { id: "symbol_matching", label: "Matching price sources" },
+    { id: "prices", label: "Prices" },
+    { id: "exchange_rates", label: "Exchange rates" },
+    { id: "company_figures", label: "Company figures" },
+    { id: "price_history", label: "Price history" },
+    { id: "market_indexes", label: "Market indexes" },
+  ],
+  step_index: 1,
+  part: null,
+  done: 12,
+  total: 40,
+  prices_published: false,
+};
+
+function line(progress: RefreshProgress | null) {
+  return refreshProgressLine({
+    serverRefreshing: true,
+    requestInFlight: false,
+    progress,
+  });
+}
+
+it("refreshProgressLine covers every stage", () => {
+  expect(
+    refreshProgressLine({
+      serverRefreshing: false,
+      requestInFlight: false,
+      progress: pricesProgress,
+    }),
+  ).toBeNull();
+  expect(line(null)?.text).toBe("Refreshing…");
+  expect(
+    refreshProgressLine({
+      serverRefreshing: false,
+      requestInFlight: true,
+      progress: undefined,
+    })?.text,
+  ).toBe("Refreshing…");
+  expect(
+    line({ ...pricesProgress, stage: "starting", step_index: null })?.text,
+  ).toBe("Starting…");
+  expect(
+    line({ ...pricesProgress, stage: "finishing", step_index: null })?.text,
+  ).toBe("Finishing…");
+  expect(line(pricesProgress)?.text).toBe("Step 2 of 6 · Prices 12 of 40");
+  expect(line({ ...pricesProgress, total: null })?.text).toBe(
+    "Step 2 of 6 · Prices",
+  );
+  expect(
+    line({
+      ...pricesProgress,
+      step_index: 3,
+      part: { id: "report_dates", label: "Report dates" },
+      done: 3,
+      total: 12,
+      prices_published: true,
+    })?.text,
+  ).toBe("Step 4 of 6 · Prices updated · Report dates 3 of 12");
+  expect(line({ ...pricesProgress, step_index: 6 })?.text).toBe("Refreshing…");
+
+  const { part: _part, ...withoutPart } = pricesProgress;
+  const { done: _done, ...withoutDone } = pricesProgress;
+  expect(line(withoutPart as RefreshProgress)?.text).toBe("Refreshing…");
+  expect(line(withoutDone as RefreshProgress)?.text).toBe("Refreshing…");
+});
+
+it("refreshProgressLine shortens without the step prefix", () => {
+  expect(line(pricesProgress)?.shortText).toBe("Prices 12 of 40");
+  expect(
+    line({
+      ...pricesProgress,
+      step_index: 3,
+      part: { id: "figures", label: "Company figures" },
+      done: 3,
+      total: 12,
+      prices_published: true,
+    })?.shortText,
+  ).toBe("Company figures 3 of 12");
+});
+
+it("heartbeatInterval is fast while refreshing or requesting", () => {
+  expect(
+    heartbeatInterval({ serverRefreshing: true, requestInFlight: false }),
+  ).toBe(2000);
+  expect(
+    heartbeatInterval({ serverRefreshing: false, requestInFlight: true }),
+  ).toBe(2000);
+  expect(
+    heartbeatInterval({ serverRefreshing: true, requestInFlight: true }),
+  ).toBe(2000);
+  expect(
+    heartbeatInterval({ serverRefreshing: false, requestInFlight: false }),
+  ).toBe(15_000);
+});
 
 describe("priceRefreshStatus", () => {
   it.each(["failed", "missing", "unavailable"] as const)(

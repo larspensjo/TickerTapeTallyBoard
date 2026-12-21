@@ -102,7 +102,7 @@ function expectProgress(text: string) {
 }
 
 describe("AppBarActions refresh progress", () => {
-  it.fails("shows the step and count while a refresh runs", async () => {
+  it("shows the step and count while a refresh runs", async () => {
     await renderActions(() => ({
       data_revision: "ledger-a:1",
       valuation_date: "2026-10-05",
@@ -123,7 +123,7 @@ describe("AppBarActions refresh progress", () => {
     expect(screen.getByText(text)).toBeVisible();
   });
 
-  it.fails("says Refreshing… when another process runs the refresh", async () => {
+  it("says Refreshing… when another process runs the refresh", async () => {
     await renderActions(() => ({
       data_revision: "ledger-a:1",
       valuation_date: "2026-10-05",
@@ -134,7 +134,7 @@ describe("AppBarActions refresh progress", () => {
     expectProgress("Refreshing…");
   });
 
-  it.fails("says prices are updated while company figures run", async () => {
+  it("says prices are updated while company figures run", async () => {
     await renderActions(() => ({
       data_revision: "ledger-a:2",
       valuation_date: "2026-10-05",
@@ -155,7 +155,7 @@ describe("AppBarActions refresh progress", () => {
     expect(screen.getByText(text)).toBeVisible();
   });
 
-  it.fails("shows the label alone when a step has no known total", async () => {
+  it("shows the label alone when a step has no known total", async () => {
     await renderActions(() => ({
       data_revision: "ledger-a:1",
       valuation_date: "2026-10-05",
@@ -176,7 +176,7 @@ describe("AppBarActions refresh progress", () => {
     expect(screen.getByText(text)).toBeVisible();
   });
 
-  it.fails("says Finishing… after the last step", async () => {
+  it("says Finishing… after the last step", async () => {
     await renderActions(() => ({
       data_revision: "ledger-a:2",
       valuation_date: "2026-10-05",
@@ -216,7 +216,7 @@ describe("AppBarActions refresh progress", () => {
     ).not.toBeInTheDocument();
   });
 
-  it.fails("a manual click re-checks the version at once and then polls fast", async () => {
+  it("a manual click re-checks the version at once and then polls fast", async () => {
     let serverRefreshing = false;
     const { heartbeatRequests, posts } = await renderActions(() => ({
       data_revision: "ledger-a:1",
@@ -266,7 +266,7 @@ describe("AppBarActions refresh progress", () => {
     }
   });
 
-  it.fails("a backfill in flight polls fast and shows its progress", async () => {
+  it("a backfill in flight polls fast and shows its progress", async () => {
     let serverRefreshing = false;
     const { heartbeatRequests, posts } = await renderActions(
       () => ({

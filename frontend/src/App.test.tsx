@@ -18,7 +18,12 @@ const usePriceRefresh = vi.fn();
 const refresh = vi.fn();
 
 vi.mock("./api/queries", () => ({
-  useDataVersion: () => ({ data: { valuation_date: "2026-10-05" } }),
+  useDataVersion: (
+    select?: (version: { valuation_date: string }) => unknown,
+  ) => {
+    const version = { valuation_date: "2026-10-05" };
+    return { data: select ? select(version) : version };
+  },
   useGains: () => ({ data: { rows: [] }, isFetching: false }),
   useInstruments: () => ({ data: [] }),
   useTransactions: () => ({ data: [], isPending: false, isError: false }),
@@ -29,6 +34,9 @@ vi.mock("./api/queries", () => ({
 vi.mock("./components/useAppMode", () => ({ useAppMode: () => useAppMode() }));
 vi.mock("./components/usePriceRefresh", () => ({
   usePriceRefresh: () => usePriceRefresh(),
+}));
+vi.mock("./components/useRefreshProgressLine", () => ({
+  useRefreshProgressLine: () => null,
 }));
 vi.mock("./components/Dashboard", () => ({
   Dashboard: () => <h1>Dashboard content</h1>,

@@ -6,7 +6,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { apiGet, apiSend, apiSendBytes, apiSendWithStatus } from "./client";
-import { type DataVersion, versionToken } from "./dataVersion";
+import {
+  type DataVersion,
+  heartbeatInterval,
+  selectSnapshot,
+} from "./dataVersion";
 import { normalizeRebalanceAmount } from "./rebalanceAmount";
 import type {
   Conviction,
@@ -46,14 +50,23 @@ import type {
  * The backend's snapshot heartbeat. Polled quickly while a price refresh runs,
  * slowly otherwise, and re-checked when the window regains focus. Everything
  * else keys off it, so this is the only query that decides when the app as a
- * whole moves to newer data.
+ * whole moves to newer data. The refresh controller owns the polling interval.
  */
-export function useDataVersion() {
+export function useDataVersion<T = DataVersion>(
+  select?: (version: DataVersion) => T,
+  refreshPolling?: { requestInFlight: boolean },
+) {
   return useQuery({
     queryKey: ["data-version"],
     queryFn: () => apiGet<DataVersion>("/api/data-version"),
-    refetchInterval: (query) =>
-      query.state.data?.prices_refreshing ? 2000 : 15_000,
+    select,
+    refetchInterval: refreshPolling
+      ? (query) =>
+          heartbeatInterval({
+            serverRefreshing: query.state.data?.prices_refreshing === true,
+            requestInFlight: refreshPolling.requestInFlight,
+          })
+      : false,
     // A hidden tab stops polling; returning to it re-checks immediately, which
     // is what the focus refetch is for.
     refetchIntervalInBackground: false,
@@ -88,9 +101,9 @@ function useVersionedQuery<T>(
   options: VersionedQueryOptions<T> = {},
 ) {
   const queryClient = useQueryClient();
-  const version = useDataVersion();
-  const token = version.data ? versionToken(version.data) : null;
-  const requestedRevision = version.data?.data_revision ?? null;
+  const version = useDataVersion(selectSnapshot);
+  const token = version.data?.token ?? null;
+  const requestedRevision = version.data?.revision ?? null;
 
   const query = useQuery({
     queryKey: [key[0], token, ...key.slice(1)],
@@ -377,6 +390,9 @@ export function useRefreshPrices() {
     mutationKey: PRICE_REFRESH_MUTATION_KEY,
     mutationFn: (input: RefreshPricesInput = { mode: "latest" }) =>
       apiSend<RefreshPricesResult>("POST", "/api/prices/refresh", input),
+    onMutate: () => {
+      void queryClient.invalidateQueries({ queryKey: ["data-version"] });
+    },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ["data-version"] });
     },

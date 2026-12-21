@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useReducer } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { selectValuationDate } from "./api/dataVersion";
 import { useDataVersion } from "./api/queries";
 import { AppBar } from "./components/AppBar";
 import { AppFooter } from "./components/AppFooter";
@@ -71,12 +72,12 @@ export function App() {
 
   const appMode = useAppMode();
   const priceRefresh = usePriceRefresh();
-  const dataVersion = useDataVersion();
+  const { data: valuationDate } = useDataVersion(selectValuationDate);
 
   const dateRangeProps = {
     selectedDatePreset: dateRangeSelection.datePreset,
     customRange: dateRangeSelection.customRange,
-    valuationDate: dataVersion.data?.valuation_date ?? null,
+    valuationDate: valuationDate ?? null,
     onDatePresetChange: (datePreset: typeof dateRangeSelection.datePreset) =>
       dispatchDateRangeSelection({ type: "datePresetChanged", datePreset }),
     onDateRangeChange: (dateRange: typeof dateRangeSelection.customRange) =>
