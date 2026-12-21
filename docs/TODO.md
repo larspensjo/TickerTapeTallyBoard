@@ -149,3 +149,9 @@ Listed only. Not approved and not designed.
   422 headline is the first error: a first import lists currency conflicts after
   position errors, a refresh before them. Every error is still listed; merging
   them in row order would make the headline consistent.
+- **The US Nasdaq report calendar times out.** Every report-date lookup fails with
+  provider_unavailable ("error sending request") after about 20 seconds, four at a
+  time, so the company-figures step of a latest refresh spends about 100 seconds on
+  lookups that never succeed. Seen in the desktop app's log on 2026-12-21 and in a
+  scratch-ledger live check the same day. A shorter connect timeout, or skipping the
+  remaining lookups after the first few fail in a run, would cut the wait.

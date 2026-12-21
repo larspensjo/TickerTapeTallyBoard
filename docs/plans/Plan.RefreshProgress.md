@@ -789,6 +789,39 @@ Commit: `Plan.RefreshProgress Phase 3b: Count due work in each refresh step`.
 
 **Verification:** documentation-only, plus the live check's report.
 
+**Live check result (2026-12-21, scratch copy of that day's launch backup, deleted
+afterwards; `git status` clean apart from the untracked `docs/reviews/`):**
+
+- **Manual latest refresh at 1280 px (full form).** "Refreshing…" after 9 ms,
+  "Starting…" after 0.2 s, "Step 1 of 6 · Matching price sources 1 of 2" after 2.2 s.
+  Steps 1, 2 and 4 seen with advancing counts, "Prices updated" seen, step 3 and the
+  short steps 5–6 fell between polls. The line disappeared when the refresh ended
+  (about 185 s).
+- **Backfill at 800 px (short form).** "Refreshing…" after 6 ms, then steps 1 to 3 of 3
+  with advancing counts; disappeared at about 74 s.
+- **Predicted against done, every step and part: equal.**
+
+  | Run | Step / part | Done / total | Duration |
+  |---|---|---|---|
+  | Latest | Matching price sources | 2 / 2 | 20.6 s |
+  | Latest | Prices | 21 / 21 | 21.9 s |
+  | Latest | Exchange rates | 2 / 2 | 0.3 s |
+  | Latest | Figures: report-currency rates | 1 / 1 | 0.1 s |
+  | Latest | Figures: report dates | 19 / 19 | 100.3 s |
+  | Latest | Figures: company figures | 5 / 5 | 1.3 s |
+  | Latest | Figures: report-day checks | 2 / 2 | 40.1 s |
+  | Latest | Figures: report-currency rates (second visit) | 0 / 0 | 0.0 s |
+  | Latest | Price history | 0 / 0 | 0.1 s |
+  | Latest | Market indexes | 3 / 3 | 0.3 s |
+  | Backfill | Matching price sources | 2 / 2 | 20.5 s |
+  | Backfill | Prices | 43 / 43 | 47.6 s |
+  | Backfill | Exchange rates | 4 / 4 | 5.6 s |
+
+- **Slow steps are the providers, not the counting.** All 19 report-date lookups failed
+  with `provider_unavailable` after about 20 s each, four at a time; the desktop app's
+  own log shows the same failures that day. Noted in `docs/TODO.md`. The version
+  endpoint answered in about 3 ms throughout.
+
 ## Documents to update
 
 | Document | Change | Phase |
