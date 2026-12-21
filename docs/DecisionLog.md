@@ -898,3 +898,8 @@ Consequences: The line dips at an ex-date and recovers on payment; a dividend wi
 Decision: Money-weighted and Modified Dietz count a chosen period from the day before its first day, where its opening stands; "All" counts from its first trade.
 Context: A one-day period otherwise has no length, so Today had no percentage.
 Consequences: Modified Dietz annualises a year and a day, such as 12M.
+
+## 2026-12-21 - Refresh progress is reported only by the process running the refresh — refines 2026-09-18 Market-Data Refresh Uses A Per-Ledger Lease
+Decision: While a refresh runs, the version endpoint reports its steps and predicted counts from the memory of the copy of the app holding the lease; other copies see only that a refresh is running.
+Context: A spinner could not show how far a refresh had come, and storing progress in the ledger would add a write for every price request.
+Consequences: A new refresh step needs its own progress step; the counts are read-only predictions and never change what a refresh does.
