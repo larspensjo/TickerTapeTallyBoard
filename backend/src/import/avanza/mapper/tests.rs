@@ -69,6 +69,95 @@ fn mapped(prepared: &PreparedImport) -> Vec<&MappedRow> {
 }
 
 #[test]
+fn dividend_inputs_record_their_origin() {
+    let buy = row(RowSpec {
+        source_row_number: 2,
+        trade_date: date(2026, 5, 1),
+        raw_kind: "Köp",
+        name: "Synthetic Stock",
+        quantity: dec!(2),
+        price: Some(dec!(10)),
+        amount: Some(dec!(-200)),
+        transaction_currency: "SEK",
+        brokerage: None,
+        fx_rate: Some(dec!(10)),
+        instrument_currency: "USD",
+        isin: "US0000000001",
+    });
+    let dividend = row(RowSpec {
+        source_row_number: 3,
+        trade_date: date(2026, 5, 20),
+        raw_kind: "Utdelning",
+        name: "Synthetic Stock",
+        quantity: dec!(12),
+        price: Some(dec!(1)),
+        amount: Some(dec!(12)),
+        transaction_currency: "SEK",
+        brokerage: None,
+        fx_rate: Some(dec!(10)),
+        instrument_currency: "USD",
+        isin: "US0000000001",
+    });
+    for (incoming, share_count, per_share, rate, quantity) in [
+        (
+            dividend.clone(),
+            ShareCountOrigin::Given,
+            PerShareOrigin::Given,
+            DividendRateOrigin::Given,
+            12,
+        ),
+        (
+            ParsedAvanzaRow {
+                price: None,
+                fx_rate: None,
+                instrument_currency: "SEK".into(),
+                ..dividend.clone()
+            },
+            ShareCountOrigin::Given,
+            PerShareOrigin::DerivedFromCash,
+            DividendRateOrigin::SekIdentity,
+            12,
+        ),
+        (
+            ParsedAvanzaRow {
+                quantity: Decimal::ZERO,
+                fx_rate: None,
+                ..dividend.clone()
+            },
+            ShareCountOrigin::ComputedFromFile,
+            PerShareOrigin::Given,
+            DividendRateOrigin::DerivedFromCash,
+            2,
+        ),
+        (
+            ParsedAvanzaRow {
+                transaction_currency: "USD".into(),
+                fx_rate: None,
+                ..dividend
+            },
+            ShareCountOrigin::Given,
+            PerShareOrigin::Given,
+            DividendRateOrigin::Missing,
+            12,
+        ),
+    ] {
+        let prepared = to_prepared(&report(vec![buy.clone(), incoming]));
+        let rows = mapped(&prepared);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].dividend_inputs, None);
+        assert_eq!(rows[1].proposed.quantity, quantity);
+        assert_eq!(
+            rows[1].dividend_inputs,
+            Some(DividendInputs {
+                share_count,
+                per_share,
+                rate,
+            })
+        );
+    }
+}
+
+#[test]
 fn foreign_dividend_keeps_the_trade_instrument_key_and_its_own_currency() {
     let prepared = to_prepared(&report(vec![
         row(RowSpec {

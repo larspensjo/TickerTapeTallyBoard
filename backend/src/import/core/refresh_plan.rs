@@ -5,13 +5,15 @@ use crate::domain::{self, ConvictionLevel, LedgerTransaction, TransactionKind};
 use super::conviction_guard::{net_quantity, predicted_quantity_from_ledger, GuardInstrument};
 use super::covered_period::{ExportScope, RefreshRefusal};
 use super::day_order::stored_trade_errors;
+use super::dividend_reconciliation::amount_warning;
 use super::outcome::{PreparedImport, RowNote, RowOutcome};
 use super::plan::{
     asset_group_mut, duplicate_row_warnings, ledger_message, reconciliation_warning, AssetGroup,
     ExistingInstrument, PlanContext,
 };
 use super::refresh_diff::{
-    build_refresh_diff, RefreshAssetCounts, RefreshDiff, RefreshInputs, RemovalLabel, RemovalReason,
+    build_refresh_diff, RefreshAssetCounts, RefreshDiff, RefreshInputs, RefreshRemoval,
+    RemovalLabel, RemovalReason,
 };
 use super::row_identity::stored_quantity;
 use super::security_currency::{currency_error, trading_currencies};
@@ -79,7 +81,7 @@ pub fn build_refresh_plan(
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     let mut mapped_rows = Vec::new();
-    let mut row_keys = BTreeMap::new();
+    let mut rows_by_number = BTreeMap::new();
     for outcome in &prepared.outcomes {
         match outcome {
             RowOutcome::Mapped(row) => {
@@ -97,7 +99,7 @@ pub fn build_refresh_plan(
                         group.errors.push(error.clone());
                         errors.push(error);
                     }
-                    row_keys.insert(row.source_row_number, key);
+                    rows_by_number.insert(row.source_row_number, (key, row));
                     mapped_rows.push(row);
                 }
             }
@@ -193,6 +195,18 @@ pub fn build_refresh_plan(
                 &mut mapped_warnings,
             );
         }
+        for fill in diff
+            .fills
+            .iter()
+            .filter(|fill| fill.row.0.ledger.kind == TransactionKind::Dividend)
+        {
+            // Fills come only from rows of selected securities, which are all in
+            // `rows_by_number`; a miss would mean the two filters drifted apart.
+            debug_assert!(rows_by_number.contains_key(&fill.source_row_number));
+            if let Some((_, row)) = rows_by_number.get(&fill.source_row_number) {
+                mapped_warnings.extend(amount_warning(row, Some(fill.fx_rate_to_base)));
+            }
+        }
         let provisional_rows: BTreeMap<_, _> = diff
             .inserts
             .iter()
@@ -234,7 +248,7 @@ pub fn build_refresh_plan(
                 errors.push(note);
             }
         }
-        for (key, note) in change_warnings(diff) {
+        for (key, note) in change_warnings(diff, &groups) {
             if let Some(group) = groups.get_mut(key) {
                 group.warnings.push(note.clone());
             }
@@ -244,8 +258,8 @@ pub fn build_refresh_plan(
     for note in mapped_warnings {
         if let Some(group) = note
             .row
-            .and_then(|row| row_keys.get(&row))
-            .and_then(|key| groups.get_mut(key))
+            .and_then(|row| rows_by_number.get(&row))
+            .and_then(|(key, _)| groups.get_mut(key))
         {
             group.warnings.push(note.clone());
         }
@@ -316,7 +330,10 @@ fn count_kind(group: &mut AssetGroup, kind: TransactionKind, already_imported: b
     *count += 1;
 }
 
-fn change_warnings(diff: &RefreshDiff) -> Vec<(&str, RowNote)> {
+fn change_warnings<'a>(
+    diff: &'a RefreshDiff,
+    groups: &BTreeMap<String, AssetGroup>,
+) -> Vec<(&'a str, RowNote)> {
     let mut warnings = Vec::new();
     for (key, counts) in &diff.per_asset {
         let count = counts.will_remove;
@@ -371,16 +388,15 @@ fn change_warnings(diff: &RefreshDiff) -> Vec<(&str, RowNote)> {
             ));
         }
         for label in &removal.labels {
-            let (code, message) = match label {
-                RemovalLabel::PossiblyRedated => ("possibly_redated", "possibly re-dated"),
-                RemovalLabel::LikelyEarlierRedateTwin => (
-                    "likely_earlier_redate_twin",
-                    "likely left by an earlier re-date",
-                ),
-                RemovalLabel::DividendRestatedByAvanza => (
-                    "dividend_restated_by_avanza",
-                    "dividend re-stated by Avanza",
-                ),
+            let code = match label {
+                RemovalLabel::PossiblyRedated => "possibly_redated",
+                RemovalLabel::LikelyEarlierRedateTwin => "likely_earlier_redate_twin",
+                RemovalLabel::DividendRestatedByAvanza => "dividend_restated_by_avanza",
+                RemovalLabel::DividendShareCountFromFile => {
+                    let name = groups.get(key).map_or(key, |group| group.name.as_str());
+                    warnings.push((key, dividend_restatement_warning(removal, name)));
+                    continue;
+                }
             };
             warnings.push((
                 key,
@@ -388,13 +404,47 @@ fn change_warnings(diff: &RefreshDiff) -> Vec<(&str, RowNote)> {
                     row: None,
                     code,
                     message: format!(
-                        "{} on {} is {message}.",
+                        "{} on {} is {}.",
                         ledger.kind.as_db_str(),
-                        ledger.trade_date
+                        ledger.trade_date,
+                        label.text(),
                     ),
                 },
             ));
         }
     }
     warnings
+}
+
+fn dividend_restatement_warning(removal: &RefreshRemoval, name: &str) -> RowNote {
+    let ledger = &removal.row.0.ledger;
+    let candidates = removal
+        .restated_by
+        .iter()
+        .map(|candidate| {
+            let source_row = candidate.source_row_number;
+            let shares = share_count_text(candidate.share_count);
+            let origin = if candidate.count_from_file {
+                " counted from this file only"
+            } else {
+                ""
+            };
+            format!("export row {source_row} has {shares}{origin}")
+        })
+        .collect::<Vec<_>>()
+        .join(", and ");
+    RowNote {
+        row: None,
+        code: "dividend_share_count_from_file",
+        message: format!(
+            "Dividend for {name} on {}. The ledger's row has {}. In this export, {candidates}. The ledger's row may be the right one. Deselect this security to keep it.",
+            ledger.trade_date,
+            share_count_text(ledger.quantity),
+        ),
+    }
+}
+
+fn share_count_text(count: i64) -> String {
+    let noun = if count == 1 { "share" } else { "shares" };
+    format!("{count} {noun}")
 }

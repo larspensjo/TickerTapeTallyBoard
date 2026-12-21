@@ -72,6 +72,7 @@ fn mapped(id: i64, row: usize, kind: TransactionKind, day: u32, quantity: i64) -
         source_currency: (kind != Split).then(|| "USD".into()),
         note: None,
         fx_warning: false,
+        dividend_inputs: None,
     }
 }
 
@@ -621,6 +622,24 @@ fn token_changes_when_a_removed_row_is_edited_in_place() {
     inputs.batch_rows[0].0.note = Some("Edited in place".into());
     let after = diff(&prepared, &inputs, &[]).change_token().unwrap();
     assert_ne!(before, after);
+}
+
+#[test]
+fn restatement_details_do_not_change_the_token() {
+    let prepared = prepared(vec![mapped(1, 2, Buy, 5, 8), mapped(1, 3, Dividend, 13, 6)]);
+    let inputs = inputs(vec![batch(1, 1, Dividend, 10, 8)], vec![]);
+    let mut diff = diff(&prepared, &inputs, &[]);
+    assert_eq!(
+        diff.removals[0].restated_by,
+        [DividendRestatement {
+            source_row_number: 3,
+            share_count: 6,
+            count_from_file: false,
+        }]
+    );
+    let token_with_details = diff.change_token().unwrap();
+    diff.removals[0].restated_by.clear();
+    assert_eq!(diff.change_token().unwrap(), token_with_details);
 }
 
 #[test]

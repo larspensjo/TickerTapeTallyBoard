@@ -148,7 +148,12 @@ impl RefreshPreviewDto {
                     kind: row.kind.as_db_str(),
                     trade_date: row.trade_date,
                     quantity: row.quantity,
-                    labels: removal.labels.iter().copied().map(removal_label).collect(),
+                    labels: removal
+                        .labels
+                        .iter()
+                        .copied()
+                        .map(RemovalLabel::text)
+                        .collect(),
                 }),
             }
         }
@@ -173,13 +178,5 @@ impl RefreshPreviewDto {
             })
             .collect();
         preview
-    }
-}
-
-fn removal_label(label: RemovalLabel) -> &'static str {
-    match label {
-        RemovalLabel::PossiblyRedated => "possibly re-dated",
-        RemovalLabel::LikelyEarlierRedateTwin => "likely left by an earlier re-date",
-        RemovalLabel::DividendRestatedByAvanza => "dividend re-stated by Avanza",
     }
 }

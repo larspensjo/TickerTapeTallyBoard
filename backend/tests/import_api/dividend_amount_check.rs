@@ -152,7 +152,6 @@ fn assert_candidate(message: &str, row: usize, shares: usize) {
 }
 
 #[tokio::test]
-#[ignore = "red: No warning."]
 async fn partial_export_dividend_with_counted_shares_is_warned_in_refresh() {
     let state = test_state().await;
     let batch_id = first_import(&state, &[SEK_BUY_TEN]).await;
@@ -171,7 +170,6 @@ async fn partial_export_dividend_with_counted_shares_is_warned_in_refresh() {
 }
 
 #[tokio::test]
-#[ignore = "red: No warning."]
 async fn partial_export_dividend_is_warned_in_append() {
     let state = test_state().await;
     let batch_id = first_import(&state, &[SEK_BUY_TEN]).await;
@@ -205,7 +203,6 @@ async fn foreign_dividend_that_adds_up_is_not_warned() {
 }
 
 #[tokio::test]
-#[ignore = "red: No note."]
 async fn dividend_with_rate_derived_from_cash_is_noted_not_checked() {
     let state = test_state().await;
     let dividend = "2026-01-10;ISK;Utdelning;Synthetic Dollar Stock;0;1;12;SEK;;;USD;US0000000001;";
@@ -221,7 +218,6 @@ async fn dividend_with_rate_derived_from_cash_is_noted_not_checked() {
 }
 
 #[tokio::test]
-#[ignore = "red: No warning."]
 async fn dividend_without_a_rate_is_checked_in_its_own_currency() {
     let state = test_state().await;
     let dividend = "2026-01-10;ISK;Utdelning;Synthetic Dollar Stock;0;1;12;USD;;;USD;US0000000001;";
@@ -237,7 +233,6 @@ async fn dividend_without_a_rate_is_checked_in_its_own_currency() {
 }
 
 #[tokio::test]
-#[ignore = "red: No warning; fills are not checked."]
 async fn settlement_fill_of_a_dividend_is_checked() {
     let state = test_state().await;
     let unsettled =
@@ -266,7 +261,6 @@ async fn settlement_fill_of_a_dividend_is_checked() {
 }
 
 #[tokio::test]
-#[ignore = "red: Restated label only."]
 async fn restated_dividend_with_counted_shares_is_flagged() {
     let state = test_state().await;
     let batch_id = first_import(&state, &[SEK_BUY_TWELVE, STORED_DIVIDEND]).await;
@@ -313,7 +307,6 @@ async fn restated_dividend_with_an_equal_computed_count_is_not_flagged() {
 }
 
 #[tokio::test]
-#[ignore = "red: No warning."]
 async fn several_restatement_candidates_are_all_named() {
     let state = test_state().await;
     let batch_id = first_import(&state, &[SEK_BUY_TWELVE, STORED_DIVIDEND]).await;

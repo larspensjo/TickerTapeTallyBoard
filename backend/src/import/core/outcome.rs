@@ -34,12 +34,40 @@ impl InstrumentKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareCountOrigin {
+    Given,
+    ComputedFromFile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerShareOrigin {
+    Given,
+    DerivedFromCash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DividendRateOrigin {
+    Given,
+    SekIdentity,
+    DerivedFromCash,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DividendInputs {
+    pub share_count: ShareCountOrigin,
+    pub per_share: PerShareOrigin,
+    pub rate: DividendRateOrigin,
+}
+
 /// A row mapped to a proposed ledger transaction plus audit/warning context.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MappedRow {
     pub source_row_number: usize,
     pub instrument: InstrumentKey,
     pub proposed: ProposedTransaction,
+    pub dividend_inputs: Option<DividendInputs>,
     pub source_value: Option<Decimal>,
     /// Currency of `source_value`, persisted verbatim.
     pub source_currency: Option<String>,

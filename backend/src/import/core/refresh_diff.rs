@@ -155,6 +155,27 @@ pub enum RemovalLabel {
     PossiblyRedated,
     LikelyEarlierRedateTwin,
     DividendRestatedByAvanza,
+    DividendShareCountFromFile,
+}
+
+impl RemovalLabel {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::PossiblyRedated => "possibly re-dated",
+            Self::LikelyEarlierRedateTwin => "likely left by an earlier re-date",
+            Self::DividendRestatedByAvanza => "dividend re-stated by Avanza",
+            Self::DividendShareCountFromFile => {
+                "a replacement's share count was counted from this file only"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DividendRestatement {
+    pub source_row_number: usize,
+    pub share_count: i64,
+    pub count_from_file: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +184,8 @@ pub struct RefreshRemoval {
     pub asset_key: String,
     pub reason: RemovalReason,
     pub labels: Vec<RemovalLabel>,
+    /// Preview evidence only. The change token describes the writes.
+    pub restated_by: Vec<DividendRestatement>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

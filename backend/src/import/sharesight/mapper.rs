@@ -51,6 +51,7 @@ pub fn map_row(row: &ParsedRow) -> Result<MappedRow, MapError> {
                 source_currency: Some("SEK".to_string()),
                 note: non_empty_comment(row),
                 fx_warning,
+                dividend_inputs: None,
             });
         }
         ParsedKind::Split => ProposedTransaction {
@@ -73,6 +74,7 @@ pub fn map_row(row: &ParsedRow) -> Result<MappedRow, MapError> {
         source_currency: None,
         note: non_empty_comment(row),
         fx_warning: false,
+        dividend_inputs: None,
     })
 }
 

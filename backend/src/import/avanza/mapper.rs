@@ -11,8 +11,8 @@ use crate::import::avanza::parser::{AvanzaKind, ParsedAvanzaReport, ParsedAvanza
 use crate::import::core::covered_period::CoveredPeriod;
 use crate::import::core::day_order::splits_first;
 use crate::import::core::outcome::{
-    AssetSourceTally, InstrumentKey, MappedRow, PlanHeader, PreparedImport, RowNote, RowOutcome,
-    SourceKindCounts,
+    AssetSourceTally, DividendInputs, DividendRateOrigin, InstrumentKey, MappedRow, PerShareOrigin,
+    PlanHeader, PreparedImport, RowNote, RowOutcome, ShareCountOrigin, SourceKindCounts,
 };
 
 const TITLE: &str = "Avanza All Trades";
@@ -289,6 +289,7 @@ fn map_buy_sell(row: &ParsedAvanzaRow, kind: TransactionKind) -> RowOutcome {
         source_currency: Some(row.transaction_currency.clone()),
         note: None,
         fx_warning,
+        dividend_inputs: None,
     })
 }
 
@@ -333,13 +334,16 @@ fn map_dividend(
         };
     }
 
-    let eligible_qty = match positive_integer_quantity(row) {
-        Ok(Some(quantity)) => quantity,
-        Ok(None) => eligible_quantity_at(
-            &row.isin,
-            row.trade_date,
-            row.source_row_number,
-            position_events,
+    let (eligible_qty, share_count) = match positive_integer_quantity(row) {
+        Ok(Some(quantity)) => (quantity, ShareCountOrigin::Given),
+        Ok(None) => (
+            eligible_quantity_at(
+                &row.isin,
+                row.trade_date,
+                row.source_row_number,
+                position_events,
+            ),
+            ShareCountOrigin::ComputedFromFile,
         ),
         Err(note) => {
             return RowOutcome::Skip {
@@ -365,11 +369,13 @@ fn map_dividend(
         };
     }
 
-    let native_price_per_share = if let Some(kurs) = row.price.filter(|k| *k > Decimal::ZERO) {
-        kurs
-    } else if let Some(fx) = dividend_fx_rate(row, cash_amount, eligible_qty, None).0 {
+    let given_price = row.price.filter(|k| *k > Decimal::ZERO);
+    let (fx_rate_to_base, rate) = dividend_fx_rate(row, cash_amount, eligible_qty, given_price);
+    let (native_price_per_share, per_share) = if let Some(kurs) = given_price {
+        (kurs, PerShareOrigin::Given)
+    } else if let Some(fx) = fx_rate_to_base {
         match derive_dividend_per_share(row, cash_amount, eligible_qty, fx) {
-            Ok(per_share) => per_share,
+            Ok(per_share) => (per_share, PerShareOrigin::DerivedFromCash),
             Err(note) => {
                 return RowOutcome::Skip {
                     kind_and_date: Some((TransactionKind::Dividend, row.trade_date)),
@@ -381,9 +387,6 @@ fn map_dividend(
     } else {
         return missing_dividend_fx(row);
     };
-
-    let (fx_rate_to_base, fx_warning) =
-        dividend_fx_rate(row, cash_amount, eligible_qty, Some(native_price_per_share));
 
     let instrument = instrument_by_isin
         .get(&row.isin)
@@ -412,7 +415,12 @@ fn map_dividend(
         source_value: row.amount.map(|a| a.abs()),
         source_currency: Some(row.transaction_currency.clone()),
         note: None,
-        fx_warning,
+        fx_warning: fx_rate_to_base.is_none(),
+        dividend_inputs: Some(DividendInputs {
+            share_count,
+            per_share,
+            rate,
+        }),
     })
 }
 
@@ -445,12 +453,16 @@ fn dividend_fx_rate(
     cash_amount: Decimal,
     eligible_qty: i64,
     native_price_per_share: Option<Decimal>,
-) -> (Option<Decimal>, bool) {
+) -> (Option<Decimal>, DividendRateOrigin) {
     match row.fx_rate {
-        Some(rate) if rate > Decimal::ZERO => (Some(rate), false),
-        _ if row.instrument_currency.eq_ignore_ascii_case("SEK") => (Some(Decimal::ONE), false),
+        Some(rate) if rate > Decimal::ZERO => (Some(rate), DividendRateOrigin::Given),
+        _ if row.instrument_currency.eq_ignore_ascii_case("SEK") => {
+            (Some(Decimal::ONE), DividendRateOrigin::SekIdentity)
+        }
         _ => derive_dividend_fx_from_source(row, cash_amount, eligible_qty, native_price_per_share)
-            .map_or((None, true), |fx| (Some(fx), false)),
+            .map_or((None, DividendRateOrigin::Missing), |fx| {
+                (Some(fx), DividendRateOrigin::DerivedFromCash)
+            }),
     }
 }
 
@@ -463,8 +475,8 @@ fn derive_dividend_fx_from_source(
     if !row.transaction_currency.eq_ignore_ascii_case("SEK") {
         return None;
     }
-    let price = native_price_per_share.or(row.price)?;
-    if eligible_qty <= 0 || price <= Decimal::ZERO || cash_amount.is_zero() {
+    let price = native_price_per_share?;
+    if eligible_qty <= 0 || cash_amount.is_zero() {
         return None;
     }
     let native_total = Decimal::from(eligible_qty) * price;
@@ -579,6 +591,7 @@ fn map_split(
         source_currency: None,
         note: None,
         fx_warning: false,
+        dividend_inputs: None,
     })
 }
 

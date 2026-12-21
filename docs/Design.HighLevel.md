@@ -234,6 +234,22 @@ account on every row.
 Dividend share counts inferred from the file include every same-day split and
 exclude trades listed after the dividend on that day.
 
+Append and refresh previews check the amount paid on new Avanza dividends.
+Refresh also checks a matched dividend when a settlement fill supplies its
+exchange rate, using the matching export row and the filled rate. For cash paid
+in SEK, the check compares the payment with shares × dividend per share × the
+exported rate (or the SEK identity rate). For cash paid in the dividend row's
+instrument currency, it can compare shares × dividend per share directly, even
+without an exchange rate. A difference greater than 1% of the absolute payment
+or one unit of the paid currency, whichever is larger, produces a warning.
+
+The check needs a per-share amount independent of the payment and, for SEK
+conversion, an independent rate. Cash-derived inputs and payments in a third
+currency prevent the check. When a file-counted share quantity cannot be
+checked, the preview says so. Payment-day holdings do not prove eligibility.
+A blank `Antal` fails parsing, and the importer does not recompute eligibility
+from the ledger and the export. The commit can proceed with either warning.
+
 The export is authoritative inside that period for instruments and transaction
 kinds it contains. The refresh leaves deselected and unmentioned instruments
 untouched and reports in-period rows kept because their kind is absent from the
@@ -249,6 +265,14 @@ row in its native currency can pair inside the period. An old copy can be
 removed outside the period only under the strict price and amount rule. The
 preview lists both dates. All other in-period removals, including restated
 dividends, require explicit confirmation.
+
+For a restated dividend, an incoming dividend for the same instrument within
+seven days with the same cash amount and paid currency is a possible replacement.
+If any possible replacement has a file-counted share quantity that differs from
+the stored dividend, the preview flags the removal and names the security, date,
+stored share count and every candidate's export row and share count. Refresh
+chooses no candidate automatically. The candidate details are preview evidence
+and do not enter the change token.
 
 The preview uses the selected instruments and the chosen mode. Append has its
 own validation and conviction choices. A refresh echoes the deselected set and

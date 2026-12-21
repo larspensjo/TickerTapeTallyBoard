@@ -1,6 +1,7 @@
 pub mod conviction_guard;
 pub mod covered_period;
 pub(super) mod day_order;
+mod dividend_reconciliation;
 pub mod ignore_list;
 pub mod outcome;
 pub mod plan;

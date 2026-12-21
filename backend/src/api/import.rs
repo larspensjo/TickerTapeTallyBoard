@@ -854,6 +854,7 @@ mod tests {
             source_currency: Some("SEK".to_string()),
             note: None,
             fx_warning: false,
+            dividend_inputs: None,
         }
     }
 

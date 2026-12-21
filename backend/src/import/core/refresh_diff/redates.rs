@@ -5,9 +5,10 @@ use chrono::NaiveDate;
 use crate::domain::{LedgerTransaction, TransactionKind};
 
 use super::{
-    CoveredPeriod, ExportScope, KeepReason, RefreshDiff, RefreshInsert, RefreshRemoval,
-    RemovalLabel, RemovalReason, StoredRow, UnmatchedBatch,
+    CoveredPeriod, DividendRestatement, ExportScope, KeepReason, RefreshDiff, RefreshInsert,
+    RefreshRemoval, RemovalLabel, RemovalReason, StoredRow, UnmatchedBatch,
 };
+use crate::import::core::outcome::ShareCountOrigin;
 use crate::import::core::row_identity::stored_quantity;
 
 const REDATE_DAYS: u64 = 7;
@@ -147,6 +148,7 @@ pub(super) fn classify_unmatched(
                     new_source_row: new.source_row_number,
                 },
                 labels: Vec::new(),
+                restated_by: Vec::new(),
             });
         } else if old.unreadable {
             diff.keep(old.kept(KeepReason::Unreadable, None));
@@ -159,18 +161,34 @@ pub(super) fn classify_unmatched(
             } else if !candidates.is_empty() {
                 labels.push(RemovalLabel::PossiblyRedated);
             }
-            if diff
-                .inserts
-                .iter()
-                .any(|new| is_restated_dividend(row, new))
-            {
+            let restated_by: Vec<_> = inserts_by_instrument
+                .get(&row.instrument_id)
+                .into_iter()
+                .flatten()
+                .map(|&index| &diff.inserts[index])
+                .filter(|new| is_restated_dividend(row, new))
+                .map(|new| DividendRestatement {
+                    source_row_number: new.row.source_row_number,
+                    share_count: new.row.proposed.quantity,
+                    count_from_file: new.row.dividend_inputs.is_some_and(|inputs| {
+                        inputs.share_count == ShareCountOrigin::ComputedFromFile
+                    }),
+                })
+                .collect();
+            if !restated_by.is_empty() {
                 labels.push(RemovalLabel::DividendRestatedByAvanza);
+            }
+            if restated_by.iter().any(|candidate| {
+                candidate.count_from_file && candidate.share_count != row.ledger.quantity
+            }) {
+                labels.push(RemovalLabel::DividendShareCountFromFile);
             }
             diff.removals.push(RefreshRemoval {
                 row: old.row.clone(),
                 asset_key: old.asset_key.clone(),
                 reason: RemovalReason::NotInExport,
                 labels,
+                restated_by,
             });
         }
     }

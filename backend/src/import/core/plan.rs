@@ -494,6 +494,13 @@ fn process_mapped(
 }
 
 pub(super) fn reconciliation_warning(signed: i64, mapped: &MappedRow, warnings: &mut Vec<RowNote>) {
+    if mapped.proposed.kind == TransactionKind::Dividend {
+        warnings.extend(super::dividend_reconciliation::amount_warning(
+            mapped,
+            mapped.proposed.fx_rate_to_base,
+        ));
+        return;
+    }
     if !matches!(
         mapped.proposed.kind,
         TransactionKind::Buy | TransactionKind::Sell
@@ -1008,6 +1015,7 @@ mod tests {
             source_currency: Some("EUR".into()),
             note: None,
             fx_warning: true,
+            dividend_inputs: None,
         };
 
         let prepared = PreparedImport {

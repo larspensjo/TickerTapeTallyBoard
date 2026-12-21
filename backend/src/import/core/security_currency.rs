@@ -132,6 +132,7 @@ mod tests {
             source_currency: None,
             note: None,
             fx_warning: false,
+            dividend_inputs: None,
         }
     }
 

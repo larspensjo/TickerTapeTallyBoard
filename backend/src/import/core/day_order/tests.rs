@@ -34,6 +34,7 @@ fn mapped(row: usize, asset: &str, day: u32, kind: TransactionKind) -> MappedRow
         source_currency: None,
         note: None,
         fx_warning: false,
+        dividend_inputs: None,
     }
 }
 

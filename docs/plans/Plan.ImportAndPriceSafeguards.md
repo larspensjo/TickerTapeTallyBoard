@@ -850,6 +850,12 @@ up`.
 
     Any difference goes to the orchestrator before commit.
   - The copy and the example are deleted afterwards.
+  - **Result (run 2026-12-21 on fresh copies of the Phase 1 export, the latest available;
+    copies and example deleted):** the first-import and append previews on an empty
+    ledger each planned 42 dividend rows with no `dividend_amount_mismatch` (given or
+    computed count) and no `dividend_share_count_unverified`, as expected. Their only
+    errors were `sell_exceeds_position`, from sales of shares bought before the export
+    starts. Settlement fills need a stored ledger and were not measured by this method.
 - **Docs:** in `docs/Design.HighLevel.md`, Avanza import, add the dividend amount check,
   its limits and the re-stated flag.
 
