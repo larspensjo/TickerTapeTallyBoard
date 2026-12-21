@@ -1,7 +1,7 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 
-use crate::{api::ApiError, state::AppState};
+use crate::{api::ApiError, market_data::refresh_progress::RefreshProgressView, state::AppState};
 
 /// What snapshot of the data the app is serving, and what day it thinks it is.
 /// Clients name this in every data request so panels cannot mix snapshots.
@@ -10,27 +10,33 @@ pub struct DataVersionResponse {
     pub data_revision: String,
     pub valuation_date: String,
     pub prices_refreshing: bool,
+    pub(crate) refresh_progress: Option<RefreshProgressView>,
 }
 
 pub async fn handler(State(state): State<AppState>) -> Result<Json<DataVersionResponse>, ApiError> {
-    Ok(Json(DataVersionResponse {
-        data_revision: state.revision.current().await.map_err(|error| {
+    let data_revision =
+        state.revision.current().await.map_err(|error| {
             ApiError::internal(format!("could not read data revision: {error}"))
-        })?,
-        valuation_date: state.clock.today().format("%Y-%m-%d").to_string(),
-        prices_refreshing: match state
-            .market_data
-            .is_refreshing(&state.pool, &state.clock)
-            .await
-        {
-            Ok(refreshing) => refreshing,
-            Err(error) => {
-                crate::engine_warn!(
-                    "could not read live market-data refresh claim operation=data_version error={error}"
-                );
-                false
-            }
-        },
+        })?;
+    let valuation_date = state.clock.today().format("%Y-%m-%d").to_string();
+    let refresh = match state
+        .market_data
+        .refresh_state(&state.pool, &state.clock)
+        .await
+    {
+        Ok(refresh) => refresh,
+        Err(error) => {
+            crate::engine_warn!(
+                "could not read live market-data refresh claim operation=data_version error={error}"
+            );
+            Default::default()
+        }
+    };
+    Ok(Json(DataVersionResponse {
+        data_revision,
+        valuation_date,
+        prices_refreshing: refresh.refreshing,
+        refresh_progress: refresh.progress,
     }))
 }
 
@@ -83,7 +89,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "red: The key is absent."]
     async fn data_version_reports_null_progress_when_idle() {
         let state = AppState::for_tests().await;
         let body = get_data_version(&state).await;

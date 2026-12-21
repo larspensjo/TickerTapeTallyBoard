@@ -3,11 +3,16 @@ use super::{
     *,
 };
 use crate::{
-    domain::{fundamentals::FundamentalValue, market_index::MARKET_INDEXES},
+    domain::{
+        fundamentals::FundamentalValue,
+        market_index::MARKET_INDEXES,
+        report_dates::{CalendarSighting, SymbolReportDate},
+    },
+    market_data::refresh_progress::{planned_steps, ProgressEventKind, RefreshStep, StepOutcome},
     providers::{
         yahoo_fundamentals::{FundamentalsRequest, ListingDetails},
-        FakeFundamentalsProvider, FundamentalsProvider, PriceHistory, PriceHistoryRequest,
-        ProviderResult,
+        EarningsCalendarProvider, FakeEarningsCalendarProvider, FakeFundamentalsProvider,
+        FundamentalsProvider, PriceHistory, PriceHistoryRequest, ProviderResult,
     },
     state::AppState,
 };
@@ -16,7 +21,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use serde_json::{json, Value};
-use std::{fmt::Debug, future::Future, pin::Pin, time::Duration as StdDuration};
+use std::{fmt::Debug, future::Future, pin::Pin, sync::Mutex, time::Duration as StdDuration};
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
@@ -63,6 +68,13 @@ enum Pass {
 struct Gated<P> {
     fake: P,
     gates: Vec<(Pass, Gate)>,
+    calls: Option<Arc<ProviderCalls>>,
+}
+
+#[derive(Default)]
+struct ProviderCalls {
+    progress: Arc<RefreshProgressStore>,
+    calls: Mutex<Vec<(Pass, Option<RefreshStep>)>>,
 }
 
 impl<P> Gated<P> {
@@ -70,10 +82,24 @@ impl<P> Gated<P> {
         Self {
             fake,
             gates: gates.to_vec(),
+            calls: None,
+        }
+    }
+
+    fn recording(mut self, calls: &Arc<ProviderCalls>) -> Self {
+        self.calls = Some(Arc::clone(calls));
+        self
+    }
+
+    fn record_call(&self, pass: Pass) {
+        if let Some(calls) = &self.calls {
+            let active = calls.progress.active_step();
+            calls.calls.lock().unwrap().push((pass, active));
         }
     }
 
     async fn pause_at(&self, pass: Pass) {
+        self.record_call(pass);
         if let Some((_, gate)) = self.gates.iter().find(|(candidate, _)| *candidate == pass) {
             gate.pause_first_call().await;
         }
@@ -128,7 +154,25 @@ impl FundamentalsProvider for Gated<FakeFundamentalsProvider> {
     }
 
     async fn listing(&self, request: &FundamentalsRequest) -> ProviderResult<ListingDetails> {
+        self.record_call(Pass::CompanyFigures);
         self.fake.listing(request).await
+    }
+}
+
+#[async_trait::async_trait]
+impl EarningsCalendarProvider for Gated<FakeEarningsCalendarProvider> {
+    async fn report_date(&self, symbol: &str) -> ProviderResult<SymbolReportDate> {
+        self.record_call(Pass::CompanyFigures);
+        self.fake.report_date(symbol).await
+    }
+
+    async fn calendar(
+        &self,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> ProviderResult<Vec<CalendarSighting>> {
+        self.record_call(Pass::CompanyFigures);
+        self.fake.calendar(day, today).await
     }
 }
 
@@ -150,6 +194,15 @@ async fn holding(pool: &SqlitePool, currency: &str) {
 }
 
 fn registry(gates: &[(Pass, Gate)], currency: &str) -> ProviderRegistry {
+    provider_registry(gates, currency, None, false)
+}
+
+fn provider_registry(
+    gates: &[(Pass, Gate)],
+    currency: &str,
+    recording: Option<&Arc<ProviderCalls>>,
+    history_rate_limited: bool,
+) -> ProviderRegistry {
     let prices = silent_fake_price();
     let close = DailyClose {
         provider: MarketDataProvider::Yahoo,
@@ -165,7 +218,15 @@ fn registry(gates: &[(Pass, Gate)], currency: &str) -> ProviderRegistry {
     };
     // The single close makes the held listing's local series short enough for top-up.
     prices.push_response(Ok(vec![close.clone()]));
-    prices.push_response(Ok(vec![close]));
+    if history_rate_limited {
+        prices.push_response(Err(ProviderError::new(
+            "YAHOO",
+            ProviderMissingReason::RateLimited,
+            "fake limit",
+        )));
+    } else {
+        prices.push_response(Ok(vec![close]));
+    }
     prices.push_response(Ok(vec![]));
 
     let fx = FakeFxRateProvider::with_provider(FxProvider::Frankfurter);
@@ -184,14 +245,26 @@ fn registry(gates: &[(Pass, Gate)], currency: &str) -> ProviderRegistry {
         splits: vec![],
     }));
 
-    ProviderRegistry::new()
-        .with_price_provider(MarketDataProvider::Yahoo, Gated::new(prices, gates))
-        .with_fx_provider(Gated::new(fx, gates))
-        .with_fundamentals_provider(Gated::new(figures, gates))
-        .with_symbol_search_provider(
-            MarketDataProvider::Yahoo,
-            Gated::new(empty_search(MarketDataProvider::Yahoo), gates),
-        )
+    let mut prices = Gated::new(prices, gates);
+    let mut fx = Gated::new(fx, gates);
+    let mut figures = Gated::new(figures, gates);
+    let mut search = Gated::new(empty_search(MarketDataProvider::Yahoo), gates);
+    let mut registry = ProviderRegistry::new();
+    if let Some(calls) = recording {
+        prices = prices.recording(calls);
+        fx = fx.recording(calls);
+        figures = figures.recording(calls);
+        search = search.recording(calls);
+        let calendar = FakeEarningsCalendarProvider::new();
+        calendar.push_response(Ok(SymbolReportDate::None));
+        registry =
+            registry.with_earnings_calendar_provider(Gated::new(calendar, gates).recording(calls));
+    }
+    registry
+        .with_price_provider(MarketDataProvider::Yahoo, prices)
+        .with_fx_provider(fx)
+        .with_fundamentals_provider(figures)
+        .with_symbol_search_provider(MarketDataProvider::Yahoo, search)
 }
 
 async fn fixture(pass: Pass, gates: &[(Pass, Gate)]) -> AppState {
@@ -294,7 +367,6 @@ fn assert_step(body: &Value, mode: RefreshMode, index: usize, published: bool) {
 }
 
 #[tokio::test]
-#[ignore = "red: `refresh_progress` is null."]
 async fn progress_names_each_pass_while_it_calls_its_provider() {
     let mut snapshots = Vec::new();
     for pass in [
@@ -322,7 +394,6 @@ async fn progress_names_each_pass_while_it_calls_its_provider() {
 }
 
 #[tokio::test]
-#[ignore = "red: Null."]
 async fn backfill_progress_lists_only_its_three_steps() {
     let gate = Gate::default();
     let state = fixture(Pass::Prices, &[(Pass::Prices, gate.clone())]).await;
@@ -341,7 +412,6 @@ async fn backfill_progress_lists_only_its_three_steps() {
 }
 
 #[tokio::test]
-#[ignore = "red: Null."]
 async fn progress_says_prices_are_published_once_the_revision_is_bumped() {
     let prices = Gate::default();
     let figures = Gate::default();
@@ -375,7 +445,6 @@ async fn progress_says_prices_are_published_once_the_revision_is_bumped() {
 }
 
 #[tokio::test]
-#[ignore = "red: Null."]
 async fn launch_refresh_reports_progress_like_a_manual_refresh() {
     let launch_gate = Gate::default();
     let launch = fixture(Pass::Prices, &[(Pass::Prices, launch_gate.clone())]).await;
@@ -401,7 +470,6 @@ async fn launch_refresh_reports_progress_like_a_manual_refresh() {
 }
 
 #[tokio::test]
-#[ignore = "red: Null."]
 async fn a_second_refresh_request_does_not_reset_progress() {
     let gate = Gate::default();
     let state = fixture(Pass::Prices, &[(Pass::Prices, gate.clone())]).await;
@@ -438,7 +506,6 @@ fn leased_state(
 }
 
 #[tokio::test]
-#[ignore = "red: A's progress is null."]
 async fn another_process_running_the_refresh_shows_refreshing_without_progress() {
     let (first_pool, second_pool, path) = two_file_pools("progress-foreign-claim").await;
     holding(&first_pool, "SEK").await;
@@ -468,7 +535,6 @@ async fn another_process_running_the_refresh_shows_refreshing_without_progress()
 }
 
 #[test]
-#[ignore = "red: B's progress is null."]
 fn a_lost_lease_never_shows_the_old_runs_progress() {
     // A's runtime stays parked during takeover so its heartbeat cannot clear its old
     // progress before the endpoint has to reject it against B's live claim.
@@ -531,4 +597,356 @@ fn a_lost_lease_never_shows_the_old_runs_progress() {
     assert_eq!(second_body["prices_refreshing"], true);
     assert_step(&second_body, RefreshMode::Latest, 1, false);
     assert_eq!(first_body.get("refresh_progress"), Some(&Value::Null));
+}
+
+async fn run_id_at_gate(state: &AppState) -> i64 {
+    state
+        .market_data
+        .active_run(&state.pool, &state.clock)
+        .await
+        .unwrap()
+        .unwrap()
+        .run_id
+}
+
+async fn forced_fx_error() -> (AppState, i64) {
+    let gate = Gate::default();
+    let state = fixture(Pass::ExchangeRates, &[(Pass::ExchangeRates, gate.clone())]).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_fx_write BEFORE INSERT ON fx_rates \
+         BEGIN SELECT RAISE(ABORT, 'forced fx failure'); END",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("failure trigger");
+
+    let run_id = {
+        let mut run = std::pin::pin!(state.market_data.refresh(
+            &state.pool,
+            &state.clock,
+            RefreshTrigger::Manual,
+            RefreshPricesRequest {
+                mode: RefreshMode::Latest,
+                start_date: None,
+                end_date: None
+            },
+        ));
+        gate.wait_for(run.as_mut()).await;
+        let run_id = run_id_at_gate(&state).await;
+        gate.release();
+        let error = run.await.expect_err("the FX write must fail");
+        assert!(error.to_string().contains("forced fx failure"), "{error}");
+        run_id
+    };
+    (state, run_id)
+}
+
+#[tokio::test]
+async fn progress_is_cleared_when_a_refresh_fails_or_its_request_is_dropped() {
+    let (failed, failed_run) = forced_fx_error().await;
+    let inner = &failed.market_data.inner;
+    assert!(inner
+        .progress
+        .view_for_claim(failed_run, &inner.owner)
+        .is_none());
+
+    let gate = Gate::default();
+    let dropped = fixture(Pass::Prices, &[(Pass::Prices, gate.clone())]).await;
+    let mut run = Box::pin(latest_refresh(&dropped, RefreshTrigger::Manual));
+    gate.wait_for(run.as_mut()).await;
+    let run_id = run_id_at_gate(&dropped).await;
+    let inner = &dropped.market_data.inner;
+    assert!(inner
+        .progress
+        .view_for_claim(run_id, &inner.owner)
+        .is_some());
+
+    drop(run);
+
+    assert!(inner
+        .progress
+        .view_for_claim(run_id, &inner.owner)
+        .is_none());
+}
+
+struct TakeoverFixture {
+    holder: AppState,
+    provider_gate: Gate,
+    heartbeat: Arc<HeartbeatTestControl>,
+    other_pool: SqlitePool,
+    path: std::path::PathBuf,
+}
+
+impl TakeoverFixture {
+    async fn new(name: &str) -> Self {
+        let (pool, other_pool, path) = two_file_pools(name).await;
+        holding(&pool, "SEK").await;
+        let provider_gate = Gate::default();
+        let holder = leased_state(
+            &pool,
+            "owner-a",
+            StdDuration::from_secs(1),
+            Clock::fixed(day()),
+            &[(Pass::Prices, provider_gate.clone())],
+        );
+        let heartbeat = Arc::new(HeartbeatTestControl::default());
+        assert!(holder
+            .market_data
+            .inner
+            .heartbeat_test_control
+            .set(Arc::clone(&heartbeat))
+            .is_ok());
+        Self {
+            holder,
+            provider_gate,
+            heartbeat,
+            other_pool,
+            path,
+        }
+    }
+
+    async fn take_over(&self, run_id: i64) {
+        let claim = market_data_runs::try_claim_run(
+            &self.other_pool,
+            RefreshTrigger::Manual.as_db_str(),
+            "owner-b",
+            self.holder.clock.now_utc() + Duration::seconds(10),
+            StdDuration::from_secs(1),
+        )
+        .await
+        .expect("takeover completes");
+        assert!(
+            matches!(claim, market_data_runs::ClaimResult::Claimed { run, .. } if run.id != run_id)
+        );
+        self.heartbeat.proceed.notify_one();
+        self.heartbeat.lost.notified().await;
+    }
+
+    async fn close(self) {
+        close_file_pools(self.holder.pool, self.other_pool, self.path).await;
+    }
+}
+
+#[tokio::test]
+async fn the_heartbeat_clears_progress_when_the_lease_is_lost() {
+    let fixture = TakeoverFixture::new("progress-heartbeat").await;
+    let holder = &fixture.holder;
+    {
+        let mut run = std::pin::pin!(latest_refresh(holder, RefreshTrigger::Manual));
+        fixture.provider_gate.wait_for(run.as_mut()).await;
+        let run_id = run_id_at_gate(holder).await;
+        let inner = &holder.market_data.inner;
+        assert!(inner
+            .progress
+            .view_for_claim(run_id, &inner.owner)
+            .is_some());
+
+        fixture.take_over(run_id).await;
+
+        assert!(inner
+            .progress
+            .view_for_claim(run_id, &inner.owner)
+            .is_none());
+        assert!(inner
+            .progress
+            .events()
+            .iter()
+            .any(|event| { event.run_id == run_id && event.kind == ProgressEventKind::Clear }));
+        fixture.provider_gate.release();
+        run.await;
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn finishing_is_reported_while_the_claim_is_still_held() {
+    let state = fixture(Pass::Prices, &[]).await;
+    let run = latest_refresh(&state, RefreshTrigger::Manual).await;
+    assert_eq!(run.status, RefreshRunStatus::Succeeded);
+    let events = state.market_data.inner.progress.events();
+    assert!(events.iter().all(|event| event.run_id == run.run_id));
+    let last_step = events
+        .iter()
+        .rposition(|event| matches!(event.kind, ProgressEventKind::Finish { .. }))
+        .expect("last step finish");
+    let position = |kind| {
+        events
+            .iter()
+            .position(|event| event.kind == kind)
+            .expect("lifecycle event")
+    };
+    let finishing = position(ProgressEventKind::Finishing);
+    let released = position(ProgressEventKind::ClaimReleased);
+    let clear = position(ProgressEventKind::Clear);
+
+    assert!(
+        last_step < finishing && finishing < released && released < clear,
+        "{events:?}"
+    );
+}
+
+fn assert_interrupted_pass(state: &AppState, run_id: i64, step: RefreshStep, outcome: StepOutcome) {
+    let events = state.market_data.inner.progress.events();
+    let mut pass_events = events
+        .iter()
+        .filter(|event| {
+            event.run_id == run_id
+                && matches!(
+                    event.kind,
+                    ProgressEventKind::Begin { .. } | ProgressEventKind::Finish { .. }
+                )
+        })
+        .map(|event| &event.kind);
+    assert!(pass_events.any(|kind| *kind == ProgressEventKind::Begin { step, part: None }));
+    assert_eq!(
+        pass_events.next(),
+        Some(&ProgressEventKind::Finish {
+            step,
+            part: None,
+            outcome,
+            done: 0
+        })
+    );
+    assert_eq!(pass_events.next(), None, "no later pass can begin");
+}
+
+#[tokio::test]
+async fn an_interrupted_step_still_logs_its_finish() {
+    let (failed, failed_run) = forced_fx_error().await;
+    assert_interrupted_pass(
+        &failed,
+        failed_run,
+        RefreshStep::ExchangeRates,
+        StepOutcome::Error,
+    );
+
+    let fixture = TakeoverFixture::new("progress-interrupted-price").await;
+    let holder = &fixture.holder;
+    {
+        let mut run = std::pin::pin!(latest_refresh(holder, RefreshTrigger::Manual));
+        fixture.provider_gate.wait_for(run.as_mut()).await;
+        let run_id = run_id_at_gate(holder).await;
+        fixture.take_over(run_id).await;
+        fixture.provider_gate.release();
+        let response = run.await;
+        assert_eq!(response.message.as_deref(), Some("lease_lost"));
+        assert_interrupted_pass(holder, run_id, RefreshStep::Prices, StepOutcome::LeaseLost);
+        assert!(response.items.iter().all(|item| matches!(
+            item.kind,
+            RefreshItemKind::Price | RefreshItemKind::Dividend
+        )));
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn every_provider_call_happens_inside_a_refresh_step() {
+    for mode in [RefreshMode::Latest, RefreshMode::Backfill] {
+        let pool = db::testing::memory_pool().await;
+        holding(&pool, "USD").await;
+        instrument_with_isin(&pool, "UNMAPPED", "AVANZA", "SEK", "US0000000001").await;
+        let price_gate = Gate::default();
+        let calls = Arc::new(ProviderCalls::default());
+        let mut service = MarketDataService::with_provider_registry(provider_registry(
+            &[(Pass::Prices, price_gate.clone())],
+            "USD",
+            Some(&calls),
+            false,
+        ));
+        Arc::get_mut(&mut service.inner).unwrap().progress = Arc::clone(&calls.progress);
+        let state = AppState::with_market_data(pool, service).with_clock(Clock::fixed(day()));
+        let (trigger, start_date) = match mode {
+            RefreshMode::Latest => (RefreshTrigger::Manual, None),
+            RefreshMode::Backfill => (
+                RefreshTrigger::Backfill,
+                Some((day() - Duration::days(10)).to_string()),
+            ),
+        };
+        let mut run = std::pin::pin!(state.market_data.refresh(
+            &state.pool,
+            &state.clock,
+            trigger,
+            RefreshPricesRequest {
+                mode,
+                start_date,
+                end_date: None
+            },
+        ));
+        price_gate.wait_for(run.as_mut()).await;
+        price_gate.release();
+        let response = run.await.expect("refresh completes");
+
+        let recorded_calls = calls.calls.lock().unwrap();
+        let mut observed = Vec::new();
+        for &(pass, active) in recorded_calls.iter() {
+            let expected = match pass {
+                Pass::SymbolMatching => RefreshStep::SymbolMatching,
+                Pass::Prices => RefreshStep::Prices,
+                Pass::ExchangeRates => RefreshStep::ExchangeRates,
+                Pass::CompanyFigures => RefreshStep::CompanyFigures,
+                Pass::PriceHistory => RefreshStep::PriceHistory,
+                Pass::MarketIndexes => RefreshStep::MarketIndexes,
+            };
+            let active = active.unwrap_or_else(|| panic!("{mode:?} {pass:?} call between steps"));
+            // Company figures also searches for sources and completes report-currency FX.
+            let shared_with_figures = matches!(pass, Pass::SymbolMatching | Pass::ExchangeRates)
+                && active == RefreshStep::CompanyFigures;
+            assert!(
+                active == expected || shared_with_figures,
+                "{mode:?} {pass:?} call in {active:?}"
+            );
+            if !observed.contains(&active) {
+                observed.push(active);
+            }
+        }
+        assert_eq!(observed, planned_steps(mode), "provider call coverage");
+        let begun: Vec<_> = calls
+            .progress
+            .events()
+            .iter()
+            .filter_map(|event| match event.kind {
+                ProgressEventKind::Begin { step, part: None }
+                    if event.run_id == response.run_id =>
+                {
+                    Some(step)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(begun, planned_steps(mode));
+    }
+}
+
+#[tokio::test]
+async fn history_provider_stop_skips_the_index_step() {
+    let pool = db::testing::memory_pool().await;
+    holding(&pool, "SEK").await;
+    let gate = Gate::default();
+    let service = MarketDataService::with_provider_registry(provider_registry(
+        &[(Pass::PriceHistory, gate.clone())],
+        "SEK",
+        None,
+        true,
+    ));
+    let state = AppState::with_market_data(pool, service).with_clock(Clock::fixed(day()));
+    let mut run = std::pin::pin!(latest_refresh(&state, RefreshTrigger::Manual));
+    gate.wait_for(run.as_mut()).await;
+    gate.release();
+    let response = run.await;
+    let events = state.market_data.inner.progress.events();
+    assert!(events.iter().all(|event| event.run_id == response.run_id));
+    assert!(events
+        .iter()
+        .any(|event| event.kind == ProgressEventKind::Skip(RefreshStep::MarketIndexes)));
+    assert!(response
+        .items
+        .iter()
+        .all(|item| item.kind != RefreshItemKind::MarketIndex));
+    assert!(!events.iter().any(|event| matches!(
+        event.kind,
+        ProgressEventKind::Begin {
+            step: RefreshStep::MarketIndexes,
+            ..
+        }
+    )));
 }

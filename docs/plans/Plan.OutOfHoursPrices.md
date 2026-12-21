@@ -362,6 +362,8 @@ CREATE TABLE out_of_hours_quotes (
 
 ### Refresh step (`backend/src/market_data/out_of_hours_refresh.rs`)
 
+The quote pass must add its own refresh progress step to satisfy the pass guard test and move the prices-published mark with the publication.
+
 - **Order.** `execute_refresh` names the latest-mode sequence in one place:
   1. prices;
   2. FX;

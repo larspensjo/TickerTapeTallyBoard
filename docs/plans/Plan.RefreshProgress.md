@@ -717,6 +717,11 @@ Commit: `Plan.RefreshProgress Phase 3a: Failing tests for refresh step counts`.
 **Phase 3b — implementation.** Build the Phase 3 part of the passes design, plus these
 tests:
 
+- Note from the Phase 1b review: `advance` reaches a step's counter through the run slot,
+  so after the run is cleared (lost lease) the step's finish log keeps the count from the
+  moment of clearing. Either let the step guard count its own advances, or state that in
+  the finish-log comment.
+
 | Test | Asserts | Planted fault |
 |---|---|---|
 | `advance_never_exceeds_a_known_total` (`refresh_progress.rs`) | `done` stays at `total` after extra `advance` calls; with `total` `None` it counts up. | Remove the clamp. |

@@ -84,6 +84,7 @@ async fn run(
         run_id,
         owner: "discovery-test".into(),
         cancelled: Arc::new(AtomicBool::new(false)),
+        progress: crate::market_data::refresh_progress::ProgressReporter::detached(),
     };
     let result = discover(&providers, &pool, &instrument, clock.today(), &lease, 0)
         .await
@@ -232,6 +233,7 @@ async fn mapped_tsm_verifies_directly_despite_recorded_empty_isin_search() {
         run_id: 1,
         owner: "test".into(),
         cancelled: Arc::new(AtomicBool::new(false)),
+        progress: crate::market_data::refresh_progress::ProgressReporter::detached(),
     };
     let result = discover(
         &providers,
@@ -305,6 +307,7 @@ async fn nordic_search_prefers_same_exchange_using_identity_matched_ticker() {
         run_id: 1,
         owner: "test".into(),
         cancelled: Arc::new(AtomicBool::new(false)),
+        progress: crate::market_data::refresh_progress::ProgressReporter::detached(),
     };
     let result = discover(
         &providers,

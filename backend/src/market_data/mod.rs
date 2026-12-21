@@ -14,6 +14,7 @@ mod provider_registry;
 pub mod refresh;
 mod refresh_contract;
 mod refresh_execution;
+pub(crate) mod refresh_progress;
 mod report_calendar_refresh;
 pub mod symbol_matching;
 mod symbol_search_lookup;

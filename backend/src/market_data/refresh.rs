@@ -13,6 +13,7 @@ use crate::{
 
 use super::provider_registry::ProviderSet;
 use super::refresh_execution::{self, RefreshOutcome};
+use super::refresh_progress::{ProgressReporter, RefreshProgressStore, RefreshState};
 
 #[cfg(test)]
 use crate::providers::ProviderError;
@@ -46,6 +47,16 @@ struct MarketDataServiceInner {
     owner: String,
     stale_after: std::time::Duration,
     heartbeat_interval: std::time::Duration,
+    progress: Arc<RefreshProgressStore>,
+    #[cfg(test)]
+    heartbeat_test_control: OnceLock<Arc<HeartbeatTestControl>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct HeartbeatTestControl {
+    proceed: tokio::sync::Notify,
+    lost: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -53,6 +64,7 @@ pub(crate) struct RefreshLease {
     pub(crate) run_id: i64,
     pub(crate) owner: String,
     pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) progress: ProgressReporter,
 }
 
 struct RefreshFlightGuard {
@@ -62,6 +74,7 @@ struct RefreshFlightGuard {
     owner: String,
     clock: crate::clock::Clock,
     armed: bool,
+    progress: ProgressReporter,
 }
 
 impl RefreshFlightGuard {
@@ -81,6 +94,7 @@ impl Drop for RefreshFlightGuard {
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.abort();
         }
+        self.progress.clear();
         if !self.armed {
             return;
         }
@@ -221,10 +235,14 @@ impl MarketDataService {
                 owner,
                 stale_after,
                 heartbeat_interval,
+                progress: Arc::default(),
+                #[cfg(test)]
+                heartbeat_test_control: OnceLock::new(),
             }),
         }
     }
 
+    /// Queries only the live claim. The version endpoint uses `refresh_state`.
     pub async fn is_refreshing(
         &self,
         pool: &SqlitePool,
@@ -247,6 +265,23 @@ impl MarketDataService {
                 .await?
                 .map(run_summary),
         )
+    }
+
+    pub(crate) async fn refresh_state(
+        &self,
+        pool: &SqlitePool,
+        clock: &crate::clock::Clock,
+    ) -> Result<RefreshState, MarketDataError> {
+        let claim =
+            market_data_runs::live_claim(pool, clock.now_utc(), self.inner.stale_after).await?;
+        let progress = claim.as_ref().and_then(|row| {
+            let owner = row.claim_owner.as_deref()?;
+            self.inner.progress.view_for_claim(row.id, owner)
+        });
+        Ok(RefreshState {
+            refreshing: claim.is_some(),
+            progress,
+        })
     }
 
     pub async fn refresh(
@@ -300,16 +335,27 @@ impl MarketDataService {
             request.mode
         );
 
+        let progress = self
+            .inner
+            .progress
+            .start(run.id, &self.inner.owner, request.mode);
         let cancelled = Arc::new(AtomicBool::new(false));
         let heartbeat_pool = pool.clone();
         let heartbeat_owner = self.inner.owner.clone();
         let heartbeat_cancelled = Arc::clone(&cancelled);
         let heartbeat_run_id = run.id;
         let heartbeat_clock = clock.clone();
+        let heartbeat_progress = progress.clone();
+        #[cfg(test)]
+        let heartbeat_test_control = self.inner.heartbeat_test_control.get().cloned();
         let stale_after = self.inner.stale_after;
         let heartbeat_interval = self.inner.heartbeat_interval;
         let heartbeat = tokio::spawn(async move {
             let mut interval = tokio::time::interval(heartbeat_interval);
+            #[cfg(test)]
+            if let Some(control) = &heartbeat_test_control {
+                control.proceed.notified().await;
+            }
             loop {
                 interval.tick().await;
                 match market_data_runs::heartbeat(
@@ -323,6 +369,11 @@ impl MarketDataService {
                     Ok(market_data_runs::LeaseState::Held) => {}
                     Ok(market_data_runs::LeaseState::Lost) => {
                         heartbeat_cancelled.store(true, Ordering::Release);
+                        heartbeat_progress.clear();
+                        #[cfg(test)]
+                        if let Some(control) = &heartbeat_test_control {
+                            control.lost.notify_one();
+                        }
                         let holder = market_data_runs::live_claim(
                             &heartbeat_pool,
                             heartbeat_clock.now_utc(),
@@ -357,13 +408,16 @@ impl MarketDataService {
             owner: self.inner.owner.clone(),
             clock: clock.clone(),
             armed: true,
+            progress: progress.clone(),
         };
         let lease = RefreshLease {
             run_id: run.id,
             owner: self.inner.owner.clone(),
             cancelled,
+            progress,
         };
         let outcome = self.execute_refresh(pool, clock, &request, &lease).await;
+        lease.progress.finishing();
         let (status, message) = match &outcome {
             Ok(outcome) => (outcome.status, outcome.message.clone()),
             Err(error) => (RefreshRunStatus::Failed, Some(error.to_string())),
@@ -392,6 +446,10 @@ impl MarketDataService {
             },
         )
         .await;
+        #[cfg(test)]
+        if matches!(finish_result, Ok(market_data_runs::LeaseState::Held)) {
+            lease.progress.claim_released();
+        }
 
         if finish_result.is_err() {
             if let Err(error) = crate::data_revision::bump(pool).await {
@@ -496,7 +554,9 @@ impl MarketDataService {
             })
         })
         .await?;
-        written.map_err(|_| MarketDataError::LeaseLost)
+        written.map_err(|_| MarketDataError::LeaseLost)?;
+        lease.progress.prices_published();
+        Ok(())
     }
 
     async fn execute_refresh(

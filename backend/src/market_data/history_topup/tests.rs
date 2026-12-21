@@ -155,6 +155,7 @@ async fn local_day_ahead_of_utc_defers_split_only_and_omits_split_from_mixed_sna
             run_id: run.id,
             owner: "test-owner".into(),
             cancelled: Arc::new(AtomicBool::new(false)),
+            progress: crate::market_data::refresh_progress::ProgressReporter::detached(),
         };
         let target = RefreshTarget {
             instrument,

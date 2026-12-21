@@ -17,6 +17,7 @@ use super::{
         MarketDataError, RefreshItem, RefreshItemKind, RefreshItemStatus, RefreshMode,
         RefreshPricesRequest, RefreshRunStatus,
     },
+    refresh_progress::{RefreshStep, StepOutcome},
     symbol_seeding,
 };
 
@@ -64,11 +65,18 @@ pub(super) async fn execute_refresh(
     request: &RefreshPricesRequest,
     lease: &RefreshLease,
 ) -> Result<RefreshOutcome, MarketDataError> {
+    let mut matching_step = lease.progress.begin_step(RefreshStep::SymbolMatching, None);
     let today = clock.today();
-    let target_window = refresh::refresh_window(request, pool, today).await?;
-    let transactions = transactions::all_for_holdings(pool).await?;
+    let target_window = refresh::refresh_window(request, pool, today)
+        .await
+        .inspect_err(|_| matching_step.fail(StepOutcome::Error))?;
+    let transactions = transactions::all_for_holdings(pool)
+        .await
+        .inspect_err(|_| matching_step.fail(StepOutcome::Error))?;
     let grouped = group_transactions(transactions);
-    let instruments = instruments::list(pool).await?;
+    let instruments = instruments::list(pool)
+        .await
+        .inspect_err(|_| matching_step.fail(StepOutcome::Error))?;
     let mut prices_written = 0usize;
     let mut fx_rates_written = 0usize;
     let mut unmapped_instruments = 0usize;
@@ -84,21 +92,29 @@ pub(super) async fn execute_refresh(
     {
         Ok(ambiguous) => ambiguous,
         Err(MarketDataError::LeaseLost) => {
+            matching_step.fail(StepOutcome::LeaseLost);
             return Ok(RefreshOutcome::lease_lost(0, 0, 0, 0, Vec::new()));
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            matching_step.fail(StepOutcome::Error);
+            return Err(error);
+        }
     };
+    matching_step.finish();
 
+    let mut prices_step = lease.progress.begin_step(RefreshStep::Prices, None);
     let mut targets = Vec::new();
     for instrument in instruments {
         let has_history = grouped.contains_key(&instrument.id);
-        let position = position_for_instrument(&grouped, instrument.id)?;
+        let position = position_for_instrument(&grouped, instrument.id)
+            .inspect_err(|_| prices_step.fail(StepOutcome::Error))?;
         let should_skip = match request.mode {
             RefreshMode::Latest => {
                 let conviction = match domain::ConvictionLevel::from_db_str(&instrument.conviction)
                 {
                     Some(conviction) => conviction,
                     None => {
+                        prices_step.fail(StepOutcome::Error);
                         return Err(MarketDataError::internal(format!(
                             "stored unknown conviction {:?} for instrument {}",
                             instrument.conviction, instrument.id
@@ -130,6 +146,7 @@ pub(super) async fn execute_refresh(
 
     for target in &targets {
         if lease.cancelled.load(Ordering::Acquire) {
+            prices_step.fail(StepOutcome::LeaseLost);
             return Ok(RefreshOutcome::lease_lost(
                 prices_written,
                 fx_rates_written,
@@ -138,7 +155,9 @@ pub(super) async fn execute_refresh(
                 items,
             ));
         }
-        let sources = effective_prices::enabled_price_sources(pool, target.instrument.id).await?;
+        let sources = effective_prices::enabled_price_sources(pool, target.instrument.id)
+            .await
+            .inspect_err(|_| prices_step.fail(StepOutcome::Error))?;
 
         if sources.is_empty() {
             unmapped_instruments += 1;
@@ -148,6 +167,7 @@ pub(super) async fn execute_refresh(
 
         for source in &sources {
             if lease.cancelled.load(Ordering::Acquire) {
+                prices_step.fail(StepOutcome::LeaseLost);
                 return Ok(RefreshOutcome::lease_lost(
                     prices_written,
                     fx_rates_written,
@@ -169,6 +189,7 @@ pub(super) async fn execute_refresh(
             {
                 Ok(outcome) => outcome,
                 Err(MarketDataError::LeaseLost) => {
+                    prices_step.fail(StepOutcome::LeaseLost);
                     return Ok(RefreshOutcome::lease_lost(
                         prices_written,
                         fx_rates_written,
@@ -177,7 +198,10 @@ pub(super) async fn execute_refresh(
                         items,
                     ));
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    prices_step.fail(StepOutcome::Error);
+                    return Err(error);
+                }
             };
             if outcome.failed {
                 failed_items += 1;
@@ -196,6 +220,7 @@ pub(super) async fn execute_refresh(
     }
 
     if lease.cancelled.load(Ordering::Acquire) {
+        prices_step.fail(StepOutcome::LeaseLost);
         return Ok(RefreshOutcome::lease_lost(
             prices_written,
             fx_rates_written,
@@ -204,6 +229,8 @@ pub(super) async fn execute_refresh(
             items,
         ));
     }
+    prices_step.finish();
+    let mut fx_step = lease.progress.begin_step(RefreshStep::ExchangeRates, None);
     let fx_outcome = match fx_refresh::refresh_fx_rates(
         providers,
         pool,
@@ -215,6 +242,7 @@ pub(super) async fn execute_refresh(
     {
         Ok(outcome) => outcome,
         Err(MarketDataError::LeaseLost) => {
+            fx_step.fail(StepOutcome::LeaseLost);
             return Ok(RefreshOutcome::lease_lost(
                 prices_written,
                 fx_rates_written,
@@ -223,13 +251,18 @@ pub(super) async fn execute_refresh(
                 items,
             ));
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            fx_step.fail(StepOutcome::Error);
+            return Err(error);
+        }
     };
+    fx_step.finish();
     fx_rates_written += fx_outcome.fx_rates_written;
     failed_items += fx_outcome.failed_items;
     items.extend(fx_outcome.items);
 
     let fundamentals = if request.mode == RefreshMode::Latest {
+        let mut figures_step = lease.progress.begin_step(RefreshStep::CompanyFigures, None);
         match super::fundamentals_refresh::run(
             providers,
             pool,
@@ -241,17 +274,22 @@ pub(super) async fn execute_refresh(
         )
         .await
         {
-            Ok(summary) => summary,
+            Ok(summary) => {
+                figures_step.finish();
+                summary
+            }
             Err(MarketDataError::LeaseLost) => {
+                figures_step.fail(StepOutcome::LeaseLost);
                 return Ok(RefreshOutcome::lease_lost(
                     prices_written,
                     fx_rates_written,
                     unmapped_instruments,
                     failed_items,
                     items,
-                ))
+                ));
             }
             Err(error) => {
+                figures_step.fail(StepOutcome::Error);
                 crate::engine_error!("fundamentals phase failure instrument_id=none symbol=none endpoint=repository run_id={} link_generation=none reason=repository_error message={}", lease.run_id, error);
                 super::fundamentals_refresh::FundamentalsSummary {
                     status: crate::domain::fundamentals::FundamentalsStatus::Failed,
@@ -265,17 +303,24 @@ pub(super) async fn execute_refresh(
 
     let mut history_provider_stopped = false;
     if request.mode == RefreshMode::Latest {
-        match super::history_topup::run(
+        let mut history_step = lease.progress.begin_step(RefreshStep::PriceHistory, None);
+        let history_result = super::history_topup::run(
             providers, pool, &targets, &grouped, clock, lease, &mut items,
         )
-        .await
-        {
+        .await;
+        match history_result {
             Ok(outcome) => {
                 history_provider_stopped =
-                    outcome == super::history_topup::PassOutcome::ProviderStopped
+                    outcome == super::history_topup::PassOutcome::ProviderStopped;
+                if history_provider_stopped {
+                    history_step.fail(StepOutcome::ProviderStopped);
+                } else {
+                    history_step.finish();
+                }
             }
             Err(error) => {
                 if matches!(error, MarketDataError::LeaseLost) {
+                    history_step.fail(StepOutcome::LeaseLost);
                     return Ok(RefreshOutcome {
                         fundamentals,
                         ..RefreshOutcome::lease_lost(
@@ -287,6 +332,7 @@ pub(super) async fn execute_refresh(
                         )
                     });
                 }
+                history_step.fail(StepOutcome::Error);
                 // The history pass logs the failing operation with its instrument context.
                 items.push(RefreshItem {
                     kind: RefreshItemKind::History,
@@ -301,7 +347,10 @@ pub(super) async fn execute_refresh(
         }
     }
 
-    if request.mode == RefreshMode::Latest && !history_provider_stopped {
+    if history_provider_stopped {
+        lease.progress.skip_step(RefreshStep::MarketIndexes);
+    } else if request.mode == RefreshMode::Latest {
+        let mut index_step = lease.progress.begin_step(RefreshStep::MarketIndexes, None);
         if let Err(error) = super::market_index_refresh::run(
             super::market_index_refresh::IndexRefresh {
                 providers,
@@ -317,6 +366,7 @@ pub(super) async fn execute_refresh(
         .await
         {
             if matches!(error, MarketDataError::LeaseLost) {
+                index_step.fail(StepOutcome::LeaseLost);
                 return Ok(RefreshOutcome {
                     fundamentals,
                     ..RefreshOutcome::lease_lost(
@@ -328,6 +378,7 @@ pub(super) async fn execute_refresh(
                     )
                 });
             }
+            index_step.fail(StepOutcome::Error);
             crate::engine_warn!("market index refresh failure run_id={} index=unknown provider=YAHOO symbol=unknown start={} end={} reason=repository_error message={}", lease.run_id, target_window.start, target_window.end, error);
             items.push(RefreshItem {
                 kind: RefreshItemKind::MarketIndex,
@@ -338,6 +389,8 @@ pub(super) async fn execute_refresh(
                 reason: Some("repository_error".to_owned()),
                 rows_written: 0,
             });
+        } else {
+            index_step.finish();
         }
     }
 
