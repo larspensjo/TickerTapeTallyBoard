@@ -3,12 +3,19 @@ use super::{
     *,
 };
 use crate::{
+    db::{fundamental_values, fundamentals_sources, history_topups, report_announcements},
     domain::{
-        fundamentals::FundamentalValue,
+        fundamentals::{FundamentalValue, Metric, PeriodType},
         market_index::MARKET_INDEXES,
-        report_dates::{CalendarSighting, SymbolReportDate},
+        report_dates::{
+            AnnouncementChange, AnnouncementDate, AnnouncementKind, CalendarSighting,
+            SymbolReportDate,
+        },
     },
-    market_data::refresh_progress::{planned_steps, ProgressEventKind, RefreshStep, StepOutcome},
+    market_data::{
+        fundamentals_refresh::FundamentalsItemStatus,
+        refresh_progress::{planned_steps, ProgressEventKind, RefreshStep, StepOutcome, StepPart},
+    },
     providers::{
         yahoo_fundamentals::{FundamentalsRequest, ListingDetails},
         EarningsCalendarProvider, FakeEarningsCalendarProvider, FakeFundamentalsProvider,
@@ -21,23 +28,45 @@ use axum::{
     http::{Request, StatusCode},
 };
 use serde_json::{json, Value};
-use std::{fmt::Debug, future::Future, pin::Pin, sync::Mutex, time::Duration as StdDuration};
+use std::{
+    collections::BTreeSet,
+    fmt::Debug,
+    future::Future,
+    pin::Pin,
+    sync::{atomic::AtomicUsize, Mutex},
+    time::Duration as StdDuration,
+};
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Gate(Arc<GateState>);
 
 #[derive(Default)]
 struct GateState {
-    used: AtomicBool,
+    calls: AtomicUsize,
+    pause_on: usize,
     entered: Notify,
     release: Notify,
 }
 
+impl Default for Gate {
+    fn default() -> Self {
+        Self::on_call(1)
+    }
+}
+
 impl Gate {
-    async fn pause_first_call(&self) {
-        if !self.0.used.swap(true, Ordering::Relaxed) {
+    fn on_call(number: usize) -> Self {
+        Self(Arc::new(GateState {
+            pause_on: number,
+            ..GateState::default()
+        }))
+    }
+
+    async fn pause_on_call(&self) {
+        let call = self.0.calls.fetch_add(1, Ordering::Relaxed) + 1;
+        if call == self.0.pause_on {
             self.0.entered.notify_one();
             self.0.release.notified().await;
         }
@@ -100,26 +129,33 @@ impl<P> Gated<P> {
 
     async fn pause_at(&self, pass: Pass) {
         self.record_call(pass);
-        if let Some((_, gate)) = self.gates.iter().find(|(candidate, _)| *candidate == pass) {
-            gate.pause_first_call().await;
+        for (_, gate) in self
+            .gates
+            .iter()
+            .filter(|(candidate, _)| *candidate == pass)
+        {
+            gate.pause_on_call().await;
         }
+    }
+}
+
+fn price_call_pass(request: &PriceHistoryRequest) -> Pass {
+    if MARKET_INDEXES
+        .iter()
+        .any(|index| index.provider_symbol == request.symbol)
+    {
+        Pass::MarketIndexes
+    } else if request.start == day() - Duration::days(365 + 30) {
+        Pass::PriceHistory
+    } else {
+        Pass::Prices
     }
 }
 
 #[async_trait::async_trait]
 impl PriceProvider for Gated<FakePriceProvider> {
     async fn daily_history(&self, request: &PriceHistoryRequest) -> ProviderResult<PriceHistory> {
-        let pass = if MARKET_INDEXES
-            .iter()
-            .any(|index| index.provider_symbol == request.symbol)
-        {
-            Pass::MarketIndexes
-        } else if request.start == day() - Duration::days(365 + 30) {
-            Pass::PriceHistory
-        } else {
-            Pass::Prices
-        };
-        self.pause_at(pass).await;
+        self.pause_at(price_call_pass(request)).await;
         self.fake.daily_history(request).await
     }
 }
@@ -162,7 +198,7 @@ impl FundamentalsProvider for Gated<FakeFundamentalsProvider> {
 #[async_trait::async_trait]
 impl EarningsCalendarProvider for Gated<FakeEarningsCalendarProvider> {
     async fn report_date(&self, symbol: &str) -> ProviderResult<SymbolReportDate> {
-        self.record_call(Pass::CompanyFigures);
+        self.pause_at(Pass::CompanyFigures).await;
         self.fake.report_date(symbol).await
     }
 
@@ -171,7 +207,7 @@ impl EarningsCalendarProvider for Gated<FakeEarningsCalendarProvider> {
         day: NaiveDate,
         today: NaiveDate,
     ) -> ProviderResult<Vec<CalendarSighting>> {
-        self.record_call(Pass::CompanyFigures);
+        self.pause_at(Pass::CompanyFigures).await;
         self.fake.calendar(day, today).await
     }
 }
@@ -949,4 +985,930 @@ async fn history_provider_stop_skips_the_index_step() {
             ..
         }
     )));
+}
+
+fn counting_state(pool: SqlitePool, registry: ProviderRegistry) -> AppState {
+    AppState::with_market_data(pool, MarketDataService::with_provider_registry(registry))
+        .with_clock(Clock::fixed(day()))
+}
+
+async fn read_at_gates(state: &AppState, gates: &[&Gate]) -> (RefreshPricesResponse, Vec<Value>) {
+    let mut run = std::pin::pin!(latest_refresh(state, RefreshTrigger::Manual));
+    let mut snapshots = Vec::new();
+    for gate in gates {
+        gate.wait_for(run.as_mut()).await;
+        snapshots.push(data_version(state).await);
+        gate.release();
+    }
+    (run.await, snapshots)
+}
+
+fn step_progress<'a>(snapshot: &'a Value, step: &str) -> &'a Value {
+    assert_eq!(snapshot["prices_refreshing"], true);
+    let progress = &snapshot["refresh_progress"];
+    assert_eq!(progress["stage"], "step");
+    let index = progress["step_index"].as_u64().expect("active step index") as usize;
+    assert_eq!(progress["steps"][index]["id"], step);
+    progress
+}
+
+fn assert_total(progress: &Value, total: usize) {
+    assert_eq!(progress["total"], total, "total in {progress}");
+}
+
+async fn held_instrument(pool: &SqlitePool, symbol: &str, exchange: &str, currency: &str) -> i64 {
+    let id = instrument(pool, symbol, exchange, currency).await;
+    buy(pool, id, "2025-01-01", 1, "100", currency, Some("10")).await;
+    id
+}
+
+async fn yahoo_listing(pool: &SqlitePool, id: i64, symbol: &str, currency: &str) -> i64 {
+    let now = now_iso8601();
+    provider_symbols::upsert(
+        pool,
+        &provider_symbols::NewProviderSymbol {
+            instrument_id: id,
+            provider: MarketDataProvider::Yahoo,
+            provider_symbol: symbol.into(),
+            asset_class: None,
+            currency: Some(currency.into()),
+            enabled: true,
+            created_at: now.clone(),
+            updated_at: now,
+        },
+    )
+    .await
+    .expect("Yahoo mapping")
+    .id
+}
+
+fn queued_prices(provider: MarketDataProvider, closes: &[(&str, &str)]) -> FakePriceProvider {
+    let fake = FakePriceProvider::with_provider(provider);
+    for &(symbol, currency) in closes {
+        fake.push_response(Ok(vec![DailyClose {
+            provider,
+            provider_symbol: symbol.into(),
+            date: day(),
+            close: dec!(100),
+            currency: currency.into(),
+        }]));
+    }
+    fake
+}
+
+fn queued_fx(currencies: &[&str]) -> FakeFxRateProvider {
+    let fx = FakeFxRateProvider::with_provider(FxProvider::Frankfurter);
+    for &currency in currencies {
+        fx.push_response(Ok(vec![FxRate {
+            provider: FxProvider::Frankfurter,
+            base: currency.into(),
+            quote: "SEK".into(),
+            date: day(),
+            rate: dec!(10),
+        }]));
+    }
+    fx
+}
+
+#[tokio::test]
+#[ignore = "red: total null, done 0"]
+async fn price_step_counts_instrument_by_source_units() {
+    let pool = db::testing::memory_pool().await;
+    let both = held_instrument(&pool, "ATALLY.ST", "XSTO", "SEK").await;
+    map_yahoo_symbol(&pool, both, "ATALLY.ST", true).await;
+    map_nasdaq_symbol(&pool, both, "TEST100", "EQUITIES", "SEK", true).await;
+    let yahoo_only = held_instrument(&pool, "BTALLY.ST", "XSTO", "SEK").await;
+    map_yahoo_symbol(&pool, yahoo_only, "BTALLY.ST", true).await;
+    held_instrument(&pool, "CTALLY.ST", "XSTO", "SEK").await;
+
+    let yahoo = queued_prices(
+        MarketDataProvider::Yahoo,
+        &[
+            ("ATALLY.ST", "SEK"),
+            ("BTALLY.ST", "SEK"),
+            ("ATALLY.ST", "SEK"),
+            ("BTALLY.ST", "SEK"),
+            ("^OMXSPI", "SEK"),
+        ],
+    );
+    let nasdaq = queued_prices(MarketDataProvider::NasdaqNordic, &[("TEST100", "SEK")]);
+    let second = Gate::on_call(2);
+    let third = Gate::on_call(3);
+    let gates = [
+        (Pass::Prices, second.clone()),
+        (Pass::Prices, third.clone()),
+    ];
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_price_provider(MarketDataProvider::Yahoo, Gated::new(yahoo, &gates))
+            .with_price_provider(MarketDataProvider::NasdaqNordic, Gated::new(nasdaq, &gates))
+            .with_fx_provider(queued_fx(&[])),
+    );
+
+    let (_, snapshots) = read_at_gates(&state, &[&second, &third]).await;
+    let at_second = step_progress(&snapshots[0], "prices");
+    let at_third = step_progress(&snapshots[1], "prices");
+    assert_total(at_second, 3);
+    assert_eq!(at_second["done"], 1);
+    assert_eq!(at_third["done"], 2);
+}
+
+#[tokio::test]
+#[ignore = "red: Null/0"]
+async fn exchange_rate_step_counts_only_currencies_it_requests() {
+    let pool = db::testing::memory_pool().await;
+    for (symbol, currency) in [("ATALLY", "SEK"), ("BTALLY", "USD"), ("CTALLY", "EUR")] {
+        held_instrument(&pool, symbol, "OTC", currency).await;
+    }
+    let fx = queued_fx(&["EUR", "USD"]);
+    let second = Gate::on_call(2);
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new().with_fx_provider(Gated::new(
+            fx.clone(),
+            &[(Pass::ExchangeRates, second.clone())],
+        )),
+    );
+
+    let body = snapshot_at_gate(
+        &state,
+        &second,
+        latest_refresh(&state, RefreshTrigger::Manual),
+    )
+    .await;
+    let bases: Vec<_> = fx.calls().into_iter().map(|call| call.base).collect();
+    assert_eq!(bases, ["EUR", "USD"]);
+    let progress = step_progress(&body, "exchange_rates");
+    assert_total(progress, 2);
+    assert_eq!(progress["done"], 1);
+}
+
+const YAHOO_SEARCH_ISIN: &str = "US0000000004";
+const NASDAQ_SEARCH_ISIN: &str = "US0000000005";
+
+async fn seed_search_cases(pool: &SqlitePool) {
+    let enabled = instrument_with_isin(pool, "MAPPED", "AVANZA", "SEK", "US0000000001").await;
+    map_yahoo_symbol(pool, enabled, "MAPPED.ST", true).await;
+    instrument_with_isin(pool, "KNOWN", "AVANZA", "USD", "US8740391003").await;
+    instrument_with_isin(pool, "LOCALSEED", "NASDAQ", "USD", "US0000000002").await;
+    instrument(pool, "NOISIN", "AVANZA", "SEK").await;
+    let nordic_mapped = instrument(pool, "US0000000003", "XETR", "EUR").await;
+    map_nasdaq_symbol(pool, nordic_mapped, "TEST200", "EQUITIES", "EUR", true).await;
+    instrument_with_isin(pool, "YAHOOSEARCH", "AVANZA", "SEK", YAHOO_SEARCH_ISIN).await;
+    instrument_with_isin(pool, "NORDICSEARCH", "XETR", "EUR", NASDAQ_SEARCH_ISIN).await;
+}
+
+fn search_registry(
+    registry: ProviderRegistry,
+    yahoo: &FakeSymbolSearchProvider,
+    nasdaq: &FakeSymbolSearchProvider,
+    gate: &Gate,
+) -> ProviderRegistry {
+    let gates = [(Pass::SymbolMatching, gate.clone())];
+    registry
+        .with_symbol_search_provider(MarketDataProvider::Yahoo, Gated::new(yahoo.clone(), &gates))
+        .with_symbol_search_provider(
+            MarketDataProvider::NasdaqNordic,
+            Gated::new(nasdaq.clone(), &gates),
+        )
+}
+
+#[tokio::test]
+#[ignore = "red: Null/0"]
+async fn symbol_matching_predicts_only_instruments_that_search() {
+    let pool = db::testing::memory_pool().await;
+    seed_search_cases(&pool).await;
+    let yahoo = empty_search(MarketDataProvider::Yahoo);
+    let nasdaq = empty_search(MarketDataProvider::NasdaqNordic);
+    let gate = Gate::default();
+    let state = counting_state(
+        pool,
+        search_registry(
+            ProviderRegistry::new().with_fx_provider(queued_fx(&[])),
+            &yahoo,
+            &nasdaq,
+            &gate,
+        ),
+    );
+
+    let body = snapshot_at_gate(
+        &state,
+        &gate,
+        latest_refresh(&state, RefreshTrigger::Manual),
+    )
+    .await;
+    let yahoo_queries: Vec<_> = yahoo.calls().into_iter().map(|call| call.query).collect();
+    let nasdaq_queries: Vec<_> = nasdaq.calls().into_iter().map(|call| call.query).collect();
+    assert_eq!(yahoo_queries, [YAHOO_SEARCH_ISIN]);
+    // The failed Yahoo match also falls back to Nasdaq, but still represents one instrument.
+    assert_eq!(nasdaq_queries, [YAHOO_SEARCH_ISIN, NASDAQ_SEARCH_ISIN]);
+    let progress = step_progress(&body, "symbol_matching");
+    assert_total(progress, 2);
+    assert_eq!(progress["done"], 0);
+}
+
+fn report_value(currency: &str) -> FundamentalValue {
+    FundamentalValue {
+        period_type: PeriodType::Quarter,
+        period_end: NaiveDate::from_ymd_opt(2026, 9, 30).unwrap(),
+        metric: Metric::Revenue,
+        value: dec!(100),
+        currency: Some(currency.into()),
+    }
+}
+
+async fn figures_link(
+    pool: &SqlitePool,
+    id: i64,
+    symbol: Option<&str>,
+) -> fundamentals_sources::SourceLink {
+    use fundamentals_sources::{
+        Classification, FundamentalsSource, LinkDefinition, LinkOrigin, LinkStatus,
+    };
+    let (source, security_type, classification, status) = if symbol.is_some() {
+        (
+            Some(FundamentalsSource::Yahoo),
+            "EQUITY",
+            Classification::Equity,
+            LinkStatus::Usable,
+        )
+    } else {
+        (None, "ETF", Classification::Fund, LinkStatus::NotApplicable)
+    };
+    fundamentals_sources::correct(
+        pool,
+        id,
+        Some(LinkDefinition {
+            source,
+            symbol: symbol.map(str::to_owned),
+            security_type: Some(security_type.into()),
+            classification,
+            origin: LinkOrigin::Manual,
+            status,
+            candidates: "[]".into(),
+        }),
+        None,
+        "2026-11-01T12:00:00Z",
+    )
+    .await
+    .expect("figures link")
+}
+
+async fn fetched_today(pool: &SqlitePool, id: i64, symbol: &str, report_currency: &str) {
+    let link = figures_link(pool, id, Some(symbol)).await;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    fundamental_values::write_fetch(
+        &mut tx,
+        &fundamental_values::FetchWrite {
+            instrument_id: id,
+            expected: Some(link.token),
+            discovery: None,
+            verified: None,
+            values: vec![report_value(report_currency)],
+            splits: vec![],
+            at: Clock::fixed(day()).now_utc().to_rfc3339(),
+            seen_on: day(),
+            previous_success_on: None,
+            status: fundamentals_sources::AttemptStatus::Succeeded,
+            reason: None,
+        },
+    )
+    .await
+    .expect("stored figures");
+    tx.commit().await.unwrap();
+}
+
+async fn watched_stock(pool: &SqlitePool, symbol: &str) -> i64 {
+    let id = instrument(pool, symbol, "XSTO", "SEK").await;
+    set_conviction(pool, id, "HIGH").await;
+    id
+}
+
+async fn watched_fund(pool: &SqlitePool, symbol: &str) -> i64 {
+    let (fund, _) = instruments::upsert(
+        pool,
+        &instruments::NewInstrument {
+            symbol: symbol.into(),
+            exchange: "XSTO".into(),
+            name: "Tally Test Fund".into(),
+            kind: "FUND".into(),
+            currency: "SEK".into(),
+            isin: None,
+        },
+    )
+    .await
+    .expect("fund instrument");
+    set_conviction(pool, fund.id, "HIGH").await;
+    figures_link(pool, fund.id, None).await;
+    fund.id
+}
+
+fn figures_response(currency: &str) -> FakeFundamentalsProvider {
+    let figures = FakeFundamentalsProvider::new();
+    figures.push_response(Ok(vec![report_value(currency)]));
+    figures.push_listing(Ok(ListingDetails {
+        security_type: Some("EQUITY".into()),
+        splits: vec![],
+    }));
+    figures
+}
+
+#[tokio::test]
+#[ignore = "red: part null, total null"]
+async fn company_figures_counts_only_due_instruments() {
+    let pool = db::testing::memory_pool().await;
+    let recent = watched_stock(&pool, "ATALLY.ST").await;
+    fetched_today(&pool, recent, "ATALLY.ST", "SEK").await;
+    watched_fund(&pool, "BTALLY.ST").await;
+    let due = watched_stock(&pool, "CTALLY.ST").await;
+    figures_link(&pool, due, Some("CTALLY.ST")).await;
+
+    let figures = figures_response("SEK");
+    let gate = Gate::default();
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_fundamentals_provider(Gated::new(
+                figures.clone(),
+                &[(Pass::CompanyFigures, gate.clone())],
+            )),
+    );
+    let (run, snapshots) = read_at_gates(&state, &[&gate]).await;
+
+    let reasons: Vec<_> = run
+        .fundamentals
+        .items
+        .iter()
+        .map(|item| item.reason.as_deref())
+        .collect();
+    assert_eq!(reasons, [Some("not_due"), Some("fund_or_etf"), None]);
+    assert_eq!(figures.calls()[0].symbol, "CTALLY.ST");
+    assert_eq!(figures.calls().len(), 1);
+    let progress = step_progress(&snapshots[0], "company_figures");
+    assert_eq!(progress["part"]["id"], "figures", "part in {progress}");
+    assert_total(progress, 1);
+    assert_eq!(progress["done"], 0);
+}
+
+async fn unresolved_report_today(pool: &SqlitePool, id: i64) {
+    let ticker = report_announcements::ticker(pool, id)
+        .await
+        .unwrap()
+        .expect("US ticker");
+    let mut tx = pool.begin().await.unwrap();
+    report_announcements::apply(
+        &mut tx,
+        id,
+        &ticker,
+        day() - Duration::days(5),
+        &[AnnouncementChange::Insert(AnnouncementDate {
+            date: day(),
+            kind: AnnouncementKind::CompanyAnnounced,
+            fiscal_quarter: NaiveDate::from_ymd_opt(2026, 10, 31),
+            session: None,
+        })],
+    )
+    .await
+    .expect("unresolved announcement");
+    tx.commit().await.unwrap();
+}
+
+fn reporting_calendar() -> FakeEarningsCalendarProvider {
+    let calendar = FakeEarningsCalendarProvider::new();
+    calendar.push_response(Ok(SymbolReportDate::None));
+    calendar.push_calendar(Ok(vec![]));
+    calendar
+}
+
+#[tokio::test]
+#[ignore = "red: part null"]
+async fn company_figures_parts_follow_its_sub_work() {
+    let pool = db::testing::memory_pool().await;
+    let stored = watched_stock(&pool, "TALLYSTORED.ST").await;
+    fetched_today(&pool, stored, "TALLYSTORED.ST", "USD").await;
+    let fx_gate = Gate::default();
+    let fx = queued_fx(&["USD"]);
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new().with_fx_provider(Gated::new(
+            fx.clone(),
+            &[(Pass::ExchangeRates, fx_gate.clone())],
+        )),
+    );
+    let fx_body = snapshot_at_gate(
+        &state,
+        &fx_gate,
+        latest_refresh(&state, RefreshTrigger::Manual),
+    )
+    .await;
+
+    let pool = db::testing::memory_pool().await;
+    let us = instrument(&pool, "TALLYUS", "NASDAQ", "USD").await;
+    set_conviction(&pool, us, "HIGH").await;
+    yahoo_listing(&pool, us, "TALLYUS", "USD").await;
+    unresolved_report_today(&pool, us).await;
+
+    let dates_gate = Gate::default();
+    let day_gate = Gate::on_call(2);
+    let calendar = reporting_calendar();
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&["USD"]))
+            .with_price_provider(
+                MarketDataProvider::Yahoo,
+                queued_prices(MarketDataProvider::Yahoo, &[("TALLYUS", "USD")]),
+            )
+            .with_earnings_calendar_provider(Gated::new(
+                calendar.clone(),
+                &[
+                    (Pass::CompanyFigures, dates_gate.clone()),
+                    (Pass::CompanyFigures, day_gate.clone()),
+                ],
+            )),
+    );
+    let (_, snapshots) = read_at_gates(&state, &[&dates_gate, &day_gate]).await;
+
+    assert_eq!(fx.calls()[0].base, "USD");
+    assert_eq!(calendar.calls(), ["TALLYUS"]);
+    assert_eq!(calendar.calendar_calls(), [day()]);
+    for (body, part) in [&fx_body, &snapshots[0], &snapshots[1]].into_iter().zip([
+        "report_currency_rates",
+        "report_dates",
+        "report_day_checks",
+    ]) {
+        let progress = step_progress(body, "company_figures");
+        assert_eq!(progress["part"]["id"], part, "part in {progress}");
+        assert_total(progress, 1);
+    }
+}
+
+async fn attempted_top_up_today(pool: &SqlitePool, mapping: i64) {
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(history_topups::begin(
+        &mut conn,
+        mapping,
+        day(),
+        day() - Duration::days(395),
+        day()
+    )
+    .await
+    .expect("record top-up attempt"));
+    history_topups::finish(&mut conn, mapping, day(), None, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "red: Null/0"]
+async fn history_step_counts_only_mappings_due_for_a_top_up() {
+    let pool = db::testing::memory_pool().await;
+    let attempted = held_instrument(&pool, "ATALLY.ST", "XSTO", "SEK").await;
+    let mapping = yahoo_listing(&pool, attempted, "ATALLY.ST", "SEK").await;
+    attempted_top_up_today(&pool, mapping).await;
+    let due = held_instrument(&pool, "BTALLY.ST", "XSTO", "SEK").await;
+    map_yahoo_symbol(&pool, due, "BTALLY.ST", true).await;
+
+    // The latest-price calls leave each listing with one close.
+    let yahoo = queued_prices(
+        MarketDataProvider::Yahoo,
+        &[
+            ("ATALLY.ST", "SEK"),
+            ("BTALLY.ST", "SEK"),
+            ("BTALLY.ST", "SEK"),
+            ("^OMXSPI", "SEK"),
+        ],
+    );
+    let gate = Gate::default();
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_price_provider(
+                MarketDataProvider::Yahoo,
+                Gated::new(yahoo.clone(), &[(Pass::PriceHistory, gate.clone())]),
+            ),
+    );
+    let body = snapshot_at_gate(
+        &state,
+        &gate,
+        latest_refresh(&state, RefreshTrigger::Manual),
+    )
+    .await;
+
+    let top_ups: Vec<_> = yahoo
+        .calls()
+        .into_iter()
+        .filter(|call| price_call_pass(call) == Pass::PriceHistory)
+        .map(|call| call.symbol)
+        .collect();
+    assert_eq!(top_ups, ["BTALLY.ST"]);
+    let progress = step_progress(&body, "price_history");
+    assert_total(progress, 1);
+    assert_eq!(progress["done"], 0);
+}
+
+#[tokio::test]
+#[ignore = "red: Null/0"]
+async fn market_index_step_counts_needed_indexes() {
+    let pool = db::testing::memory_pool().await;
+    for symbol in ["ATALLY.ST", "BTALLY.ST"] {
+        let id = held_instrument(&pool, symbol, "XSTO", "SEK").await;
+        map_yahoo_symbol(&pool, id, symbol, true).await;
+    }
+    let eur = held_instrument(&pool, "CTALLY.DE", "XSTO", "EUR").await;
+    yahoo_listing(&pool, eur, "CTALLY.DE", "EUR").await;
+    let yahoo = queued_prices(
+        MarketDataProvider::Yahoo,
+        &[
+            ("ATALLY.ST", "SEK"),
+            ("BTALLY.ST", "SEK"),
+            ("CTALLY.DE", "EUR"),
+            ("ATALLY.ST", "SEK"),
+            ("BTALLY.ST", "SEK"),
+            ("CTALLY.DE", "EUR"),
+            ("^OMXSPI", "SEK"),
+            ("^STOXX", "EUR"),
+        ],
+    );
+    let second = Gate::on_call(2);
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&["EUR"]))
+            .with_price_provider(
+                MarketDataProvider::Yahoo,
+                Gated::new(yahoo.clone(), &[(Pass::MarketIndexes, second.clone())]),
+            ),
+    );
+    let body = snapshot_at_gate(
+        &state,
+        &second,
+        latest_refresh(&state, RefreshTrigger::Manual),
+    )
+    .await;
+
+    let indexes: Vec<_> = yahoo
+        .calls()
+        .into_iter()
+        .filter(|call| price_call_pass(call) == Pass::MarketIndexes)
+        .map(|call| call.symbol)
+        .collect();
+    assert_eq!(indexes, ["^OMXSPI", "^STOXX"]);
+    let progress = step_progress(&body, "market_indexes");
+    assert_total(progress, 2);
+    assert_eq!(progress["done"], 1);
+}
+
+#[tokio::test]
+#[ignore = "red: total null"]
+async fn predicted_totals_match_the_calls_made() {
+    let pool = db::testing::memory_pool().await;
+    seed_search_cases(&pool).await;
+    let due = held_instrument(&pool, "TALLYUS", "NASDAQ", "USD").await;
+    yahoo_listing(&pool, due, "TALLYUS", "USD").await;
+    figures_link(&pool, due, Some("TALLYUS")).await;
+    unresolved_report_today(&pool, due).await;
+    let recent = held_instrument(&pool, "TALLYRECENT.ST", "XSTO", "SEK").await;
+    let mapping = yahoo_listing(&pool, recent, "TALLYRECENT.ST", "SEK").await;
+    map_nasdaq_symbol(&pool, recent, "TEST300", "EQUITIES", "SEK", true).await;
+    fetched_today(&pool, recent, "TALLYRECENT.ST", "GBP").await;
+    attempted_top_up_today(&pool, mapping).await;
+    let fund = watched_fund(&pool, "TALLYFUND.ST").await;
+    map_yahoo_symbol(&pool, fund, "TALLYFUND.ST", true).await;
+
+    let yahoo_search = empty_search(MarketDataProvider::Yahoo);
+    let nasdaq_search = empty_search(MarketDataProvider::NasdaqNordic);
+    let yahoo_price = queued_prices(
+        MarketDataProvider::Yahoo,
+        &[
+            ("TALLYUS", "USD"),
+            ("TALLYFUND.ST", "SEK"),
+            ("TALLYRECENT.ST", "SEK"),
+            ("TALLYUS", "USD"),
+            ("^OMXSPI", "SEK"),
+            ("^GSPC", "USD"),
+        ],
+    );
+    let nasdaq_price = queued_prices(MarketDataProvider::NasdaqNordic, &[("TEST300", "SEK")]);
+    let fx = queued_fx(&["USD", "GBP", "CAD"]);
+    let figures = figures_response("CAD");
+    let calendar = reporting_calendar();
+
+    let search_gate = Gate::default();
+    let price_gate = Gate::default();
+    let fx_gate = Gate::default();
+    let first_report_fx_gate = Gate::on_call(2);
+    let dates_gate = Gate::default();
+    let figures_gate = Gate::default();
+    let day_gate = Gate::on_call(2);
+    let second_report_fx_gate = Gate::on_call(3);
+    let history_gate = Gate::default();
+    let index_gate = Gate::default();
+    let registry = search_registry(
+        ProviderRegistry::new(),
+        &yahoo_search,
+        &nasdaq_search,
+        &search_gate,
+    )
+    .with_price_provider(
+        MarketDataProvider::Yahoo,
+        Gated::new(
+            yahoo_price.clone(),
+            &[
+                (Pass::Prices, price_gate.clone()),
+                (Pass::PriceHistory, history_gate.clone()),
+                (Pass::MarketIndexes, index_gate.clone()),
+            ],
+        ),
+    )
+    .with_price_provider(MarketDataProvider::NasdaqNordic, nasdaq_price.clone())
+    .with_fx_provider(Gated::new(
+        fx.clone(),
+        &[
+            (Pass::ExchangeRates, fx_gate.clone()),
+            (Pass::ExchangeRates, first_report_fx_gate.clone()),
+            (Pass::ExchangeRates, second_report_fx_gate.clone()),
+        ],
+    ))
+    .with_fundamentals_provider(Gated::new(
+        figures.clone(),
+        &[(Pass::CompanyFigures, figures_gate.clone())],
+    ))
+    .with_earnings_calendar_provider(Gated::new(
+        calendar.clone(),
+        &[
+            (Pass::CompanyFigures, dates_gate.clone()),
+            (Pass::CompanyFigures, day_gate.clone()),
+        ],
+    ));
+    let state = counting_state(pool, registry);
+    let (run, snapshots) = read_at_gates(
+        &state,
+        &[
+            &search_gate,
+            &price_gate,
+            &fx_gate,
+            &first_report_fx_gate,
+            &dates_gate,
+            &figures_gate,
+            &day_gate,
+            &second_report_fx_gate,
+            &history_gate,
+            &index_gate,
+        ],
+    )
+    .await;
+    assert_eq!(run.status, RefreshRunStatus::Succeeded, "{:?}", run.items);
+
+    let searched: BTreeSet<_> = yahoo_search
+        .calls()
+        .into_iter()
+        .chain(nasdaq_search.calls())
+        .map(|call| call.query)
+        .collect();
+    let price_calls = yahoo_price.calls();
+    let units_in = |pass| {
+        price_calls
+            .iter()
+            .filter(|call| price_call_pass(call) == pass)
+            .count()
+    };
+    let fx_calls = fx.calls();
+    assert_eq!(
+        fx_calls
+            .iter()
+            .map(|call| call.base.as_str())
+            .collect::<Vec<_>>(),
+        ["USD", "GBP", "CAD"]
+    );
+    let currencies = |base: &str| fx_calls.iter().filter(|call| call.base == base).count();
+    let fetched: BTreeSet<_> = figures
+        .calls()
+        .into_iter()
+        .chain(figures.listing_calls())
+        .map(|call| call.symbol)
+        .collect();
+
+    use RefreshStep::*;
+    use StepPart::*;
+    let work = [
+        (SymbolMatching, "symbol_matching", None, searched.len()),
+        (
+            Prices,
+            "prices",
+            None,
+            units_in(Pass::Prices) + nasdaq_price.calls().len(),
+        ),
+        (ExchangeRates, "exchange_rates", None, currencies("USD")),
+        (
+            CompanyFigures,
+            "company_figures",
+            Some((ReportCurrencyRates, "report_currency_rates")),
+            currencies("GBP"),
+        ),
+        (
+            CompanyFigures,
+            "company_figures",
+            Some((ReportDates, "report_dates")),
+            calendar.calls().len(),
+        ),
+        (
+            CompanyFigures,
+            "company_figures",
+            Some((Figures, "figures")),
+            fetched.len(),
+        ),
+        (
+            CompanyFigures,
+            "company_figures",
+            Some((ReportDayChecks, "report_day_checks")),
+            calendar.calendar_calls().len(),
+        ),
+        (
+            CompanyFigures,
+            "company_figures",
+            Some((ReportCurrencyRates, "report_currency_rates")),
+            currencies("CAD"),
+        ),
+        (
+            PriceHistory,
+            "price_history",
+            None,
+            units_in(Pass::PriceHistory),
+        ),
+        (
+            MarketIndexes,
+            "market_indexes",
+            None,
+            units_in(Pass::MarketIndexes),
+        ),
+    ];
+    let sizes: Vec<_> = work.iter().map(|(_, _, _, units)| *units).collect();
+    assert_eq!(
+        sizes,
+        [2, 4, 1, 1, 1, 1, 1, 1, 1, 2],
+        "recorded fixture work"
+    );
+
+    // Totals stay fixed for a visit. Read them at provider entry, since finish
+    // events currently carry only done. Match finish events in execution order
+    // so the two report-currency completions are checked independently.
+    let events = state.market_data.inner.progress.events();
+    let mut finishes = events.iter().filter(|event| event.run_id == run.run_id);
+    for ((step, id, part, units), body) in work.into_iter().zip(&snapshots) {
+        let progress = step_progress(body, id);
+        assert_total(progress, units);
+        if let Some((_, part_id)) = part {
+            assert_eq!(progress["part"]["id"], part_id);
+        }
+        let done = finishes
+            .find_map(|event| match event.kind {
+                ProgressEventKind::Finish {
+                    step: ended,
+                    part: ended_part,
+                    done,
+                    ..
+                } if ended == step && ended_part == part.map(|(kind, _)| kind) => Some(done),
+                _ => None,
+            })
+            .expect("finish event for the observed work");
+        assert_eq!(done, units, "final done for {id}, {part:?}");
+    }
+}
+
+async fn correct_yahoo_mapping(state: &AppState, id: i64, symbol: &str) {
+    let response = request_json(
+        state,
+        Request::put(format!("/api/instruments/{id}/provider-symbols/YAHOO"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"provider_symbol": symbol, "currency": "SEK"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response["provider_symbol"], symbol);
+}
+
+async fn assert_yahoo_mapping(state: &AppState, id: i64, symbol: &str) {
+    let mapping =
+        provider_symbols::find_by_instrument_provider(&state.pool, id, MarketDataProvider::Yahoo)
+            .await
+            .unwrap()
+            .expect("corrected mapping");
+    assert!(mapping.enabled);
+    assert_eq!(mapping.provider_symbol, symbol);
+}
+
+#[tokio::test]
+async fn a_manual_mapping_correction_during_a_refresh_survives() {
+    let pool = db::testing::memory_pool().await;
+    let a = held_instrument(&pool, "ATALLY.ST", "XSTO", "SEK").await;
+    let b = held_instrument(&pool, "BTALLY.ST", "XSTO", "SEK").await;
+    map_yahoo_symbol(&pool, a, "ATALLY.ST", true).await;
+    map_yahoo_symbol(&pool, b, "BOLD.ST", true).await;
+    let yahoo = queued_prices(
+        MarketDataProvider::Yahoo,
+        &[
+            ("ATALLY.ST", "SEK"),
+            ("BNEW.ST", "SEK"),
+            ("ATALLY.ST", "SEK"),
+            ("BNEW.ST", "SEK"),
+            ("^OMXSPI", "SEK"),
+        ],
+    );
+    let gate = Gate::default();
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_price_provider(
+                MarketDataProvider::Yahoo,
+                Gated::new(yahoo.clone(), &[(Pass::Prices, gate.clone())]),
+            ),
+    );
+    let mut run = std::pin::pin!(latest_refresh(&state, RefreshTrigger::Manual));
+    gate.wait_for(run.as_mut()).await;
+    correct_yahoo_mapping(&state, b, "BNEW.ST").await;
+    gate.release();
+    run.await;
+    let requested: Vec<_> = yahoo
+        .calls()
+        .into_iter()
+        .filter(|call| price_call_pass(call) == Pass::Prices)
+        .map(|call| call.symbol)
+        .collect();
+    assert_eq!(requested, ["ATALLY.ST", "BNEW.ST"]);
+    assert_yahoo_mapping(&state, b, "BNEW.ST").await;
+
+    let pool = db::testing::memory_pool().await;
+    instrument_with_isin(&pool, "ATALLY", "AVANZA", "SEK", "US0000000006").await;
+    // The local NASDAQ seed would overwrite the correction if B still looked
+    // unmapped when its turn came, after the earlier AVANZA search.
+    let b = instrument(&pool, "BTALLY", "NASDAQ", "SEK").await;
+    let search = empty_search(MarketDataProvider::Yahoo);
+    let gate = Gate::default();
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_symbol_search_provider(
+                MarketDataProvider::Yahoo,
+                Gated::new(search.clone(), &[(Pass::SymbolMatching, gate.clone())]),
+            ),
+    );
+    let mut run = std::pin::pin!(latest_refresh(&state, RefreshTrigger::Manual));
+    gate.wait_for(run.as_mut()).await;
+    correct_yahoo_mapping(&state, b, "BMANUAL.ST").await;
+    gate.release();
+    run.await;
+    assert_eq!(search.calls()[0].query, "US0000000006");
+    assert_yahoo_mapping(&state, b, "BMANUAL.ST").await;
+}
+
+#[tokio::test]
+async fn a_rate_limit_skips_every_later_figures_target_whatever_its_due_state() {
+    let pool = db::testing::memory_pool().await;
+    let a = watched_stock(&pool, "ATALLY.ST").await;
+    figures_link(&pool, a, Some("ATALLY.ST")).await;
+    let b = watched_stock(&pool, "BTALLY.ST").await;
+    fetched_today(&pool, b, "BTALLY.ST", "SEK").await;
+    let c = watched_fund(&pool, "CTALLY.ST").await;
+    let d = watched_stock(&pool, "DTALLY.ST").await;
+    figures_link(&pool, d, Some("DTALLY.ST")).await;
+
+    let figures = FakeFundamentalsProvider::new();
+    figures.push_response(Err(ProviderError::with_http_status(
+        "YAHOO",
+        429,
+        "fake limit",
+    )));
+    let state = counting_state(
+        pool,
+        ProviderRegistry::new()
+            .with_fx_provider(queued_fx(&[]))
+            .with_fundamentals_provider(figures.clone()),
+    );
+    let response = latest_refresh(&state, RefreshTrigger::Manual).await;
+    let outcomes: Vec<_> = response
+        .fundamentals
+        .items
+        .iter()
+        .map(|item| (item.instrument_id, item.status, item.reason.as_deref()))
+        .collect();
+    use FundamentalsItemStatus::{Failed, Skipped};
+    assert_eq!(
+        outcomes,
+        [
+            (a, Failed, Some("rate_limited")),
+            (b, Skipped, Some("skipped_rate_limited")),
+            (c, Skipped, Some("skipped_rate_limited")),
+            (d, Skipped, Some("skipped_rate_limited")),
+        ]
+    );
+    assert_eq!(figures.calls().len(), 1);
+    assert_eq!(figures.calls()[0].symbol, "ATALLY.ST");
 }
