@@ -216,7 +216,7 @@ export function RebalancePage() {
           <div>
             <p className="eyebrow">Portfolio</p>
             <h1>Rebalance preview</h1>
-            <p className="muted">
+            <p className="form-hint">
               This only calculates a suggestion. No orders are placed and no
               transactions are saved.
             </p>
@@ -227,38 +227,47 @@ export function RebalancePage() {
         </div>
 
         <div className="rebalance-controls">
-          <label className="form-field grow rebalance-amount-field">
-            <span>Amount (SEK)</span>
-            <input
-              className="filter-input rebalance-amount-input"
-              type="text"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="10000.50 or -5000"
-              value={state.amountInput}
-              onChange={(event) =>
-                dispatch({
-                  type: "amountInputChanged",
-                  amountInput: event.target.value,
-                })
-              }
-              onBlur={commitNow}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitNow();
-                }
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            className="button outline rebalance-apply-button"
-            onClick={commitNow}
-          >
-            Update preview
-          </button>
+          <div className="rebalance-amount">
+            <div className="rebalance-amount-row">
+              <label className="form-field rebalance-amount-field">
+                <span>Amount (SEK)</span>
+                <input
+                  className="rebalance-amount-input"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="10000.50 or -5000"
+                  aria-describedby="rebalance-amount-hint"
+                  value={state.amountInput}
+                  onChange={(event) =>
+                    dispatch({
+                      type: "amountInputChanged",
+                      amountInput: event.target.value,
+                    })
+                  }
+                  onBlur={commitNow}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitNow();
+                    }
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                className="button outline rebalance-update-button"
+                onClick={commitNow}
+              >
+                Update preview
+              </button>
+            </div>
+            <p id="rebalance-amount-hint" className="form-hint">
+              A plus amount is money to invest. A minus amount is money to take
+              out. With 0, the trades only move money between holdings.
+            </p>
+          </div>
 
           {viewModel.slider ? (
             <div className="rebalance-slider-block">
@@ -268,9 +277,11 @@ export function RebalancePage() {
                   <span className="status-chip compact">
                     {viewModel.slider.tradeCountLabel}
                   </span>
-                  <span className="status-chip compact">
-                    Coverage {viewModel.slider.coverageLabel ?? "--"}
-                  </span>
+                  {viewModel.slider.gapChangeLabel ? (
+                    <span className="status-chip compact">
+                      {viewModel.slider.gapChangeLabel}
+                    </span>
+                  ) : null}
                   <fieldset
                     className="segmented-control"
                     aria-label="Rebalance ranking"
@@ -438,6 +449,22 @@ export function RebalancePage() {
                   <p className="eyebrow">Projected balance</p>
                   <h2>Gap vs plan target</h2>
                 </div>
+                <ul className="rebalance-legend" aria-label="Balance bars">
+                  <li>
+                    <span
+                      className="rebalance-legend-swatch before"
+                      aria-hidden="true"
+                    />
+                    Before
+                  </li>
+                  <li>
+                    <span
+                      className="rebalance-legend-swatch"
+                      aria-hidden="true"
+                    />
+                    After
+                  </li>
+                </ul>
                 {viewModel.balanceTotalLabel ? (
                   <span className="status-chip compact">
                     Total gap {viewModel.balanceTotalLabel}

@@ -637,15 +637,58 @@ table {
   border-bottom: 1px solid var(--hairline);
 }
 
-.rebalance-apply-button {
-  align-self: flex-end;
+.rebalance-amount-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
 }
 
 .rebalance-amount-field {
-  min-width: min(100%, 360px);
+  flex: 0 1 360px;
+}
+
+.rebalance-update-button {
+  flex: none;
+  min-height: 36px;
+}
+
+.rebalance-amount {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.rebalance-legend {
+  display: flex;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  list-style: none;
+}
+
+.rebalance-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Neutral, because the bars themselves are green or red by side. */
+.rebalance-legend-swatch {
+  width: 16px;
+  height: 8px;
+  border: 1px solid var(--text-secondary);
+  background: var(--text-secondary);
+}
+
+.rebalance-legend-swatch.before {
+  background: transparent;
 }
 
 .rebalance-amount-input {
+  width: 100%;
+  min-width: 0;
   font-family: var(--font-mono);
   text-align: right;
   font-variant-numeric: tabular-nums;

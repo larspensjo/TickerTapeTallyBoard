@@ -193,10 +193,6 @@ amount paid; the others were not checked against real data.
 Suggestions, not decisions. Items overtaken by later decisions are left out. Where a change
 departs from `docs/VisualDesign.DarkTheme.md`, update the guide with it.
 
-- **Rebalance layout.** Put the amount and "Update preview" on one row with the signs
-  explained below; show requested against projected; replace "Coverage" with "Total gap
-  reduced/increased by …" beside the gap; label the outlined and filled bars Before and
-  After.
 - **Holdings conviction edits.** Keep the toolbar quiet until something is edited, then show
   the number unsaved and how many a filter hides (Apply includes hidden rows), with Review,
   Discard and Save. Say that targets update after saving.

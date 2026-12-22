@@ -11,6 +11,7 @@ import {
   buildRebalanceBalanceRows,
   buildRebalancePageViewModel,
   rankByOptions,
+  rebalanceGapChangeLabel,
   rebalanceTradeCountLabel,
   rebalanceUnavailableMessage,
   selectRebalanceRung,
@@ -217,7 +218,7 @@ describe("rebalanceViewModel", () => {
       value: 2,
       max: 2,
       tradeCountLabel: "2 proposed of 3 selected",
-      coverageLabel: "82.50%",
+      gapChangeLabel: "Total gap reduced by 82.50%",
     });
     expect(vm.tradeRows).toHaveLength(2);
     expect(vm.tradeRows[0]).toMatchObject({
@@ -304,6 +305,16 @@ describe("rebalanceViewModel", () => {
 
     expect(vm.selectedRungFreshness).toBe("minor_stale_5_days");
     expect(vm.warningBanner).toBeNull();
+  });
+
+  it.each([
+    ["82.50", "Total gap reduced by 82.50%"],
+    ["-12.30", "Total gap increased by 12.30%"],
+    ["0.00", "Total gap unchanged"],
+    ["-0.00", "Total gap unchanged"],
+    [null, null],
+  ])("describes a gap change of %s in words", (percent, expected) => {
+    expect(rebalanceGapChangeLabel(percent)).toBe(expected);
   });
 
   it("maps unavailable and empty-rung edge states explicitly", () => {

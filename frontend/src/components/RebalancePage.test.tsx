@@ -153,6 +153,24 @@ describe("RebalancePage", () => {
     expect(screen.getByText(/projected net/i)).toBeTruthy();
   });
 
+  it("explains the amount signs, the gap change and the two bars", async () => {
+    renderPage();
+
+    const amount = screen.getByRole("textbox", { name: "Amount (SEK)" });
+    const hint = document.getElementById(
+      amount.getAttribute("aria-describedby") ?? "",
+    );
+    expect(hint?.textContent).toMatch(/plus.*invest.*minus.*take out/i);
+    expect(await screen.findByText("Total gap reduced by 88.00%")).toBeTruthy();
+    expect(screen.queryByText(/coverage/i)).toBeNull();
+    const legend = screen.getByRole("list", { name: "Balance bars" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Before", "After"]);
+  });
+
   it("shows a warning banner when the selected rung includes warning-stale trades", async () => {
     renderPage();
 

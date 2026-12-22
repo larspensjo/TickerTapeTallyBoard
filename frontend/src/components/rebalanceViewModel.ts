@@ -76,7 +76,7 @@ export interface RebalanceSliderViewModel {
   value: number;
   max: number;
   tradeCountLabel: string;
-  coverageLabel: string | null;
+  gapChangeLabel: string | null;
 }
 
 export interface RebalanceWarningBannerViewModel {
@@ -159,6 +159,23 @@ export function rebalanceTradeCountLabel(
   }
 
   return `${formatGroupedNumber(effectiveTradeCount)} proposed of ${selectedLabel}`;
+}
+
+/** Coverage is the share of the total gap the trades remove; negative when it grows. */
+export function rebalanceGapChangeLabel(
+  coveragePercent: string | null,
+): string | null {
+  const percent =
+    coveragePercent === null ? null : parseFiniteNumber(coveragePercent);
+  if (coveragePercent === null || percent === null) {
+    return null;
+  }
+  if (percent === 0) {
+    return "Total gap unchanged";
+  }
+
+  const size = formatGroupedNumber(coveragePercent.replace(/^[+-]/, ""));
+  return `Total gap ${percent > 0 ? "reduced" : "increased"} by ${size}%`;
 }
 
 export function selectRebalanceRung(
@@ -344,8 +361,7 @@ function buildAvailableViewModel(
       value: position,
       max: response.plan.rungs.length,
       tradeCountLabel,
-      coverageLabel:
-        rung.coverage_percent === null ? null : `${rung.coverage_percent}%`,
+      gapChangeLabel: rebalanceGapChangeLabel(rung.coverage_percent),
     },
     warningBanner,
     tradeRowsMessage:
