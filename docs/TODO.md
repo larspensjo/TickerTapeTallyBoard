@@ -149,12 +149,12 @@ Listed only. Not approved and not designed.
   422 headline is the first error: a first import lists currency conflicts after
   position errors, a refresh before them. Every error is still listed; merging
   them in row order would make the headline consistent.
-- **The US Nasdaq service accepts requests but never answers.** Found 2026-12-22: the
-  connection and TLS succeed, then no response comes, for the app, curl and headless
-  Chrome alike, and also for www.nasdaq.com. Intermittent from about 2026-12-09, total in
-  later runs. A refresh now stops after the first unanswered request, but US report dates
-  fall back to the app's estimate until it answers. If it stays silent, another source is
-  needed. Do not disguise the app as a browser.
+- **The US Nasdaq service does not answer the app.** Found 2026-12-22: requests from the
+  app, curl and headless Chrome connect but get no response, while an ordinary browser on
+  the same connection is answered at once, so automated clients are probably filtered.
+  Accepted: a refresh stops after the first unanswered request and US report dates fall
+  back to the app's estimate. Decided: the app never poses as a browser. Announced dates
+  would need another source.
 - **One stock's Nasdaq report date cannot be read.** Its report text has something other
   than a date where the date belongs (`input contains invalid characters`), so the lookup
   fails daily. Needs a captured answer once the service responds again.

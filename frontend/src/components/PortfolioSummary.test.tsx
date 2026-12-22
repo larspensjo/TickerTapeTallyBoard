@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GainsRow } from "../api/types";
+import type { GainsRow, GainsSummary } from "../api/types";
 import { PortfolioSummary } from "./PortfolioSummary";
 import type { PriceRefreshStatus } from "./priceRefreshViewModel";
 
@@ -80,4 +81,36 @@ describe("PortfolioSummary price feedback", () => {
       expect(screen.getByText(label)).toBeTruthy();
     },
   );
+});
+
+describe("PortfolioSummary total value", () => {
+  function renderTotal(excluded_rows: number) {
+    render(
+      <MemoryRouter>
+        <PortfolioSummary
+          summary={
+            {
+              market_value_base: { status: "available", value: "1000.00" },
+              excluded_rows,
+            } as GainsSummary
+          }
+          rows={freshRows}
+          isCheckingPrices={false}
+          refreshStatus={{ running: false, warning: null }}
+        />
+      </MemoryRouter>,
+    );
+  }
+
+  it("links to the holdings when some are not included", () => {
+    renderTotal(2);
+    expect(
+      screen.getByRole("link", { name: "2 holdings not included" }),
+    ).toHaveAttribute("href", "/holdings");
+  });
+
+  it("shows no notice for a complete total", () => {
+    renderTotal(0);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
 });

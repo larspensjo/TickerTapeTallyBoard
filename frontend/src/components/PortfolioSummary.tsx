@@ -1,6 +1,8 @@
+import { Link } from "react-router-dom";
 import type { GainsRow, GainsSummary } from "../api/types";
 import type { PriceRefreshStatus } from "./priceRefreshViewModel";
 import { RefreshProgressTile } from "./RefreshProgress";
+import { totalValueGap } from "./totalValueGapViewModel";
 import {
   freshnessLabel,
   freshnessTone,
@@ -29,6 +31,7 @@ export function PortfolioSummary({
   refreshStatus: PriceRefreshStatus;
 }) {
   const priceFreshness = portfolioPriceFreshness(rows);
+  const gap = totalValueGap(summary, rows);
 
   return (
     <section
@@ -36,7 +39,14 @@ export function PortfolioSummary({
       aria-label="Portfolio summary"
     >
       <div className="metric-tile">
-        <span className="metric-tile-label">Total value</span>
+        <span className="metric-tile-header">
+          <span className="metric-tile-label">Total value</span>
+          {gap ? (
+            <Link className="total-value-gap" to={gap.href} title={gap.detail}>
+              {gap.text}
+            </Link>
+          ) : null}
+        </span>
         <span className="metric-tile-value">
           <SummaryAvailabilityValue
             value={summary?.market_value_base}

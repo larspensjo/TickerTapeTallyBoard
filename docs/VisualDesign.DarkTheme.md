@@ -166,7 +166,10 @@ the step ("Step 2 of 6") at the right of its label row in `--text-secondary`, an
 the current work with its count ("Prices 12 of 40") in the warning chip, with an
 ellipsis when long and the full line on hover. The tile keeps its size. The Import
 page has no summary band and shows the full line to the left of its backfill
-button. The cluster is reserved for future Undo/History controls. The summary band
+button. When holdings are left
+out of the total, the Total value tile links "1 holding not included" in `--warning`
+at the right of its label row, wrapping below the label in a narrow tile; hover names
+them and why. The cluster is reserved for future Undo/History controls. The summary band
 beneath belongs to the portfolio tabs only, showing portfolio value in Number-lg
 and today-change in `--up`/`--down`. "Add transaction" is a secondary button in
 the Transactions panel header.

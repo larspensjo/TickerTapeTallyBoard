@@ -2121,9 +2121,16 @@ th.number-head .sort-button {
 
 .metric-tile-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.total-value-gap {
+  color: var(--warning);
+  font-size: 0.6875rem;
+  font-weight: 600;
 }
 
 .metric-tile-value {
