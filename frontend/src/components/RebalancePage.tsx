@@ -215,7 +215,11 @@ export function RebalancePage() {
         <div className="panel-header">
           <div>
             <p className="eyebrow">Portfolio</p>
-            <h1>Rebalance</h1>
+            <h1>Rebalance preview</h1>
+            <p className="muted">
+              This only calculates a suggestion. No orders are placed and no
+              transactions are saved.
+            </p>
           </div>
           {viewModel.isRefreshing && viewModel.status === "available" ? (
             <span className="status-chip compact">Updating...</span>
@@ -253,13 +257,13 @@ export function RebalancePage() {
             className="button outline rebalance-apply-button"
             onClick={commitNow}
           >
-            Apply
+            Update preview
           </button>
 
           {viewModel.slider ? (
             <div className="rebalance-slider-block">
               <div className="rebalance-slider-header">
-                <span className="conviction-field-label">Trades</span>
+                <span className="conviction-field-label">Proposed trades</span>
                 <div className="rebalance-slider-meta">
                   <span className="status-chip compact">
                     {viewModel.slider.tradeCountLabel}
@@ -335,7 +339,7 @@ export function RebalancePage() {
               </strong>
             </span>
             <span>
-              Achieved net{" "}
+              Projected net{" "}
               <strong className="number">
                 {viewModel.summary.achievedNetLabel}
               </strong>
@@ -380,7 +384,7 @@ export function RebalancePage() {
           <>
             {viewModel.tradeRows.length > 0 ? (
               <div className="table-wrap rebalance-table">
-                <table aria-label="Rebalance trades">
+                <table aria-label="Proposed trades">
                   <thead>
                     <tr>
                       <th>Instrument</th>
@@ -431,7 +435,7 @@ export function RebalancePage() {
             <div className="rebalance-balance">
               <div className="panel-header compact">
                 <div>
-                  <p className="eyebrow">Resulting balance</p>
+                  <p className="eyebrow">Projected balance</p>
                   <h2>Gap vs plan target</h2>
                 </div>
                 {viewModel.balanceTotalLabel ? (
@@ -441,7 +445,7 @@ export function RebalancePage() {
                 ) : null}
               </div>
               <div className="table-wrap">
-                <table aria-label="Post-trade balance">
+                <table aria-label="Projected balance">
                   <thead>
                     <tr>
                       <th>Instrument</th>

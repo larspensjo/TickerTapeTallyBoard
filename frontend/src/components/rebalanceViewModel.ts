@@ -158,7 +158,7 @@ export function rebalanceTradeCountLabel(
     return selectedLabel;
   }
 
-  return `${formatGroupedNumber(effectiveTradeCount)} executed of ${selectedLabel}`;
+  return `${formatGroupedNumber(effectiveTradeCount)} proposed of ${selectedLabel}`;
 }
 
 export function selectRebalanceRung(
@@ -327,7 +327,7 @@ function buildAvailableViewModel(
       ? {
           label: freshnessLabel(selectedRungFreshness),
           message:
-            "Selected rung includes warning-stale trades. Verify these broker orders before placing.",
+            "Selected rung includes warning-stale trades. Check these prices before placing any orders with your broker.",
         }
       : null;
 

@@ -138,6 +138,21 @@ afterEach(() => {
 });
 
 describe("RebalancePage", () => {
+  it("presents itself as a preview that places no orders", async () => {
+    renderPage();
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Rebalance preview" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/no orders are placed and no transactions are saved/i),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update preview" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    expect(await screen.findByText("Proposed trades")).toBeTruthy();
+    expect(screen.getByText(/projected net/i)).toBeTruthy();
+  });
+
   it("shows a warning banner when the selected rung includes warning-stale trades", async () => {
     renderPage();
 
@@ -164,7 +179,7 @@ describe("RebalancePage", () => {
     fireEvent.blur(screen.getByRole("textbox", { name: /amount/i }));
 
     const table = await screen.findByRole("table", {
-      name: /post-trade balance/i,
+      name: /projected balance/i,
     });
     expect(within(table).getByText("AAA")).toBeTruthy();
     expect(screen.queryByText("STO")).toBeNull();

@@ -216,7 +216,7 @@ describe("rebalanceViewModel", () => {
     expect(vm.slider).toEqual({
       value: 2,
       max: 2,
-      tradeCountLabel: "2 executed of 3 selected",
+      tradeCountLabel: "2 proposed of 3 selected",
       coverageLabel: "82.50%",
     });
     expect(vm.tradeRows).toHaveLength(2);
@@ -307,7 +307,7 @@ describe("rebalanceViewModel", () => {
   });
 
   it("maps unavailable and empty-rung edge states explicitly", () => {
-    expect(rebalanceTradeCountLabel(3, 2)).toBe("2 executed of 3 selected");
+    expect(rebalanceTradeCountLabel(3, 2)).toBe("2 proposed of 3 selected");
     expect(rebalanceTradeCountLabel(2, 2)).toBe("2 selected");
     expect(rebalanceUnavailableMessage(["empty_pool"])).toContain(
       "No eligible holdings",
