@@ -173,7 +173,7 @@ describe("App refresh actions", () => {
     await openRoute("/", "Dashboard content");
     const button = screen.getByRole("button", { name: "Refresh prices" });
     expect(button).toBeDisabled();
-    expect(screen.getByText("Refreshing")).toBeTruthy();
+    expect(screen.getByText("Refreshing…")).toBeTruthy();
     fireEvent.click(button);
     expect(refresh).not.toHaveBeenCalled();
   });

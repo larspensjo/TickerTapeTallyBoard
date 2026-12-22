@@ -51,6 +51,7 @@ import {
   showUndo,
 } from "./importPreviewViewModel";
 import { backfillOutcome } from "./priceRefreshViewModel";
+import { RefreshProgressText } from "./RefreshProgress";
 import { formatGroupedNumber } from "./valuationDisplay";
 
 export type Phase =
@@ -1213,6 +1214,7 @@ function BackfillPanel({
           today. Normally only needed once, after setting up your portfolio.
         </p>
         <div className="form-actions">
+          <RefreshProgressText />
           <button
             type="button"
             className="button secondary"

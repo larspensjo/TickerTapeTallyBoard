@@ -1,6 +1,5 @@
 import { RefreshCw, TriangleAlert } from "lucide-react";
 import type { PriceRefreshController } from "./usePriceRefresh";
-import { useRefreshProgressLine } from "./useRefreshProgressLine";
 
 export function AppBarActions({
   canMutate,
@@ -9,7 +8,6 @@ export function AppBarActions({
   canMutate: boolean;
   priceRefresh: PriceRefreshController;
 }) {
-  const progressLine = useRefreshProgressLine();
   if (!canMutate) return null;
 
   const { status, refresh } = priceRefresh;
@@ -20,21 +18,6 @@ export function AppBarActions({
   return (
     // biome-ignore lint/a11y/useSemanticElements: App actions are a labelled control group, not form fields.
     <div className="app-bar-actions" role="group" aria-label="App actions">
-      {progressLine ? (
-        <span
-          className="refresh-progress"
-          role="progressbar"
-          aria-label="Refresh progress"
-          aria-valuetext={progressLine.text}
-        >
-          <span className="refresh-progress-full" aria-hidden="true">
-            {progressLine.text}
-          </span>
-          <span className="refresh-progress-short" aria-hidden="true">
-            {progressLine.shortText}
-          </span>
-        </span>
-      ) : null}
       {status.warning ? (
         <span
           className="price-refresh-warning"

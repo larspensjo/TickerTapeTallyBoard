@@ -35,6 +35,19 @@ export function priceRefreshStatus({
   };
 }
 
+export interface RefreshProgressLine {
+  /** Everything in one line. */
+  text: string;
+  /** The position among the steps, when a step is running. */
+  stepText: string | null;
+  /** What is being done now, with its count when known. */
+  workText: string;
+}
+
+function stageLine(text: string): RefreshProgressLine {
+  return { text, stepText: null, workText: text };
+}
+
 export function refreshProgressLine({
   serverRefreshing,
   requestInFlight,
@@ -43,10 +56,10 @@ export function refreshProgressLine({
   serverRefreshing: boolean;
   requestInFlight: boolean;
   progress: RefreshProgress | null | undefined;
-}): { text: string; shortText: string } | null {
+}): RefreshProgressLine | null {
   if (!serverRefreshing && !requestInFlight) return null;
 
-  const refreshing = { text: "Refreshing…", shortText: "Refreshing…" };
+  const refreshing = stageLine("Refreshing…");
   if (!progress) return refreshing;
 
   const { steps, step_index: stepIndex, part, done, total } = progress;
@@ -62,10 +75,10 @@ export function refreshProgressLine({
   }
 
   if (progress.stage === "starting") {
-    return { text: "Starting…", shortText: "Starting…" };
+    return stageLine("Starting…");
   }
   if (progress.stage === "finishing") {
-    return { text: "Finishing…", shortText: "Finishing…" };
+    return stageLine("Finishing…");
   }
   if (progress.stage !== "step" || stepIndex === null) return refreshing;
 
@@ -74,10 +87,14 @@ export function refreshProgressLine({
   const label = part === null ? step.label : part.label;
   if (!label) return refreshing;
 
-  const shortText = total === null ? label : `${label} ${done} of ${total}`;
+  const stepText = `Step ${stepIndex + 1} of ${steps.length}`;
+  const workText = total === null ? label : `${label} ${done} of ${total}`;
   const published = progress.prices_published ? "Prices updated · " : "";
-  const text = `Step ${stepIndex + 1} of ${steps.length} · ${published}${shortText}`;
-  return { text, shortText };
+  return {
+    text: `${stepText} · ${published}${workText}`,
+    stepText,
+    workText,
+  };
 }
 
 export function backfillOutcome(result: RefreshPricesResult): {

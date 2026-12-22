@@ -22,6 +22,10 @@ import {
 } from "../test/importPreview";
 import { ImportView } from "./ImportView";
 
+vi.mock("./useRefreshProgressLine", () => ({
+  useRefreshProgressLine: () => null,
+}));
+
 const fetchImport = vi.fn<typeof fetch>();
 
 beforeEach(() => {

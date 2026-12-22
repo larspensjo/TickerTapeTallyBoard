@@ -1,6 +1,6 @@
-import { RefreshCw } from "lucide-react";
 import type { GainsRow, GainsSummary } from "../api/types";
 import type { PriceRefreshStatus } from "./priceRefreshViewModel";
+import { RefreshProgressTile } from "./RefreshProgress";
 import {
   freshnessLabel,
   freshnessTone,
@@ -76,15 +76,12 @@ export function PortfolioSummary({
         </span>
       </div>
       <div className="metric-tile freshness-tile">
-        <span className="metric-tile-label">Prices</span>
-        <span className="metric-tile-value freshness-value">
-          {refreshStatus.running ? (
-            <span className="status-chip warning">
-              <RefreshCw aria-hidden="true" className="spin" size={12} />
-              Refreshing
-            </span>
-          ) : (
-            <>
+        {refreshStatus.running ? (
+          <RefreshProgressTile />
+        ) : (
+          <>
+            <span className="metric-tile-label">Prices</span>
+            <span className="metric-tile-value freshness-value">
               {refreshStatus.warning ? (
                 <span
                   className="status-chip warning"
@@ -108,9 +105,9 @@ export function PortfolioSummary({
               ) : (
                 <span className="status-chip">No data</span>
               )}
-            </>
-          )}
-        </span>
+            </span>
+          </>
+        )}
       </div>
     </section>
   );

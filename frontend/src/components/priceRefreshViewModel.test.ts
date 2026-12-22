@@ -80,8 +80,15 @@ it("refreshProgressLine covers every stage", () => {
   expect(line(withoutDone as RefreshProgress)?.text).toBe("Refreshing…");
 });
 
-it("refreshProgressLine shortens without the step prefix", () => {
-  expect(line(pricesProgress)?.shortText).toBe("Prices 12 of 40");
+it("refreshProgressLine splits the step from the work", () => {
+  expect(line(pricesProgress)).toMatchObject({
+    stepText: "Step 2 of 6",
+    workText: "Prices 12 of 40",
+  });
+  expect(line(null)).toMatchObject({
+    stepText: null,
+    workText: "Refreshing…",
+  });
   expect(
     line({
       ...pricesProgress,
@@ -90,7 +97,7 @@ it("refreshProgressLine shortens without the step prefix", () => {
       done: 3,
       total: 12,
       prices_published: true,
-    })?.shortText,
+    })?.workText,
   ).toBe("Company figures 3 of 12");
 });
 

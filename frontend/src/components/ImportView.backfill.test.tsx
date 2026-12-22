@@ -8,8 +8,12 @@ import { refreshResult } from "../test/priceRefresh";
 import { ImportView } from "./ImportView";
 
 const useRefreshPrices = vi.fn();
+const useRefreshProgressLine = vi.fn();
 const mutate = vi.fn();
 
+vi.mock("./useRefreshProgressLine", () => ({
+  useRefreshProgressLine: () => useRefreshProgressLine(),
+}));
 vi.mock("../api/queries", () => ({
   usePreviewImport: () => ({ isPending: false }),
   useCommitImport: () => ({ isPending: false }),
@@ -41,6 +45,24 @@ function renderImport(priceRefreshRunning = false) {
 }
 
 describe("ImportView Backfill", () => {
+  it("shows the refresh progress beside the button", () => {
+    useRefreshProgressLine.mockReturnValueOnce({
+      text: "Step 2 of 3 · Prices 5 of 9",
+      stepText: "Step 2 of 3",
+      workText: "Prices 5 of 9",
+    });
+    renderImport(true);
+    const button = screen.getByRole("button", {
+      name: "Backfill full price history",
+    });
+    const progress = screen.getByRole("progressbar", {
+      name: "Refresh progress",
+    });
+    expect(progress).toHaveTextContent("Step 2 of 3 · Prices 5 of 9");
+    // Before the button in the right-aligned row, so the button never moves.
+    expect(progress.nextElementSibling).toBe(button);
+  });
+
   it("disables Backfill and explains when another refresh is running", () => {
     renderImport(true);
     const button = screen.getByRole("button", {

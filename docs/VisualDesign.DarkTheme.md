@@ -159,13 +159,14 @@ The board's defining surface. Holdings and transactions share one table system.
 **App bar** — ~56px, `--canvas` floor, bottom `--hairline`. Brand wordmark with a
 9px accent dot left; nav items (13/500) with active item marked by a 2px
 `--accent` bottom indicator; right side: an app-wide actions cluster with a compact outline
-"Refresh" button and icon, plus a warning indicator beside it. During a refresh,
-a single 12px `--text-secondary` progress line with tabular numerals sits to the
-left of the warning and button. It shows the current step and any known count,
-with an ellipsis when space is tight. On desktop the wordmark and navigation
-keep their full width and the progress line uses the remaining space. At ≤900px
-the short form keeps the label and count, and the cluster stays on the navigation
-row. The cluster is reserved for future Undo/History controls. The summary band
+"Refresh" button and icon, plus a warning indicator beside it. The cluster holds no
+changing text, so the navigation never moves; it stays on the navigation row at
+≤900px. During a refresh the summary band's Prices tile shows the progress:
+the step ("Step 2 of 6") at the right of its label row in `--text-secondary`, and
+the current work with its count ("Prices 12 of 40") in the warning chip, with an
+ellipsis when long and the full line on hover. The tile keeps its size. The Import
+page has no summary band and shows the full line to the left of its backfill
+button. The cluster is reserved for future Undo/History controls. The summary band
 beneath belongs to the portfolio tabs only, showing portfolio value in Number-lg
 and today-change in `--up`/`--down`. "Add transaction" is a secondary button in
 the Transactions panel header.

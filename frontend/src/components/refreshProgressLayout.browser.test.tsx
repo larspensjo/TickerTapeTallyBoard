@@ -8,9 +8,13 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import type { GainsRow } from "../api/types";
 import { AppBar } from "./AppBar";
 import { appModeViewModel } from "./appModeViewModel";
+import { PortfolioSummary } from "./PortfolioSummary";
 import { usePriceRefresh } from "./usePriceRefresh";
+
+const freshRows = [{ latest_price: { freshness: "fresh" } }] as GainsRow[];
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -22,22 +26,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function Header() {
+function Page() {
   const priceRefresh = usePriceRefresh();
   return (
-    <AppBar
-      appMode={appModeViewModel("development")}
-      priceRefresh={priceRefresh}
-    />
+    <>
+      <AppBar
+        appMode={appModeViewModel("development")}
+        priceRefresh={priceRefresh}
+      />
+      <main className="workspace">
+        <PortfolioSummary
+          summary={undefined}
+          rows={freshRows}
+          isCheckingPrices={false}
+          refreshStatus={priceRefresh.status}
+        />
+      </main>
+    </>
   );
 }
 
-function verticalCentre(bounds: DOMRect) {
-  return bounds.top + bounds.height / 2;
+function box(element: Element) {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return { left, top, width, height };
 }
 
 it.each([1280, 1150, 1000, 901, 900, 375])(
-  "keeps refresh progress on the navigation row without page overflow at %spx",
+  "moves nothing when refresh progress appears at %spx",
   async (width) => {
     await page.viewport(width, 900);
     let refreshing = false;
@@ -77,73 +92,43 @@ it.each([1280, 1150, 1000, 901, 900, 375])(
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <Header />
+          <Page />
         </MemoryRouter>
       </QueryClientProvider>,
     );
 
     await client.refetchQueries({ queryKey: ["data-version"] });
     await document.fonts.ready;
-    const header = screen.getByRole("banner");
-    const actions = screen.getByRole("group", { name: "App actions" });
-    const navigation = screen.getByRole("navigation", { name: "Primary" });
-    const home = screen.getByRole("link", {
-      name: "TickerTapeTallyBoard home",
-    });
-    const idleNavHeight = navigation.getBoundingClientRect().height;
+    await screen.findByText("Fresh");
+    const fixed = [
+      ...screen.getAllByRole("link"),
+      screen.getByRole("button", { name: "Refresh prices" }),
+      ...document.querySelectorAll(".metric-tile"),
+    ];
+    expect(fixed.length).toBeGreaterThan(8);
+    const idle = fixed.map(box);
 
     refreshing = true;
     await client.invalidateQueries({ queryKey: ["data-version"] });
     const progress = await screen.findByRole("progressbar", {
       name: "Refresh progress",
     });
+    const step = await screen.findByText("Step 4 of 6");
     await document.fonts.ready;
-    const actionsBounds = actions.getBoundingClientRect();
-    const navBounds = navigation.getBoundingClientRect();
-    const actionsCentre = verticalCentre(actionsBounds);
-    const short = within(progress).getByText(
-      "Report-currency rates 1234 of 9876",
-    );
-    const full = within(progress).getByText(
-      "Step 4 of 6 · Prices updated · Report-currency rates 1234 of 9876",
-    );
 
-    if (width > 900) {
-      const wordmark = within(home).getByText("TickerTapeTallyBoard");
-      expect(wordmark.clientWidth).toBeGreaterThanOrEqual(wordmark.scrollWidth);
-      expect(navBounds.height).toBe(idleNavHeight);
-      const rightPadding = Number.parseFloat(
-        getComputedStyle(header).paddingRight,
+    expect(fixed.map(box)).toEqual(idle);
+    const tile = progress.closest(".metric-tile");
+    if (!tile) throw new Error("Progress is outside the Prices tile");
+    for (const element of [progress, step]) {
+      expect(element).toBeVisible();
+      expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(
+        tile.getBoundingClientRect().right,
       );
-      expect(
-        Math.abs(actionsCentre - verticalCentre(navBounds)),
-      ).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs(
-          header.getBoundingClientRect().right -
-            rightPadding -
-            actionsBounds.right,
-        ),
-      ).toBeLessThanOrEqual(1);
-      // The group's column may be narrower than its content, so check the
-      // button itself stays inside the header's content edge.
-      const refreshButton = within(actions).getByRole("button", {
-        name: "Refresh prices",
-      });
-      expect(refreshButton.getBoundingClientRect().right).toBeLessThanOrEqual(
-        header.getBoundingClientRect().right - rightPadding + 1,
-      );
-      expect(full).toBeVisible();
-      expect(short).not.toBeVisible();
-    } else {
-      expect(actionsCentre).toBeGreaterThanOrEqual(navBounds.top);
-      expect(actionsCentre).toBeLessThanOrEqual(navBounds.bottom);
-      expect(navBounds.top).toBeGreaterThan(
-        home.getBoundingClientRect().bottom,
-      );
-      expect(short).toBeVisible();
-      expect(full).not.toBeVisible();
     }
+    expect(
+      within(progress).getByText("Report-currency rates 1234 of 9876")
+        .clientWidth,
+    ).toBeGreaterThan(60);
 
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
       document.documentElement.clientWidth,

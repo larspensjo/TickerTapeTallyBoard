@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GainsRow } from "../api/types";
 import { PortfolioSummary } from "./PortfolioSummary";
 import type { PriceRefreshStatus } from "./priceRefreshViewModel";
+
+vi.mock("./useRefreshProgressLine", () => ({
+  useRefreshProgressLine: () => null,
+}));
 
 const warning: PriceRefreshStatus["warning"] = {
   kind: "request_failed",
@@ -30,7 +34,7 @@ describe("PortfolioSummary price feedback", () => {
       "Server unavailable",
     );
     expect(screen.getByText("Fresh")).toBeTruthy();
-    expect(screen.queryByText("Refreshing")).toBeNull();
+    expect(screen.queryByText("Refreshing…")).toBeNull();
   });
 
   it("shows only Refreshing while running, then restores warning and freshness", () => {
@@ -42,7 +46,7 @@ describe("PortfolioSummary price feedback", () => {
         refreshStatus={{ running: true, warning }}
       />,
     );
-    expect(screen.getByText("Refreshing")).toBeTruthy();
+    expect(screen.getByText("Refreshing…")).toBeTruthy();
     expect(screen.queryByText("Refresh failed")).toBeNull();
     expect(screen.queryByText("Fresh")).toBeNull();
     expect(screen.queryByText("Checking")).toBeNull();
