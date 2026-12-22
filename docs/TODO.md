@@ -201,8 +201,6 @@ departs from `docs/VisualDesign.DarkTheme.md`, update the guide with it.
 - **Holdings conviction edits.** Keep the toolbar quiet until something is edited, then show
   the number unsaved and how many a filter hides (Apply includes hidden rows), with Review,
   Discard and Save. Say that targets update after saving.
-- **Holdings weight footer.** It adds row weights already rounded to one decimal, so a
-  complete portfolio can show slightly off 100%. Sum first, round once.
 - **Opportunities.** "Already at target" covers two states; show "Within target band" or
   "Above target". Label the bar direction once. Lead with the reason that distinguishes the
   row, say "Price checks only" where that is so, make the chevron a visible "Show checks",

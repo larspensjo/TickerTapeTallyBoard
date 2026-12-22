@@ -4,7 +4,7 @@ import type { AvailabilityValue } from "../api/types";
 
 type ValueTone = "plain" | "signed";
 
-export function unavailableValue(reason: string): AvailabilityValue<string> {
+export function unavailableValue(reason: string): AvailabilityValue<never> {
   return { status: "unavailable", reasons: [reason] };
 }
 

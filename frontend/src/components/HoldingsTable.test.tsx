@@ -487,6 +487,18 @@ describe("holdings consolidated columns", () => {
     ).toBeTruthy();
   });
 
+  it("totals portfolio % from the exact shares, not the rounded ones", () => {
+    renderHoldingsTable(
+      [1, 2, 3, 4, 5, 6].map((id) =>
+        holding(id, `Co ${id}`, `C${id}`, "50.00"),
+      ),
+    );
+
+    expect(screen.getAllByText("16.7%")).toHaveLength(6);
+    const total = screen.getByText("Total").closest("tr") as HTMLElement;
+    expect(within(total).getByText("100.0%")).toBeTruthy();
+  });
+
   it("keeps the average-cost currency and amount on one line", () => {
     const held: Holding = {
       ...holding(1, "Alpha Corp", "ALPHA", "1000.00"),

@@ -75,7 +75,8 @@ interface RowView {
 }
 
 const columnHelper = createColumnHelper<typeof DATA_TABLE_FEATURES, RowView>();
-type PortfolioPercentage = AvailabilityValue<string>;
+// Unrounded: rounding happens only on display, so the total adds exact shares.
+type PortfolioPercentage = AvailabilityValue<number>;
 const HOLDINGS_SORTING_KEY = "holdings.sorting";
 const DEFAULT_SORTING: SortingState = [{ id: "value", desc: true }];
 const SORTABLE_COLUMN_IDS = new Set([
@@ -311,7 +312,7 @@ function computePortfolioPercentages(
 
     percentages.set(holding.instrument.id, {
       status: "available",
-      value: ((marketValue / totalMarketValue) * 100).toFixed(1),
+      value: (marketValue / totalMarketValue) * 100,
     });
   });
 
@@ -320,7 +321,11 @@ function computePortfolioPercentages(
 
 function portfolioPercentageCell(value: PortfolioPercentage) {
   if (value.status === "available") {
-    return <span className="number">{formatGroupedNumber(value.value)}%</span>;
+    return (
+      <span className="number">
+        {formatGroupedNumber(value.value.toFixed(1))}%
+      </span>
+    );
   }
 
   return (
@@ -354,7 +359,7 @@ function moneyValue(value: number): AvailabilityValue<string> {
 
 function percentValue(
   value: number,
-  fractionDigits = 1,
+  fractionDigits: number,
 ): AvailabilityValue<string> {
   return { status: "available", value: value.toFixed(fractionDigits) };
 }
@@ -380,11 +385,9 @@ function computeHoldingsSummary(
       marketValueCount += 1;
     }
 
-    const currentPortfolioPercentage = availableNumber(
-      portfolioPercentages.get(holding.instrument.id),
-    );
-    if (currentPortfolioPercentage !== null) {
-      portfolioPercentage += currentPortfolioPercentage;
+    const share = portfolioPercentages.get(holding.instrument.id);
+    if (share?.status === "available") {
+      portfolioPercentage += share.value;
       portfolioPercentageCount += 1;
     }
 
@@ -409,7 +412,7 @@ function computeHoldingsSummary(
         : unavailableValue("valuation_unavailable"),
     portfolioPercentage:
       portfolioPercentageCount > 0
-        ? percentValue(portfolioPercentage)
+        ? { status: "available", value: portfolioPercentage }
         : unavailableValue("valuation_unavailable"),
     unrealizedGainBase:
       pnlCount > 0
