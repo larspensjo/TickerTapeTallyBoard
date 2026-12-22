@@ -174,6 +174,10 @@ beneath belongs to the portfolio tabs only, showing portfolio value in Number-lg
 and today-change in `--up`/`--down`. "Add transaction" is a secondary button in
 the Transactions panel header.
 
+**One vertical scrollbar** — Holdings and Gains fill the window: only the table scrolls,
+with its header and total in view. Below 901px wide or 760px high the table shows in full
+and only the page scrolls.
+
 **Gains page** — the heading above the totals names the period exactly as the Dashboard
 does. While an earlier selection's figures are shown it drops the period and shows a
 neutral "Updating" chip. A `--text-secondary` line above the table says what each row

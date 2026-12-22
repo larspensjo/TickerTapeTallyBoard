@@ -229,8 +229,7 @@ departs from `docs/VisualDesign.DarkTheme.md`, update the guide with it.
   sold holding contributed a return in the period.
 - **After deleting a transaction.** Focus moves to "Add transaction" at the top. Keep the
   scroll position and announce the result.
-- **Space.** Off the Dashboard, try one slim summary row instead of the cards. Size tables to
-  the window (now capped at `min(64vh, 620px)`) and avoid a second vertical scrollbar.
+- **Space.** Off the Dashboard, try one slim summary row instead of the cards.
 - **Manual checks never done**, with synthetic data: seven-digit amounts at 150% scaling;
   keyboard-only use of conviction edits, deletion and verdicts; and choosing the same CSV
   twice, switching source and cancelling.

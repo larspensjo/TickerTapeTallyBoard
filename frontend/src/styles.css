@@ -540,7 +540,11 @@ h2 {
 }
 
 .table-wrap {
+  /* Contains the rows' absolutely placed screen-reader text, which would
+     otherwise lengthen the page below the footer. */
+  position: relative;
   overflow-x: auto;
+  color-scheme: dark;
 }
 
 table {
@@ -1696,16 +1700,6 @@ th.number-head .sort-button {
 .asset-table .asset-badge {
   min-height: 20px;
   padding: 0 var(--space-2);
-}
-
-.holdings-table {
-  max-height: min(64vh, 620px);
-  overflow: auto;
-}
-
-.gains-table {
-  max-height: min(64vh, 620px);
-  overflow: auto;
 }
 
 .holdings-table thead th {
@@ -3188,5 +3182,49 @@ th.number-head .sort-button {
 @media (max-width: 800px) {
   .company-quarter-charts {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* One vertical scrollbar on Holdings and Gains: the page is exactly as tall as the
+   window and the table takes the height that is left, keeping its header and total in
+   view. Smaller windows leave too little for that, so there the page scrolls instead. */
+@media (min-width: 901px) and (min-height: 760px) {
+  .app-shell:has(.holdings-table, .gains-table) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+
+    & > * {
+      flex: none;
+    }
+
+    & > .workspace {
+      flex: 0 1 auto;
+    }
+
+    & .workspace,
+    & .portfolio-layout,
+    & .board-grid,
+    & .ledger-panel {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      min-height: 0;
+    }
+
+    & .portfolio-layout > *,
+    & .ledger-panel > * {
+      flex: none;
+    }
+
+    & .portfolio-layout > .board-grid {
+      flex: 0 1 auto;
+    }
+
+    & .ledger-panel > .table-wrap {
+      flex: 0 1 auto;
+      min-height: 0;
+      overflow: auto;
+    }
   }
 }
