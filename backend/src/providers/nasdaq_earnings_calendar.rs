@@ -1,5 +1,5 @@
 //! Nasdaq date-only boundary. Analyst figures are deliberately ignored.
-use super::{http::build_client, ProviderError, ProviderResult};
+use super::{http::build_client_with_timeout, ProviderError, ProviderResult};
 use crate::domain::{calendar::month_end, report_dates::*};
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -7,12 +7,15 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::sync::Notify;
 
 pub const SYMBOL_ENDPOINT: &str = "https://api.nasdaq.com/api/analyst";
 pub const CALENDAR_ENDPOINT: &str = "https://api.nasdaq.com/api/calendar/earnings";
 const SOURCE: &str = "NASDAQ_US";
+/// Answers normally take 1-3 s. An outage accepts the request and never answers.
+const TIMEOUT: Duration = Duration::from_secs(10);
 pub fn symbol_url(symbol: &str) -> String {
     format!("{SYMBOL_ENDPOINT}/{symbol}/earnings-date")
 }
@@ -41,7 +44,7 @@ impl Default for NasdaqEarningsCalendarClient {
 impl NasdaqEarningsCalendarClient {
     pub fn new() -> Self {
         Self {
-            client: build_client(),
+            client: build_client_with_timeout(TIMEOUT),
         }
     }
     async fn get(&self, url: String) -> ProviderResult<String> {

@@ -15,7 +15,7 @@ use crate::{
     domain::report_dates::*,
     providers::{
         nasdaq_earnings_calendar::{calendar_url, symbol_url},
-        ProviderError,
+        ProviderError, ProviderMissingReason,
     },
 };
 use chrono::NaiveDate;
@@ -23,7 +23,7 @@ use futures::{stream, StreamExt};
 use sqlx::SqlitePool;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{atomic::Ordering, OnceLock},
 };
 
 #[derive(Clone)]
@@ -33,11 +33,22 @@ struct Target {
 }
 
 /// Shared by lookups before figures and fallback checks afterwards, so a rate
-/// limit stops new Nasdaq requests throughout the entire refresh run.
+/// limit or an outage stops new Nasdaq requests throughout the entire refresh run.
 #[derive(Default)]
 pub(super) struct CalendarRun {
     pub attempted_lookups: BTreeSet<i64>,
-    limited: AtomicBool,
+    /// The reason later requests are skipped, set by the first stopping failure.
+    stopped: OnceLock<&'static str>,
+}
+impl CalendarRun {
+    fn stop_on(&self, error: &ProviderError) {
+        let reason = match error.reason() {
+            ProviderMissingReason::RateLimited => "skipped_rate_limited",
+            ProviderMissingReason::ProviderUnavailable => "skipped_provider_unavailable",
+            _ => return,
+        };
+        let _ = self.stopped.set(reason);
+    }
 }
 fn check(lease: &RefreshLease) -> Result<(), MarketDataError> {
     if lease.cancelled.load(Ordering::Acquire) {
@@ -146,7 +157,6 @@ pub(super) async fn refresh(
     include_presence_checks: bool,
     run: &CalendarRun,
 ) -> Result<Vec<FundamentalsItem>, MarketDataError> {
-    let limited = &run.limited;
     let visit_part = if include_presence_checks {
         StepPart::ReportDayChecks
     } else {
@@ -199,16 +209,14 @@ pub(super) async fn refresh(
         let responses: Vec<_> = stream::iter(jobs)
             .map(|target| async move {
                 check(lease)?;
-                let response = if limited.load(Ordering::Acquire) {
-                    None
+                let response = if let Some(reason) = run.stopped.get() {
+                    Err(*reason)
                 } else {
                     let response = provider.report_date(&target.ticker.symbol).await;
-                    if response.as_ref().is_err_and(|e| {
-                        e.reason() == crate::providers::ProviderMissingReason::RateLimited
-                    }) {
-                        limited.store(true, Ordering::Release);
+                    if let Err(error) = &response {
+                        run.stop_on(error);
                     }
-                    Some(response)
+                    Ok(response)
                 };
                 if !lease.cancelled.load(Ordering::Acquire) {
                     lease.progress.advance();
@@ -222,16 +230,15 @@ pub(super) async fn refresh(
         for response in responses {
             check(lease)?;
             let (target, response) = response?;
-            let Some(response) = response else {
-                outcomes.insert(
-                    target.id,
-                    item(
-                        &target,
-                        FundamentalsItemStatus::Skipped,
-                        "skipped_rate_limited",
-                    ),
-                );
-                continue;
+            let response = match response {
+                Ok(response) => response,
+                Err(reason) => {
+                    outcomes.insert(
+                        target.id,
+                        item(&target, FundamentalsItemStatus::Skipped, reason),
+                    );
+                    continue;
+                }
             };
             let (outcome, answer) = match response {
                 Ok(answer) => {
@@ -384,21 +391,13 @@ pub(super) async fn refresh(
                 if interested_targets.is_empty() {
                     return Ok(());
                 }
-                if limited.load(Ordering::Acquire) {
+                if let Some(reason) = run.stopped.get() {
                     for target in &interested_targets {
                         let existing = outcomes.entry(target.id).or_insert_with(|| {
-                            item(
-                                target,
-                                FundamentalsItemStatus::Skipped,
-                                "skipped_rate_limited",
-                            )
+                            item(target, FundamentalsItemStatus::Skipped, reason)
                         });
                         if existing.status == FundamentalsItemStatus::Fetched {
-                            *existing = item(
-                                target,
-                                FundamentalsItemStatus::Skipped,
-                                "skipped_rate_limited",
-                            );
+                            *existing = item(target, FundamentalsItemStatus::Skipped, reason);
                         }
                     }
                     return Ok(());
@@ -406,9 +405,7 @@ pub(super) async fn refresh(
                 let sightings = match provider.calendar(day, today).await {
                     Ok(sightings) => sightings,
                     Err(error) => {
-                        if error.reason() == crate::providers::ProviderMissingReason::RateLimited {
-                            limited.store(true, Ordering::Release);
-                        }
+                        run.stop_on(&error);
                         for target in &interested_targets {
                             check(lease)?;
                             log_failure(target, lease, &calendar_url(day), &error);

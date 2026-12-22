@@ -527,3 +527,99 @@ async fn simultaneous_provider_failures_keep_the_figures_reason_and_count_the_in
         Some("nasdaq_provider_unavailable")
     );
 }
+
+#[tokio::test]
+async fn nasdaq_outage_skips_remaining_requests_for_the_run_and_leaves_them_due() {
+    let pool = db::testing::memory_pool().await;
+    let prices = FakePriceProvider::new();
+    let dates = FakeEarningsCalendarProvider::new();
+    let symbols = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH"];
+    for symbol in symbols {
+        let id = target(&pool, symbol).await;
+        seed(&pool, id, day(), AnnouncementKind::Expected).await;
+        prices_for(&prices, symbol);
+        prices_for(&prices, symbol);
+    }
+    dates.push_response(Err(ProviderError::transport("NASDAQ_US", "timed out")));
+    let service = MarketDataService::with_provider_registry(
+        ProviderRegistry::new()
+            .with_price_provider(MarketDataProvider::Yahoo, prices)
+            .with_fx_provider(FakeFxRateProvider::new())
+            .with_earnings_calendar_provider(dates.clone()),
+    );
+    let clock = Clock::fixed(day());
+    let result = service
+        .refresh(&pool, &clock, RefreshTrigger::Manual, request())
+        .await
+        .unwrap();
+    assert_eq!(dates.calls(), ["AAA"]);
+    assert!(dates.calendar_calls().is_empty());
+    assert_eq!(result.fundamentals.failed, 1);
+    assert_eq!(result.fundamentals.skipped, 7);
+    for outcome in result
+        .fundamentals
+        .report_dates
+        .iter()
+        .filter(|i| i.symbol.as_deref() != Some("AAA"))
+    {
+        assert_eq!(outcome.status, FundamentalsItemStatus::Skipped);
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("skipped_provider_unavailable")
+        );
+    }
+
+    // The source is back: the skipped stocks are looked up the same day.
+    for _ in &symbols[1..] {
+        dates.push_response(Ok(SymbolReportDate::None));
+    }
+    dates.push_calendar(Ok(vec![]));
+    service
+        .refresh(&pool, &clock, RefreshTrigger::Manual, request())
+        .await
+        .unwrap();
+    let mut calls = dates.calls();
+    calls.sort();
+    assert_eq!(calls, symbols);
+}
+
+#[tokio::test]
+async fn a_calendar_outage_skips_the_remaining_report_days() {
+    let pool = db::testing::memory_pool().await;
+    let prices = FakePriceProvider::new();
+    let dates = FakeEarningsCalendarProvider::new();
+    for (symbol, ago) in [("AAA", 3), ("BBB", 2), ("CCC", 1)] {
+        let id = target(&pool, symbol).await;
+        let date = day() - chrono::Duration::days(ago);
+        seed(&pool, id, date, AnnouncementKind::CompanyAnnounced).await;
+        prices_for(&prices, symbol);
+        dates.push_response(Ok(SymbolReportDate::None));
+    }
+    dates.push_calendar(Err(ProviderError::transport("NASDAQ_US", "timed out")));
+    let result = MarketDataService::with_provider_registry(
+        ProviderRegistry::new()
+            .with_price_provider(MarketDataProvider::Yahoo, prices)
+            .with_fx_provider(FakeFxRateProvider::new())
+            .with_earnings_calendar_provider(dates.clone()),
+    )
+    .refresh(
+        &pool,
+        &Clock::fixed(day()),
+        RefreshTrigger::Manual,
+        request(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dates.calls().len(), 3);
+    assert_eq!(dates.calendar_calls().len(), 1);
+    assert_eq!(result.fundamentals.failed, 1);
+    assert_eq!(
+        result
+            .fundamentals
+            .report_dates
+            .iter()
+            .filter(|i| i.reason.as_deref() == Some("skipped_provider_unavailable"))
+            .count(),
+        2
+    );
+}
