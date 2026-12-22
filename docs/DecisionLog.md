@@ -903,3 +903,18 @@ Consequences: Modified Dietz annualises a year and a day, such as 12M.
 Decision: While a refresh runs, the version endpoint reports its steps and predicted counts from the memory of the copy of the app holding the lease; other copies see only that a refresh is running.
 Context: A spinner could not show how far a refresh had come, and storing progress in the ledger would add a write for every price request.
 Consequences: A new refresh step needs its own progress step; the counts are read-only predictions and never change what a refresh does.
+
+## 2026-12-22 - Closes in a sub-unit currency are refused — refines 2026-11-13 Dividend Events Come From The Price Source's Chart Response
+Decision: A price quoted in pence, cents or agorot is never stored or valued as pounds, rand or shekels; the holding shows as unpriced and the refresh reports it as failed.
+Context: A price in pence was valued as pounds, a hundred times too high, without any warning.
+Consequences: Listings quoted this way, common in London, Johannesburg and Tel Aviv, have no Yahoo price until conversion is built.
+
+## 2026-12-22 - Imported splits come first in their day — refines 2026-06-14 Ledger Ordering
+Decision: An imported split counts before every other imported row of its security on the same date; an import is refused if its new split would follow a buy or sell already stored for that date.
+Context: A split placed after a same-day sale gave the sale the wrong cost or refused a valid sale.
+Consequences: Same-day buys and sells still follow the export's order.
+
+## 2026-12-22 - Imported dividends may be paid in another currency — refines 2026-06-23 Dividend Transaction Model
+Decision: An imported dividend may be in another currency than its security, except on a SEK security; buys and sells keep one currency per security.
+Context: Some securities trade in one currency and pay dividends in another.
+Consequences: Manual entry still requires the security's currency.

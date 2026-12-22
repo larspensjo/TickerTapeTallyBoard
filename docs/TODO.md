@@ -155,3 +155,8 @@ Listed only. Not approved and not designed.
   lookups that never succeed. Seen in the desktop app's log on 2026-12-21 and in a
   scratch-ledger live check the same day. A shorter connect timeout, or skipping the
   remaining lookups after the first few fail in a run, would cut the wait.
+- **Prices quoted in pence are refused, not converted.** Dividing by 100 at the price
+  source would give London, Johannesburg and Tel Aviv listings a price. It needs a
+  decision-log entry and only matters once such a share is held.
+- **Same-day buys and sells follow the export's order.** Avanza gives no times, so the
+  true order within a day is unknown. A stored import sequence would be the general fix.
