@@ -83,7 +83,6 @@ Listed only. Not approved and not designed.
 
 - One corrupt stored value among a holding's evidence inputs fails the whole Opportunities
   request with a logged error, not only that row.
-- Stored dividend coverage is not cleared when an instrument's price-source symbol changes.
 - The data-readiness example tool prepares its price series separately from the domain
   module the app uses.
 
@@ -104,9 +103,9 @@ Listed only. Not approved and not designed.
 ## Period figures: follow-ups
 
 - **Rows and portfolio-map scope.** Gains rows and the portfolio map's tile colours mix
-  scopes: position gains through the end date plus the selected period's income. Making
-  them period-scoped, or labelling them as they are, needs a product decision (the
-  desktop UI review's "Why do the totals differ?").
+  scopes: position gains through the end date plus the selected period's income. The
+  Gains page now says so; the map does not. Making both period-scoped needs a product
+  decision, because it changes what a row means after partial sales.
 - **Split while nothing was held.** It has no ratio in the ledger, so an earlier held
   period can sit at a stale scale (2026-10-16). Provider split events could supply the
   ratio.
@@ -163,3 +162,80 @@ Listed only. Not approved and not designed.
   decision-log entry and only matters once such a share is held.
 - **Same-day buys and sells follow the export's order.** Avanza gives no times, so the
   true order within a day is unknown. A stored import sequence would be the general fix.
+
+## Backend: open findings from the December 2026 review
+
+Reproduced with synthetic data on 2026-12-12 and still in the code on 2026-12-22. A
+count on a ledger copy found no future-dated trade and no dividend that disagreed with the
+amount paid; the others were not checked against real data.
+
+- **A quick restart can skip the launch refresh.** Shutdown aborts the running refresh and
+  closes the pool at once, so the detached cleanup cannot release the claim; reopening
+  within about two minutes finds it held and fetches nothing. Await the cancelled task and
+  release this instance's own claim before closing the pool. Test: blocked provider, shut
+  down, reopen, require a second request, and leave another instance's refresh alone.
+- **A rate-limited price request still leads to more requests.** Only the history pass can
+  stop the index pass; a throttle or outage in the price pass is not carried on, contrary
+  to the decision log's index-refresh entry. Carry stopped providers through the run, per
+  provider (a Nasdaq stop in the history pass now also skips Yahoo's indexes needlessly).
+- **Imports accept future-dated trades, and Holdings counts them.** Manual entry refuses
+  dates after today; the importers do not check. Holdings, refresh selection, history
+  top-up and index selection use every stored trade, while Gains stops at its end date.
+  Refuse such rows in import planning and derive positions as of today.
+- **Correcting a price symbol keeps the wrong company's prices.** The mapping is updated in
+  place and price queries select by instrument and provider only, so cached closes, stored
+  dividend coverage and top-up records of the old listing survive, and a full year of old
+  closes stops the top-up from repairing them. Reachable only through
+  `PUT /provider-symbols` today. A correction should set the old data aside and require a
+  backfill; a verified ticker rename should keep it.
+- **A dividend's share count from a partial Avanza export is only warned about.** When the
+  row has no count, it is taken from the file's own trades and misses shares held before
+  the export. The preview warns when the amounts disagree. Counting from the ledger plus
+  the file would fix it. All 42 dividends in the 2026-12-18 export carried their count.
+
+## Desktop UI: open findings from the December 2026 review
+
+Suggestions, not decisions. Items overtaken by later decisions are left out. Where a change
+departs from `docs/VisualDesign.DarkTheme.md`, update the guide with it.
+
+- **Rebalance reads like an order.** Title it a preview and say that no orders are placed
+  or transactions saved; put the amount and "Update preview" (now "Apply") on one row with
+  the signs explained below; say "proposed", not "executed"; show requested against
+  projected; replace "Coverage" with "Total gap reduced/increased by …" beside the gap;
+  label the outlined and filled bars Before and After.
+- **Holdings conviction edits.** Keep the toolbar quiet until something is edited, then show
+  the number unsaved and how many a filter hides (Apply includes hidden rows), with Review,
+  Discard and Save. Say that targets update after saving.
+- **Holdings weight footer.** It adds row weights already rounded to one decimal, so a
+  complete portfolio can show slightly off 100%. Sum first, round once.
+- **Opportunities.** "Already at target" covers two states; show "Within target band" or
+  "Above target". Label the bar direction once. Lead with the reason that distinguishes the
+  row, say "Price checks only" where that is so, make the chevron a visible "Show checks",
+  and put a short "cannot predict prices" note by the ordering control. Use "Prices from …
+  to …" when the latest price may be intraday.
+- **Import.** Show one file name or status instead of the native picker's text plus a
+  "Selected" chip; say that choosing a file opens a preview; separate Price history and
+  make it secondary. The app bar's visible text could be "Refresh prices".
+- **Contrast.** `--text-muted` is 4.07:1 on the canvas and less on panels, below the 4.5:1
+  for ordinary text; the guide's estimate is too high. Use `--text-secondary` for text
+  needed to read a number.
+- **Focus ring.** The translucent ring is about 1.35:1 on the navigation. Use an opaque,
+  offset outline; 3:1 is the target.
+- **Asset page breakdown.** The 8px Held and Sold labels are 2.72:1 and 2.11:1 on their grey
+  layers. Move them to a key beside the bar.
+- **Dashboard.** Movers show a long identifier where tables show the ticker, against the
+  guide; call them "Daily movers" with their date. The gain chart's legend could say "How
+  your holdings performed" with the period.
+- **Summary cards.** Say that "Unrealized change" covers open positions only, and that the
+  cards do not follow the selected period.
+- **Filters.** Give them a visible label and an empty state, "No matches · Clear filter".
+  The Gains filter does not match tickers, as Holdings and Transactions do.
+- **Gains with no open rows.** The empty state replaces the totals and controls even when a
+  sold holding contributed a return in the period.
+- **After deleting a transaction.** Focus moves to "Add transaction" at the top. Keep the
+  scroll position and announce the result.
+- **Space.** Off the Dashboard, try one slim summary row instead of the cards. Size tables to
+  the window (now capped at `min(64vh, 620px)`) and avoid a second vertical scrollbar.
+- **Manual checks never done**, with synthetic data: seven-digit amounts at 150% scaling;
+  keyboard-only use of conviction edits, deletion and verdicts; and choosing the same CSV
+  twice, switching source and cancelling.
