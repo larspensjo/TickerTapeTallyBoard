@@ -65,6 +65,8 @@ it("shows the shared ticker beneath the Gains instrument name without an exchang
         onIncludeClosedPositionsChange={() => undefined}
         customRange={{ startDate: null, endDate: null }}
         selectedDatePreset="all"
+        displayedPeriod={null}
+        isUpdating={false}
         onDatePresetChange={() => undefined}
         onDateRangeChange={() => undefined}
         valuationDate="2026-11-08"

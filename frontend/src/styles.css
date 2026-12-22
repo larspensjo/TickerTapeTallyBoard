@@ -579,7 +579,9 @@ table {
 }
 
 .gains-table table {
-  min-width: 1040px;
+  /* Fits the 1180px workspace with a vertical scrollbar. Amount columns hold
+     -1,234,567.89; the instrument column takes any spare width. */
+  min-width: 1158px;
   table-layout: fixed;
 }
 
@@ -588,9 +590,7 @@ table {
   position: sticky;
   left: 0;
   z-index: 1;
-  width: 260px;
-  min-width: 260px;
-  max-width: 260px;
+  width: 200px;
   background: var(--surface-1);
 }
 
@@ -602,10 +602,10 @@ table {
   background: var(--surface-2);
 }
 
-.gains-table th:nth-child(7),
-.gains-table td:nth-child(7) {
-  width: 150px;
-  min-width: 150px;
+.gains-table th:nth-child(n + 2),
+.gains-table td:nth-child(n + 2) {
+  width: 120px;
+  padding-inline: var(--space-2);
 }
 
 .rebalance-panel {
@@ -938,9 +938,7 @@ table {
 
 .gains-table th:last-child,
 .gains-table td:last-child {
-  width: 150px;
-  min-width: 150px;
-  padding-right: var(--space-5);
+  width: 118px;
   text-align: left;
 }
 
@@ -1198,6 +1196,30 @@ tbody tr:last-child td {
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--hairline);
+}
+
+.gains-totals-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-height: 24px;
+}
+
+.gains-totals-heading h2 {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.gains-totals-heading > span:not(.status-chip),
+.gains-rows-note {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.gains-rows-note {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2);
 }
 
 .gains-totals-row {

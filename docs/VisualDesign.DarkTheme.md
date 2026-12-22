@@ -174,6 +174,14 @@ beneath belongs to the portfolio tabs only, showing portfolio value in Number-lg
 and today-change in `--up`/`--down`. "Add transaction" is a secondary button in
 the Transactions panel header.
 
+**Gains page** — the heading above the totals names the period exactly as the Dashboard
+does. While an earlier selection's figures are shown it drops the period and shows a
+neutral "Updating" chip. A `--text-secondary` line above the table says what each row
+covers: gains since purchase plus the period's income. The day-change column shows its
+date when the range ended before today. Amount columns are 120px, enough for
+-1,234,567.89; the table fits the 1180px workspace and scrolls sideways, with the
+instrument pinned, when narrower.
+
 **Holdings / transactions tables** — the density spec above. Transactions adds a
 filter input (`--surface-2`) and neutral type chips (Buy/Sell/Split use neutral
 chips, **not** semantic colors — a Sell is not "bad").

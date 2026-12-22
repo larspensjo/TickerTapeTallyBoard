@@ -1,4 +1,4 @@
-import { useReducer, useState } from "react";
+import { useMemo, useReducer, useState } from "react";
 import { type ReturnMethod, useGains } from "../api/queries";
 import type { DateRange } from "../api/types";
 import { AsyncBoundary } from "./AsyncBoundary";
@@ -6,6 +6,7 @@ import type { DatePreset } from "./DateRangeSelector";
 import { GainsTable } from "./GainsTable";
 import { LedgerEntryInvitation } from "./LedgerEntryInvitation";
 import { isBoolean, loadSetting, saveSetting } from "./persistence";
+import { displayedGainsPeriod } from "./portfolioValueViewModel";
 import { loadReturnMethod, saveReturnMethod } from "./returnMethodPreference";
 import { useAppMode } from "./useAppMode";
 
@@ -69,6 +70,12 @@ export function GainsPage({
       : {}),
     method: state.returnMethod,
   });
+  const reportPeriod = gainsQuery.data?.report_period;
+  const isUpdating = gainsQuery.isPlaceholderData;
+  const displayedPeriod = useMemo(
+    () => displayedGainsPeriod(selectedDatePreset, reportPeriod, isUpdating),
+    [selectedDatePreset, reportPeriod, isUpdating],
+  );
 
   return (
     <section className="board-grid single">
@@ -109,6 +116,8 @@ export function GainsPage({
             }}
             customRange={customRange}
             selectedDatePreset={selectedDatePreset}
+            displayedPeriod={displayedPeriod}
+            isUpdating={isUpdating}
             onDatePresetChange={onDatePresetChange}
             onDateRangeChange={onDateRangeChange}
             valuationDate={valuationDate}

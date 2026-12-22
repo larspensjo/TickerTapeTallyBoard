@@ -14,8 +14,10 @@ import type {
   ReturnMethod,
 } from "../api/types";
 import { type DatePreset, DateRangeSelector } from "./DateRangeSelector";
+import { type GainsScope, gainsScope } from "./gainsScopeViewModel";
 import { InstrumentCell } from "./InstrumentCell";
 import { usePersistentSorting } from "./persistence";
+import type { ChartHeadingPeriod } from "./portfolioValueViewModel";
 import { DATA_TABLE_FEATURES } from "./tableFeatures";
 import {
   AvailabilityValueCell,
@@ -315,97 +317,99 @@ function latestStatus(row: GainsRow): LatestStatus {
   return { label: "Fresh", visible: false };
 }
 
-const columns = columnHelper.columns([
-  columnHelper.accessor((row) => row.gain.instrument.name, {
-    id: "instrument",
-    header: "Instrument",
-    cell: (info) => {
-      const { id, ticker, name } = info.row.original.gain.instrument;
-      return <InstrumentCell instrumentId={id} name={name} ticker={ticker} />;
-    },
-  }),
-  columnHelper.accessor((row) => row.gain.cost_basis_base, {
-    id: "cost_basis_base",
-    header: () => stackedHeader("Cost basis", "SEK"),
-    sortFn: availabilitySortRows,
-    cell: (info) => <AvailabilityValueCell value={info.getValue()} />,
-  }),
-  columnHelper.accessor((row) => row.gain.market_value_base, {
-    id: "market_value_base",
-    header: () => stackedHeader("Market value", "SEK"),
-    sortFn: availabilitySortRows,
-    cell: (info) => <AvailabilityValueCell value={info.getValue()} />,
-  }),
-  columnHelper.accessor((row) => row.gain.total_return_base, {
-    id: "total_return_base",
-    header: () => stackedHeader("Total gain", "SEK + %"),
-    sortFn: availabilitySortRows,
-    cell: (info) =>
-      stackedMetricCell(
-        info.getValue(),
-        info.row.original.gain.total_return_percent,
+const gainsColumns = (scope: GainsScope) =>
+  columnHelper.columns([
+    columnHelper.accessor((row) => row.gain.instrument.name, {
+      id: "instrument",
+      header: "Instrument",
+      cell: (info) => {
+        const { id, ticker, name } = info.row.original.gain.instrument;
+        return <InstrumentCell instrumentId={id} name={name} ticker={ticker} />;
+      },
+    }),
+    columnHelper.accessor((row) => row.gain.cost_basis_base, {
+      id: "cost_basis_base",
+      header: () => stackedHeader("Cost basis", "SEK"),
+      sortFn: availabilitySortRows,
+      cell: (info) => <AvailabilityValueCell value={info.getValue()} />,
+    }),
+    columnHelper.accessor((row) => row.gain.market_value_base, {
+      id: "market_value_base",
+      header: () => stackedHeader("Market value", "SEK"),
+      sortFn: availabilitySortRows,
+      cell: (info) => <AvailabilityValueCell value={info.getValue()} />,
+    }),
+    columnHelper.accessor((row) => row.gain.total_return_base, {
+      id: "total_return_base",
+      header: () => stackedHeader("Total gain", "SEK + %"),
+      sortFn: availabilitySortRows,
+      cell: (info) =>
+        stackedMetricCell(
+          info.getValue(),
+          info.row.original.gain.total_return_percent,
+        ),
+    }),
+    columnHelper.accessor((row) => row.gain.capital_gain_base, {
+      id: "capital_gain_base",
+      header: () => stackedHeader("Capital gain", "since purchase"),
+      sortFn: availabilitySortRows,
+      cell: (info) => (
+        <AvailabilityValueCell value={info.getValue()} tone="signed" />
       ),
-  }),
-  columnHelper.accessor((row) => row.gain.capital_gain_base, {
-    id: "capital_gain_base",
-    header: () => stackedHeader("Capital gain", "SEK"),
-    sortFn: availabilitySortRows,
-    cell: (info) => (
-      <AvailabilityValueCell value={info.getValue()} tone="signed" />
-    ),
-  }),
-  columnHelper.accessor((row) => row.gain.income_base, {
-    id: "income_base",
-    header: () => stackedHeader("Income", "SEK"),
-    sortFn: availabilitySortRows,
-    cell: (info) => (
-      <AvailabilityValueCell value={info.getValue()} tone="signed" />
-    ),
-  }),
-  columnHelper.accessor((row) => row.gain.currency_gain_base, {
-    id: "currency_gain_base",
-    header: () => stackedHeader("Currency gain", "SEK"),
-    sortFn: availabilitySortRows,
-    cell: (info) => (
-      <AvailabilityValueCell value={info.getValue()} tone="signed" />
-    ),
-  }),
-  columnHelper.accessor((row) => row.gain.day_change_base, {
-    id: "day_change_base",
-    header: () => stackedHeader("Today", "SEK + %"),
-    sortFn: availabilitySortRows,
-    cell: (info) =>
-      stackedMetricCell(
-        info.getValue(),
-        info.row.original.gain.day_change_percent,
+    }),
+    columnHelper.accessor((row) => row.gain.income_base, {
+      id: "income_base",
+      header: () => stackedHeader("Income", scope.incomeDetail),
+      sortFn: availabilitySortRows,
+      cell: (info) => (
+        <AvailabilityValueCell value={info.getValue()} tone="signed" />
       ),
-  }),
-  columnHelper.display({
-    id: "status",
-    header: "Status",
-    cell: (info) => {
-      const { gain } = info.row.original;
-      const status = latestStatus(gain);
+    }),
+    columnHelper.accessor((row) => row.gain.currency_gain_base, {
+      id: "currency_gain_base",
+      header: () => stackedHeader("Currency gain", "since purchase"),
+      sortFn: availabilitySortRows,
+      cell: (info) => (
+        <AvailabilityValueCell value={info.getValue()} tone="signed" />
+      ),
+    }),
+    columnHelper.accessor((row) => row.gain.day_change_base, {
+      id: "day_change_base",
+      header: () =>
+        stackedHeader("Day change", scope.dayChangeDate ?? "SEK + %"),
+      sortFn: availabilitySortRows,
+      cell: (info) =>
+        stackedMetricCell(
+          info.getValue(),
+          info.row.original.gain.day_change_percent,
+        ),
+    }),
+    columnHelper.display({
+      id: "status",
+      header: "Status",
+      cell: (info) => {
+        const { gain } = info.row.original;
+        const status = latestStatus(gain);
 
-      if (!status.visible) {
-        return <span className="status-empty" title={status.label} />;
-      }
+        if (!status.visible) {
+          return <span className="status-empty" title={status.label} />;
+        }
 
-      return (
-        <span
-          className={
-            gain.position_status === "closed" && gain.reasons.length === 0
-              ? "status-chip compact"
-              : "status-chip compact warning"
-          }
-          title={status.title}
-        >
-          {status.label}
-        </span>
-      );
-    },
-  }),
-]);
+        return (
+          <span
+            className={
+              gain.position_status === "closed" && gain.reasons.length === 0
+                ? "status-chip compact"
+                : "status-chip compact warning"
+            }
+            title={status.title}
+          >
+            {status.label}
+          </span>
+        );
+      },
+    }),
+  ]);
 
 export function GainsTable({
   rows,
@@ -417,6 +421,8 @@ export function GainsTable({
   onIncludeClosedPositionsChange,
   customRange,
   selectedDatePreset,
+  displayedPeriod,
+  isUpdating,
   onDatePresetChange,
   onDateRangeChange,
   valuationDate,
@@ -433,6 +439,9 @@ export function GainsTable({
   onIncludeClosedPositionsChange: (includeClosedPositions: boolean) => void;
   customRange: DateRange;
   selectedDatePreset: DatePreset;
+  /** The period the shown figures cover, or null while they are out of date. */
+  displayedPeriod: ChartHeadingPeriod | null;
+  isUpdating: boolean;
   onDatePresetChange: (preset: DatePreset) => void;
   onDateRangeChange: (range: DateRange) => void;
   valuationDate: string | null;
@@ -502,6 +511,11 @@ export function GainsTable({
     [rows],
   );
 
+  const scope = useMemo(
+    () => gainsScope(displayedPeriod, valuationDate),
+    [displayedPeriod, valuationDate],
+  );
+  const columns = useMemo(() => gainsColumns(scope), [scope]);
   const table = useTable({
     features: DATA_TABLE_FEATURES,
     data: tableRows,
@@ -518,6 +532,8 @@ export function GainsTable({
     <>
       {totals ? (
         <GainsTotalsBand
+          heading={scope.heading}
+          isUpdating={isUpdating}
           totals={totals}
           percentageMethod={percentageMethod}
           displayPercentKind={displayPercentKind}
@@ -557,9 +573,10 @@ export function GainsTable({
               onIncludeClosedPositionsChange(event.target.checked)
             }
           />
-          <span>Include closed positions</span>
+          <span>Show closed positions</span>
         </label>
       </div>
+      <p className="gains-rows-note">{scope.rowsNote}</p>
       <div className="table-wrap gains-table">
         <table>
           <thead>
@@ -626,7 +643,7 @@ export function GainsTable({
           </tbody>
           <tfoot>
             <tr>
-              <th scope="row">Total</th>
+              <th scope="row">Total, holdings shown</th>
               <td className="number">
                 {plainSummaryCell(summary.costBasisBase)}
               </td>
@@ -703,10 +720,14 @@ export function totalReturnLabel(
 }
 
 function GainsTotalsBand({
+  heading,
+  isUpdating,
   totals,
   percentageMethod,
   displayPercentKind,
 }: {
+  heading: string;
+  isUpdating: boolean;
   totals: GainsTotals;
   percentageMethod?: "money_weighted" | "simple" | "modified_dietz";
   displayPercentKind: string;
@@ -718,6 +739,15 @@ function GainsTotalsBand({
   const { title } = totalReturnLabel(percentageMethod, displayPercentKind);
   return (
     <section className="gains-totals" aria-label="Gains totals">
+      <div className="gains-totals-heading">
+        <h2>{heading}</h2>
+        <span>Including holdings sold in the period</span>
+        {isUpdating ? (
+          <span className="status-chip compact" role="status">
+            Updating
+          </span>
+        ) : null}
+      </div>
       <div className="gains-totals-row">
         <div className="gains-totals-grid">
           <GainsTotalMetric
