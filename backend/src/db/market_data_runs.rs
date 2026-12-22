@@ -230,6 +230,15 @@ pub async fn cancel_run(
         LeaseState::Lost
     })
 }
+pub async fn running_ids_for_owner(pool: &SqlitePool, owner: &str) -> Result<Vec<i64>, RepoError> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM market_data_refresh_runs WHERE claim_owner = ? AND status = 'RUNNING'",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn live_claim(
     pool: &SqlitePool,
     now: DateTime<Utc>,

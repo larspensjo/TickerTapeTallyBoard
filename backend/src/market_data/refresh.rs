@@ -284,6 +284,28 @@ impl MarketDataService {
         })
     }
 
+    /// Ends every run this process still holds, however it was started. A refresh still
+    /// in flight then finds its lease lost and can write nothing more.
+    pub(crate) async fn release_claims(
+        &self,
+        pool: &SqlitePool,
+        clock: &crate::clock::Clock,
+    ) -> Result<(), MarketDataError> {
+        for run_id in market_data_runs::running_ids_for_owner(pool, &self.inner.owner).await? {
+            let state =
+                market_data_runs::cancel_run(pool, run_id, &self.inner.owner, clock.now_utc())
+                    .await?;
+            if state == market_data_runs::LeaseState::Held {
+                crate::engine_info!(
+                    "market data refresh released at shutdown run_id={} owner={}",
+                    run_id,
+                    self.inner.owner
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub async fn refresh(
         &self,
         pool: &SqlitePool,

@@ -169,11 +169,6 @@ Reproduced with synthetic data on 2026-12-12 and still in the code on 2026-12-22
 count on a ledger copy found no future-dated trade and no dividend that disagreed with the
 amount paid; the others were not checked against real data.
 
-- **A quick restart can skip the launch refresh.** Shutdown aborts the running refresh and
-  closes the pool at once, so the detached cleanup cannot release the claim; reopening
-  within about two minutes finds it held and fetches nothing. Await the cancelled task and
-  release this instance's own claim before closing the pool. Test: blocked provider, shut
-  down, reopen, require a second request, and leave another instance's refresh alone.
 - **A rate-limited price request still leads to more requests.** Only the history pass can
   stop the index pass; a throttle or outage in the price pass is not carried on, contrary
   to the decision log's index-refresh entry. Carry stopped providers through the run, per

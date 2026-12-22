@@ -6,6 +6,8 @@ use crate::{
     state::AppState,
 };
 
+const CLAIM_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct Application {
     pub state: AppState,
     pub router: axum::Router,
@@ -44,8 +46,27 @@ impl Application {
     pub async fn shutdown(&mut self) {
         if let Some(handle) = self.launch_refresh.take() {
             handle.abort();
+            // Awaited so the task cannot claim a run after the release below.
+            let _ = handle.await;
         }
+        self.release_refresh_claims().await;
         self.state.pool.close().await;
+    }
+
+    /// A claim left behind would block every refresh until it went stale, so the next
+    /// launch would show old prices. Bounded, because closing must not hang on it.
+    async fn release_refresh_claims(&self) {
+        let release = self
+            .state
+            .market_data
+            .release_claims(&self.state.pool, &self.state.clock);
+        match tokio::time::timeout(CLAIM_RELEASE_TIMEOUT, release).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                crate::engine_warn!("refresh claim release at shutdown failed error={error}")
+            }
+            Err(_) => crate::engine_warn!("refresh claim release at shutdown timed out"),
+        }
     }
 }
 
@@ -191,7 +212,7 @@ mod tests {
 
     use crate::{
         config::{BackupDirectory, LogFile, Mode},
-        db::{self, instruments, provider_symbols, transactions},
+        db::{self, instruments, market_data_runs, provider_symbols, transactions},
         ledger::{memory, resolve, LedgerLocation},
         market_data::MarketDataService,
         providers::{
@@ -244,8 +265,14 @@ mod tests {
             pool,
             MarketDataService::with_providers(price_provider.clone(), fx_provider),
         );
+        seed_priced_holding(&state.pool).await;
+
+        (state, price_provider, gate)
+    }
+
+    async fn seed_priced_holding(pool: &sqlx::sqlite::SqlitePool) {
         let (instrument, _) = instruments::upsert(
-            &state.pool,
+            pool,
             &crate::db::instruments::NewInstrument {
                 symbol: "MSFT".to_owned(),
                 exchange: "NASDAQ".to_owned(),
@@ -258,7 +285,7 @@ mod tests {
         .await
         .expect("instrument upsert should succeed");
         transactions::insert(
-            &state.pool,
+            pool,
             &crate::db::transactions::NewTransaction {
                 instrument_id: instrument.id,
                 kind: crate::domain::TransactionKind::Buy,
@@ -276,7 +303,7 @@ mod tests {
         .expect("transaction insert should succeed");
 
         provider_symbols::upsert(
-            &state.pool,
+            pool,
             &crate::db::provider_symbols::NewProviderSymbol {
                 instrument_id: instrument.id,
                 provider: MarketDataProvider::Yahoo,
@@ -290,8 +317,6 @@ mod tests {
         )
         .await
         .expect("provider symbol upsert should succeed");
-
-        (state, price_provider, gate)
     }
 
     #[tokio::test]
@@ -666,6 +691,130 @@ mod tests {
 
         assert!(application.launch_refresh.is_some());
         runtime.block_on(application.shutdown());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A file-backed application whose price provider holds every call it is told to.
+    async fn refreshable_application(
+        config: &AppConfig,
+        seed: bool,
+    ) -> (Application, FakePriceProvider) {
+        let mut application = Application::build(config, AssetPolicy::Optional)
+            .await
+            .expect("application should build");
+        if seed {
+            seed_priced_holding(&application.state.pool).await;
+        }
+        let price_provider = FakePriceProvider::with_provider(MarketDataProvider::Yahoo);
+        price_provider.block_next_call_on(Arc::new(Notify::new()));
+        price_provider.push_response(Ok(Vec::new()));
+        application.state.market_data = Arc::new(MarketDataService::with_providers(
+            price_provider.clone(),
+            FakeFxRateProvider::with_provider(FxProvider::Frankfurter),
+        ));
+        (application, price_provider)
+    }
+
+    fn refreshable_config(root: &std::path::Path) -> AppConfig {
+        let mut config = file_config(Mode::Production, root, root.join("assets"));
+        config.market_data_refresh_enabled = true;
+        config.launch_refresh_enabled = true;
+        config
+    }
+
+    async fn wait_for_price_call(price_provider: &FakePriceProvider) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while price_provider.calls().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the refresh should ask the price provider");
+    }
+
+    async fn assert_reopening_refreshes_at_once(config: &AppConfig) {
+        let (mut reopened, price_provider) = refreshable_application(config, false).await;
+        let interrupted = market_data_runs::latest(&reopened.state.pool)
+            .await
+            .expect("latest run reads")
+            .expect("the interrupted run is recorded");
+        assert_eq!(interrupted.status, "FAILED");
+        assert_eq!(interrupted.message.as_deref(), Some("cancelled"));
+
+        reopened.start_launch_refresh(config);
+        wait_for_price_call(&price_provider).await;
+        reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn closing_during_the_launch_refresh_lets_the_next_launch_refresh() {
+        let root = unique_assets_dir("restart-launch-refresh");
+        let config = refreshable_config(&root);
+        let (mut application, price_provider) = refreshable_application(&config, true).await;
+        application.start_launch_refresh(&config);
+        wait_for_price_call(&price_provider).await;
+
+        application.shutdown().await;
+
+        assert_reopening_refreshes_at_once(&config).await;
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn closing_during_a_manual_refresh_lets_the_next_launch_refresh() {
+        let root = unique_assets_dir("restart-manual-refresh");
+        let config = refreshable_config(&root);
+        let (mut application, price_provider) = refreshable_application(&config, true).await;
+        let state = application.state.clone();
+        let manual = tokio::spawn(async move {
+            state
+                .market_data
+                .refresh(
+                    &state.pool,
+                    &state.clock,
+                    crate::market_data::RefreshTrigger::Manual,
+                    crate::market_data::RefreshPricesRequest {
+                        mode: crate::market_data::RefreshMode::Latest,
+                        start_date: None,
+                        end_date: None,
+                    },
+                )
+                .await
+        });
+        wait_for_price_call(&price_provider).await;
+
+        application.shutdown().await;
+
+        assert_reopening_refreshes_at_once(&config).await;
+        manual.abort();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn closing_leaves_another_processes_refresh_running() {
+        let root = unique_assets_dir("restart-other-owner");
+        let config = refreshable_config(&root);
+        let (mut application, _) = refreshable_application(&config, false).await;
+        market_data_runs::try_claim_run(
+            &application.state.pool,
+            "MANUAL",
+            "another-process",
+            application.state.clock.now_utc(),
+            market_data_runs::REFRESH_CLAIM_STALE_AFTER,
+        )
+        .await
+        .expect("claim succeeds");
+
+        application.shutdown().await;
+
+        let (mut reopened, _) = refreshable_application(&config, false).await;
+        let run = market_data_runs::latest(&reopened.state.pool)
+            .await
+            .expect("latest run reads")
+            .expect("the other process's run is recorded");
+        assert_eq!(run.status, "RUNNING");
+        assert_eq!(run.claim_owner.as_deref(), Some("another-process"));
+        reopened.shutdown().await;
         let _ = fs::remove_dir_all(root);
     }
 
