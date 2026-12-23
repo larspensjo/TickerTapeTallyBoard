@@ -10,7 +10,6 @@ import {
   useEffect,
   useId,
   useMemo,
-  useReducer,
   useRef,
   useState,
 } from "react";
@@ -26,12 +25,12 @@ import {
   CONVICTION_OPTIONS,
   type ConvictionEditAction,
   type ConvictionEdits,
-  convictionEditsReducer,
+  convictionChangeCount,
+  convictionEditsStatus,
   convictionLabel,
   effectiveConviction,
   holdingConvictionSearchText,
   holdingValueSortField,
-  pendingConvictionChanges,
   targetGapBar,
   targetGapPercentField,
   watchlistTargetsHint,
@@ -61,7 +60,16 @@ import {
 interface HoldingsTableMeta {
   edits: ConvictionEdits;
   canEditConviction: boolean;
-  dispatchEdits: Dispatch<ConvictionEditAction>;
+  dispatchEdits?: Dispatch<ConvictionEditAction>;
+}
+
+export interface ConvictionEditing {
+  edits: ConvictionEdits;
+  pendingChanges: ConvictionChange[];
+  dispatch: Dispatch<ConvictionEditAction>;
+  onSave: () => void;
+  isSaving: boolean;
+  error: string | null;
 }
 
 export interface HoldingsTableHighlightRequest {
@@ -464,7 +472,7 @@ function convictionCell(holding: Holding, meta: HoldingsTableMeta) {
         aria-label={`Conviction for ${holding.instrument.name.trim() || holding.instrument.ticker || "Unnamed instrument"}`}
         title={dirty ? `Unsaved change from ${saved}` : undefined}
         onChange={(event) =>
-          meta.dispatchEdits({
+          meta.dispatchEdits?.({
             type: "stage",
             instrumentId: holding.instrument.id,
             saved,
@@ -634,10 +642,7 @@ export function HoldingsTable({
   onIncludeWatchlistChange,
   hiddenWatchlistPoolCount = 0,
   highlightRequest = null,
-  canEditConviction = false,
-  onApplyConvictions,
-  isApplyingConvictions = false,
-  applyError = null,
+  convictionEditing = null,
 }: {
   holdings: Holding[];
   filter: string;
@@ -646,10 +651,8 @@ export function HoldingsTable({
   onIncludeWatchlistChange?: (includeWatchlist: boolean) => void;
   hiddenWatchlistPoolCount?: number;
   highlightRequest?: HoldingsTableHighlightRequest | null;
-  canEditConviction?: boolean;
-  onApplyConvictions?: (changes: ConvictionChange[]) => Promise<void>;
-  isApplyingConvictions?: boolean;
-  applyError?: string | null;
+  /** Null when convictions are read-only. */
+  convictionEditing?: ConvictionEditing | null;
 }) {
   const [sorting, handleSortingChange] = usePersistentSorting(
     HOLDINGS_SORTING_KEY,
@@ -657,28 +660,13 @@ export function HoldingsTable({
     DEFAULT_SORTING,
   );
   const columnHelpId = useId();
-  const [edits, dispatchEdits] = useReducer(convictionEditsReducer, {});
   const rowRefs = useRef(new Map<number, HTMLTableRowElement>());
   const [activeHighlight, setActiveHighlight] =
     useState<HoldingsTableHighlightRequest | null>(null);
   const lastHandledToken = useRef<number | null>(null);
-  // Drop edits a background refetch has made match the saved value, so Apply
-  // never fires a no-op write.
-  const pendingChanges = pendingConvictionChanges(edits, holdings);
+  const pendingChanges = convictionEditing?.pendingChanges ?? [];
   const dirty = pendingChanges.length > 0;
-  const handleApply = () => {
-    if (!onApplyConvictions || !dirty || isApplyingConvictions) return;
-    onApplyConvictions(pendingChanges)
-      .then(() => {
-        // Clear staged edits only after a successful save; the refetched
-        // holdings then carry the new saved convictions and pool-wide targets.
-        dispatchEdits({ type: "discard" });
-      })
-      .catch(() => {
-        // Keep staged edits so the user can retry; the error is surfaced via
-        // the applyError message below.
-      });
-  };
+  const isSaving = convictionEditing?.isSaving ?? false;
   const tableRows = useMemo<RowView[]>(
     () =>
       holdings.map((holding) => ({
@@ -695,7 +683,11 @@ export function HoldingsTable({
     () => buildColumns(portfolioPercentages),
     [portfolioPercentages],
   );
-  const meta: HoldingsTableMeta = { edits, canEditConviction, dispatchEdits };
+  const meta: HoldingsTableMeta = {
+    edits: convictionEditing?.edits ?? {},
+    canEditConviction: convictionEditing !== null && !isSaving,
+    dispatchEdits: convictionEditing?.dispatch,
+  };
   const table = useTable({
     features: DATA_TABLE_FEATURES,
     data: tableRows,
@@ -708,6 +700,12 @@ export function HoldingsTable({
   });
   const visibleRows = table.getRowModel().rows.map((row) => row.original);
   const summary = computeHoldingsSummary(visibleRows, portfolioPercentages);
+  const editsStatus = convictionEditsStatus(
+    pendingChanges,
+    holdings,
+    new Set(visibleRows.map((row) => row.holding.instrument.id)),
+  );
+  const changeCount = convictionChangeCount(pendingChanges.length);
   const watchlistHint = watchlistTargetsHint(hiddenWatchlistPoolCount);
   const highlightedRow = highlightRequest
     ? (table
@@ -768,28 +766,35 @@ export function HoldingsTable({
             ) : null}
           </div>
         ) : null}
-        {canEditConviction ? (
+        {convictionEditing ? (
           <div className="toolbar-actions">
-            {applyError ? (
+            {convictionEditing.error ? (
               <span className="toolbar-error down" role="alert">
-                {applyError}
+                {convictionEditing.error}
               </span>
             ) : null}
+            <span className="toolbar-unsaved" role="status">
+              {editsStatus}
+            </span>
             <button
               type="button"
               className="button secondary"
-              onClick={() => dispatchEdits({ type: "discard" })}
-              disabled={!dirty || isApplyingConvictions}
+              onClick={() => convictionEditing.dispatch({ type: "discard" })}
+              disabled={!dirty || isSaving}
             >
-              Discard
+              {dirty ? `Discard ${changeCount}` : "Discard"}
             </button>
             <button
               type="button"
               className="button primary"
-              onClick={handleApply}
-              disabled={!dirty || isApplyingConvictions}
+              onClick={convictionEditing.onSave}
+              disabled={!dirty || isSaving}
             >
-              {isApplyingConvictions ? "Applying…" : "Apply conviction changes"}
+              {isSaving
+                ? "Saving…"
+                : dirty
+                  ? `Save ${changeCount}`
+                  : "Save changes"}
             </button>
           </div>
         ) : null}

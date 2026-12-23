@@ -7,20 +7,24 @@ import type {
 } from "../api/types";
 import { holdingsFundamentals } from "../test/companyFiguresFixtures";
 import {
+  type ConvictionEditState,
   type ConvictionEdits,
   convictionEditsReducer,
+  convictionEditsStatus,
   convictionEditsToChanges,
   effectiveConviction,
   gapBarGeometry,
   hasConvictionEdits,
   holdingConvictionSearchText,
   holdingValueSortField,
+  initialConvictionEditState,
   pendingConvictionChanges,
   TARGET_GAP_BAR_CLAMP_PERCENT,
   targetGapBar,
   targetGapPercentField,
   targetStatusRank,
   watchlistTargetsHint,
+  withSavedConvictions,
 } from "./holdingsConviction";
 
 function holding(id: number, conviction: Conviction): Holding {
@@ -64,41 +68,89 @@ function holding(id: number, conviction: Conviction): Holding {
 }
 
 describe("conviction edits reducer", () => {
+  const staged = (edits: ConvictionEdits): ConvictionEditState => ({
+    edits,
+    justSaved: null,
+  });
+
   it("stages a change that differs from the saved value", () => {
-    const state = convictionEditsReducer(
-      {},
-      { type: "stage", instrumentId: 1, saved: "Other", conviction: "High" },
-    );
-    expect(state).toEqual({ 1: "High" });
-    expect(hasConvictionEdits(state)).toBe(true);
+    const state = convictionEditsReducer(initialConvictionEditState, {
+      type: "stage",
+      instrumentId: 1,
+      saved: "Other",
+      conviction: "High",
+    });
+    expect(state.edits).toEqual({ 1: "High" });
+    expect(hasConvictionEdits(state.edits)).toBe(true);
   });
 
   it("clears a pending change when the saved value is re-selected", () => {
-    const staged: ConvictionEdits = { 1: "High" };
-    const state = convictionEditsReducer(staged, {
+    const state = convictionEditsReducer(staged({ 1: "High" }), {
       type: "stage",
       instrumentId: 1,
       saved: "Other",
       conviction: "Other",
     });
-    expect(state).toEqual({});
-    expect(hasConvictionEdits(state)).toBe(false);
+    expect(state.edits).toEqual({});
+    expect(hasConvictionEdits(state.edits)).toBe(false);
   });
 
   it("discards all staged changes", () => {
-    const staged: ConvictionEdits = { 1: "High", 2: "Low" };
-    expect(convictionEditsReducer(staged, { type: "discard" })).toEqual({});
+    expect(
+      convictionEditsReducer(staged({ 1: "High", 2: "Low" }), {
+        type: "discard",
+      }).edits,
+    ).toEqual({});
   });
 
   it("does not mutate the previous state", () => {
-    const staged: ConvictionEdits = { 1: "High" };
-    convictionEditsReducer(staged, {
+    const before = staged({ 1: "High" });
+    convictionEditsReducer(before, {
       type: "stage",
       instrumentId: 2,
       saved: "Other",
       conviction: "Low",
     });
-    expect(staged).toEqual({ 1: "High" });
+    expect(before).toEqual(staged({ 1: "High" }));
+  });
+
+  it("drops edits that arriving data matches and keeps the unlisted ones", () => {
+    const state = convictionEditsReducer(
+      staged({ 1: "High", 2: "Low", 3: "Medium" }),
+      {
+        type: "holdingsReceived",
+        revision: "2",
+        holdings: [holding(1, "High"), holding(2, "Other")],
+      },
+    );
+    expect(state.edits).toEqual({ 2: "Low", 3: "Medium" });
+  });
+
+  it("shows saved values over old data until newer data arrives", () => {
+    const old = [holding(1, "Other")];
+    const saved = convictionEditsReducer(staged({ 1: "High" }), {
+      type: "saved",
+      changes: [{ instrument_id: 1, conviction: "High" }],
+      shownRevision: "1",
+    });
+    expect(saved.edits).toEqual({});
+    expect(
+      withSavedConvictions(old, saved.justSaved)[0].instrument.conviction,
+    ).toBe("High");
+
+    const same = convictionEditsReducer(saved, {
+      type: "holdingsReceived",
+      revision: "1",
+      holdings: old,
+    });
+    expect(same).toBe(saved);
+
+    const newer = convictionEditsReducer(saved, {
+      type: "holdingsReceived",
+      revision: "2",
+      holdings: [holding(1, "Medium")],
+    });
+    expect(newer.justSaved).toBeNull();
   });
 });
 
@@ -120,6 +172,36 @@ describe("conviction edits serialization", () => {
       holdings,
     );
     expect(changes).toEqual([{ instrument_id: 2, conviction: "High" }]);
+  });
+});
+
+describe("conviction edits status", () => {
+  const holdings = [holding(1, "Other"), holding(2, "Other")];
+  const change = (instrument_id: number) =>
+    ({ instrument_id, conviction: "High" }) as const;
+
+  it("is empty when nothing is unsaved", () => {
+    expect(convictionEditsStatus([], holdings, new Set([1]))).toBeNull();
+  });
+
+  it("counts one or several changes in the visible rows", () => {
+    const visible = new Set([1, 2]);
+    expect(convictionEditsStatus([change(1)], holdings, visible)).toBe(
+      "1 unsaved change",
+    );
+    expect(
+      convictionEditsStatus([change(1), change(2)], holdings, visible),
+    ).toBe("2 unsaved changes");
+  });
+
+  it("separates rows the filter hides from rows missing from the list", () => {
+    expect(
+      convictionEditsStatus(
+        [change(1), change(2), change(3)],
+        holdings,
+        new Set([1]),
+      ),
+    ).toBe("3 unsaved changes: 1 hidden by the filter, 1 not in this list");
   });
 });
 
