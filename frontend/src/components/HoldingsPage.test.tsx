@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { holdingsFundamentals } from "../test/companyFiguresFixtures";
 import { HoldingsPage } from "./HoldingsPage";
+import { initialConvictionEditState } from "./holdingsConviction";
 
 const useHoldings = vi.fn();
 const useUpdateInstrumentConvictions = vi.fn();
@@ -125,6 +126,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const convictionEditing = {
+  state: initialConvictionEditState,
+  dispatch: vi.fn(),
+  save: vi.fn(),
+  isSaving: false,
+  error: null,
+};
+
 describe("HoldingsPage", () => {
   it.each([true, false])(
     "offers ledger entry for empty holdings only when mutable (%s)",
@@ -140,7 +149,7 @@ describe("HoldingsPage", () => {
 
       render(
         <MemoryRouter>
-          <HoldingsPage />
+          <HoldingsPage convictionEditing={convictionEditing} />
         </MemoryRouter>,
       );
 
@@ -167,7 +176,7 @@ describe("HoldingsPage", () => {
 
     render(
       <MemoryRouter>
-        <HoldingsPage />
+        <HoldingsPage convictionEditing={convictionEditing} />
       </MemoryRouter>,
     );
 
@@ -199,7 +208,7 @@ describe("HoldingsPage", () => {
 
     render(
       <MemoryRouter>
-        <HoldingsPage />
+        <HoldingsPage convictionEditing={convictionEditing} />
       </MemoryRouter>,
     );
 

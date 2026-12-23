@@ -1,6 +1,6 @@
 import { Plus } from "lucide-react";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useHoldings, useUpdateInstrumentConvictions } from "../api/queries";
+import { useHoldings } from "../api/queries";
 import {
   AddInstrumentDialog,
   type AddInstrumentSubmission,
@@ -10,14 +10,14 @@ import {
 import { AsyncBoundary } from "./AsyncBoundary";
 import { HoldingsTable } from "./HoldingsTable";
 import {
-  convictionEditsReducer,
-  initialConvictionEditState,
+  convictionEditsToChanges,
+  droppedConvictionNote,
   keptConvictionEditsNote,
-  pendingConvictionChanges,
   withSavedConvictions,
 } from "./holdingsConviction";
 import { LedgerEntryInvitation } from "./LedgerEntryInvitation";
 import { useAppMode } from "./useAppMode";
+import type { ConvictionEditingSession } from "./useConvictionEditing";
 
 export interface HoldingsPageState {
   includeWatchlist: boolean;
@@ -47,7 +47,11 @@ export function holdingsPageReducer(
   return state;
 }
 
-export function HoldingsPage() {
+export function HoldingsPage({
+  convictionEditing,
+}: {
+  convictionEditing: ConvictionEditingSession;
+}) {
   const [filter, setFilter] = useState("");
   const [addInstrumentOpen, setAddInstrumentOpen] = useState(false);
   const [addInstrumentNotice, setAddInstrumentNotice] = useState<string | null>(
@@ -64,25 +68,20 @@ export function HoldingsPage() {
   );
   const holdingsQuery = useHoldings(state.includeWatchlist);
   const { canMutate } = useAppMode();
-  const applyConvictions = useUpdateInstrumentConvictions();
-  // The edits live here, not in the table, because a failed refresh or an
-  // empty list takes the table off the page.
-  const [editState, dispatchEdits] = useReducer(
-    convictionEditsReducer,
-    initialConvictionEditState,
-  );
+  const { edits, justSaved, dropped } = convictionEditing.state;
   const received = holdingsQuery.data;
   const holdings = useMemo(
-    () => withSavedConvictions(received?.holdings ?? [], editState.justSaved),
-    [received, editState.justSaved],
+    () =>
+      received
+        ? withSavedConvictions(
+            received.data_revision,
+            received.holdings,
+            justSaved,
+          )
+        : [],
+    [received, justSaved],
   );
-  const pendingChanges = pendingConvictionChanges(editState.edits, holdings);
-  const nothingPending = pendingChanges.length === 0;
-  const {
-    isError: saveFailed,
-    isPending: isSaving,
-    reset: forgetSave,
-  } = applyConvictions;
+  const pendingChanges = convictionEditsToChanges(edits);
   const hiddenWatchlistPoolCount =
     holdingsQuery.data?.hidden_watchlist_pool_count ?? 0;
 
@@ -94,37 +93,6 @@ export function HoldingsPage() {
     const timer = setTimeout(() => setAddInstrumentNotice(null), 6000);
     return () => clearTimeout(timer);
   }, [addInstrumentNotice]);
-
-  useEffect(() => {
-    if (received) {
-      dispatchEdits({
-        type: "holdingsReceived",
-        revision: received.data_revision,
-        holdings: received.holdings,
-      });
-    }
-  }, [received]);
-
-  // A save error belongs to the edits that failed; it goes when they do.
-  useEffect(() => {
-    if (saveFailed && nothingPending) {
-      forgetSave();
-    }
-  }, [saveFailed, nothingPending, forgetSave]);
-
-  const saveConvictions = async () => {
-    try {
-      await applyConvictions.mutateAsync(pendingChanges);
-    } catch {
-      // The edits stay staged for a retry, and the error shows beside them.
-      return;
-    }
-    dispatchEdits({
-      type: "saved",
-      changes: pendingChanges,
-      shownRevision: received?.data_revision ?? null,
-    });
-  };
 
   const handleInstrumentCreated = (result: AddInstrumentSubmission) => {
     const revealIntent = revealAddInstrumentIntent({
@@ -174,13 +142,32 @@ export function HoldingsPage() {
             <p>{addInstrumentNotice}</p>
           </div>
         ) : null}
+        {dropped.length > 0 ? (
+          <div className="holdings-banner" role="alert">
+            <span className="status-chip compact">Not saved</span>
+            <div className="holdings-banner-notes">
+              {dropped.map((drop) => (
+                <p key={drop.instrumentId}>{droppedConvictionNote(drop)}</p>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="button secondary compact"
+              onClick={() =>
+                convictionEditing.dispatch({ type: "droppedDismissed" })
+              }
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         <AsyncBoundary
           isPending={holdingsQuery.isPending}
           isError={holdingsQuery.isError}
           isEmpty={
             holdings.length === 0 &&
             hiddenWatchlistPoolCount === 0 &&
-            nothingPending
+            pendingChanges.length === 0
           }
           errorMessage={[
             "Could not load data.",
@@ -212,13 +199,14 @@ export function HoldingsPage() {
             convictionEditing={
               canMutate
                 ? {
-                    edits: editState.edits,
+                    edits,
                     pendingChanges,
-                    dispatch: dispatchEdits,
-                    onSave: () => void saveConvictions(),
-                    isSaving,
-                    error: applyConvictions.error
-                      ? `Could not save conviction changes: ${applyConvictions.error.message}`
+                    dispatch: convictionEditing.dispatch,
+                    revision: received?.data_revision ?? "",
+                    onSave: () => void convictionEditing.save(),
+                    isSaving: convictionEditing.isSaving,
+                    error: convictionEditing.error
+                      ? `Could not save conviction changes: ${convictionEditing.error}`
                       : null,
                   }
                 : null

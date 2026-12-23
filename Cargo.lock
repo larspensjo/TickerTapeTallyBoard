@@ -4498,7 +4498,7 @@ dependencies = [
 
 [[package]]
 name = "ticker-tape-tally-board-backend"
-version = "0.44.2"
+version = "0.44.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -4523,7 +4523,7 @@ dependencies = [
 
 [[package]]
 name = "ticker-tape-tally-board-desktop"
-version = "0.44.2"
+version = "0.44.3"
 dependencies = [
  "axum",
  "futures",

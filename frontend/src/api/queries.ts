@@ -155,13 +155,17 @@ export function lookupInstrument(query: string) {
   return apiGet<InstrumentLookupResponse>(`/api/instruments/lookup?${search}`);
 }
 
-export function useHoldings(includeWatchlist = false) {
+export function useHoldings(
+  includeWatchlist = false,
+  options: VersionedQueryOptions<HoldingsResponse> = {},
+) {
   const search = new URLSearchParams();
   if (includeWatchlist) search.set("include_watchlist", "true");
   const qs = search.toString();
   return useVersionedQuery<HoldingsResponse>(
     ["holdings", includeWatchlist],
     `/api/holdings${qs ? `?${qs}` : ""}`,
+    options,
   );
 }
 
@@ -303,6 +307,8 @@ export function useUpsertInstrument() {
 export interface ConvictionChange {
   instrument_id: number;
   conviction: Conviction;
+  /** The saved value this replaces; the save is refused if it has moved. */
+  expected_conviction: Conviction;
 }
 
 /** Save one instrument's conviction (Asset Detail). */
@@ -342,16 +348,31 @@ export function useDeleteInstrument() {
 
 /**
  * Apply several conviction changes at once (Holdings apply-all). The backend
- * validates every id and writes them in one transaction; targets are pool-wide,
- * so holdings must refetch after applying.
+ * validates every change and writes them in one transaction; targets are
+ * pool-wide, so holdings must refetch after applying. Resolves to the first
+ * data revision that contains the changes, if the backend named one.
  */
 export function useUpdateInstrumentConvictions() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (changes: ConvictionChange[]) =>
-      apiSend<Instrument[]>("PUT", "/api/instruments/convictions", { changes }),
-    onSuccess: () => {
+    mutationFn: async (input: {
+      changes: ConvictionChange[];
+      ledger_id: string;
+    }) => {
+      const response = await apiSendWithStatus<Instrument[]>(
+        "PUT",
+        "/api/instruments/convictions",
+        input,
+      );
+      return response.revision;
+    },
+    // A refusal means the lists are out of date, but it does not move the
+    // revision, so they would not refetch by themselves.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["holdings"] });
+    },
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ["data-version"] });
     },
   });

@@ -16,6 +16,9 @@ const UPDATE_ISIN_SQL: &str = "UPDATE instruments SET isin = ? WHERE id = ? \
      RETURNING id, symbol, exchange, name, type, currency, isin, conviction";
 const UPDATE_CONVICTION_SQL: &str = "UPDATE instruments SET conviction = ? WHERE id = ? \
      RETURNING id, symbol, exchange, name, type, currency, isin, conviction";
+const REPLACE_CONVICTION_SQL: &str = "UPDATE instruments SET conviction = ?1 \
+     WHERE id = ?2 AND (?3 IS NULL OR conviction IN (?1, ?3)) \
+     RETURNING id, symbol, exchange, name, type, currency, isin, conviction";
 const DELETE_SQL: &str = "DELETE FROM instruments WHERE id = ?";
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -376,17 +379,17 @@ pub async fn update_conviction(
     id: i64,
     conviction: &str,
 ) -> Result<Option<InstrumentRow>, RepoError> {
-    let row = sqlx::query_as::<_, InstrumentRow>(UPDATE_CONVICTION_SQL)
-        .bind(conviction)
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+    let mut tx = pool.begin().await?;
+    let row = update_conviction_in_tx(&mut tx, id, conviction).await?;
+    tx.commit().await?;
     Ok(row)
 }
 
 /// Set conviction for one instrument inside a caller-managed transaction. Used
 /// by the import commit path so conviction changes land atomically with the
-/// ledger writes. Returns `None` when no instrument has that id.
+/// ledger writes. Returns `None` when no instrument has that id. The data
+/// revision moves with the write, so no reader sees the new value under the old
+/// revision.
 pub async fn update_conviction_in_tx(
     conn: &mut SqliteConnection,
     id: i64,
@@ -397,6 +400,9 @@ pub async fn update_conviction_in_tx(
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
+    if row.is_some() {
+        crate::data_revision::bump(&mut *conn).await?;
+    }
     Ok(row)
 }
 
@@ -408,36 +414,89 @@ pub async fn delete_in_tx(conn: &mut SqliteConnection, id: i64) -> Result<u64, R
     Ok(result.rows_affected())
 }
 
-/// Apply several conviction changes in one SQL transaction. Every id must exist;
-/// if any is unknown the whole batch is rolled back and `Ok(None)` is returned so
-/// the caller can surface a 404 without partially applying changes. On success
-/// returns the updated rows in the same order as `changes`.
+/// One conviction write of a batch, as DB strings. With `expected` set, the
+/// write goes through only while that is still the stored value.
+#[derive(Clone, Debug)]
+pub struct ConvictionWrite {
+    pub id: i64,
+    pub conviction: String,
+    pub expected: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum ConvictionWriteOutcome {
+    /// The updated rows, in the order of the changes.
+    Written(Vec<InstrumentRow>),
+    UnknownInstrument,
+    /// A stored value is neither the expected one nor already the wanted one.
+    Changed,
+    /// The changes were made on another ledger, whose ids mean other things.
+    OtherLedger,
+}
+
+/// Apply several conviction changes in one SQL transaction, all or none. An
+/// unknown id, a value that has moved since the caller read it, or a ledger
+/// other than `ledger_id` (when given) rolls the whole batch back.
 pub async fn update_convictions(
     pool: &SqlitePool,
-    changes: &[(i64, String)],
-) -> Result<Option<Vec<InstrumentRow>>, RepoError> {
+    changes: &[ConvictionWrite],
+    ledger_id: Option<&str>,
+) -> Result<ConvictionWriteOutcome, RepoError> {
     let mut tx = pool.begin().await?;
     let mut updated = Vec::with_capacity(changes.len());
-    for (id, conviction) in changes {
-        match update_conviction_in_tx(&mut tx, *id, conviction).await? {
-            Some(row) => updated.push(row),
-            None => {
-                tx.rollback().await?;
-                return Ok(None);
-            }
+    for change in changes {
+        let row = sqlx::query_as::<_, InstrumentRow>(REPLACE_CONVICTION_SQL)
+            .bind(&change.conviction)
+            .bind(change.id)
+            .bind(&change.expected)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(row) = row {
+            updated.push(row);
+            continue;
+        }
+        let exists = sqlx::query_as::<_, InstrumentRow>(FIND_SQL)
+            .bind(change.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+        tx.rollback().await?;
+        return Ok(if exists {
+            ConvictionWriteOutcome::Changed
+        } else {
+            ConvictionWriteOutcome::UnknownInstrument
+        });
+    }
+    // Checked after the writes, so the transaction starts by taking the write
+    // lock instead of upgrading from a read.
+    if let Some(expected) = ledger_id {
+        if crate::data_revision::ledger_id(&mut *tx).await? != expected {
+            tx.rollback().await?;
+            return Ok(ConvictionWriteOutcome::OtherLedger);
         }
     }
+    if !updated.is_empty() {
+        crate::data_revision::bump(&mut *tx).await?;
+    }
     tx.commit().await?;
-    Ok(Some(updated))
+    Ok(ConvictionWriteOutcome::Written(updated))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         find, find_by_isin, update_conviction, update_convictions, upsert, upsert_in_tx,
-        NewInstrument,
+        ConvictionWrite, ConvictionWriteOutcome, NewInstrument,
     };
     use crate::db::memory_pool;
+
+    fn write(id: i64, conviction: &str, expected: Option<&str>) -> ConvictionWrite {
+        ConvictionWrite {
+            id,
+            conviction: conviction.to_owned(),
+            expected: expected.map(str::to_owned),
+        }
+    }
 
     fn avanza(isin: &str) -> NewInstrument {
         NewInstrument {
@@ -575,13 +634,16 @@ mod tests {
             .await
             .expect("upsert");
 
-        let updated = update_convictions(
+        let outcome = update_convictions(
             &pool,
-            &[(a.id, "LOW".to_owned()), (b.id, "HIGH".to_owned())],
+            &[write(a.id, "LOW", None), write(b.id, "HIGH", None)],
+            None,
         )
         .await
-        .expect("bulk update")
-        .expect("all ids exist");
+        .expect("bulk update");
+        let ConvictionWriteOutcome::Written(updated) = outcome else {
+            panic!("all ids exist: {outcome:?}");
+        };
         assert_eq!(updated.len(), 2);
         assert_eq!(updated[0].conviction, "LOW");
         assert_eq!(updated[1].conviction, "HIGH");
@@ -589,13 +651,64 @@ mod tests {
         // An unknown id in the batch rolls back every change.
         let result = update_convictions(
             &pool,
-            &[(a.id, "MEDIUM".to_owned()), (9999, "MEDIUM".to_owned())],
+            &[write(a.id, "MEDIUM", None), write(9999, "MEDIUM", None)],
+            None,
         )
         .await
         .expect("bulk update");
-        assert!(result.is_none());
+        assert!(matches!(result, ConvictionWriteOutcome::UnknownInstrument));
         let reloaded = find(&pool, a.id).await.expect("find").expect("row");
         assert_eq!(reloaded.conviction, "LOW", "rollback must preserve LOW");
+
+        // So does a value that is no longer the expected one.
+        let result = update_convictions(
+            &pool,
+            &[
+                write(a.id, "MEDIUM", Some("LOW")),
+                write(b.id, "MEDIUM", Some("OTHER")),
+            ],
+            None,
+        )
+        .await
+        .expect("bulk update");
+        assert!(matches!(result, ConvictionWriteOutcome::Changed));
+        let reloaded = find(&pool, a.id).await.expect("find").expect("row");
+        assert_eq!(reloaded.conviction, "LOW", "rollback must preserve LOW");
+
+        // A repeated save whose first answer was lost is not a conflict, and
+        // does not hold back a change that is still to be made.
+        let result = update_convictions(
+            &pool,
+            &[
+                write(b.id, "HIGH", Some("OTHER")),
+                write(a.id, "MEDIUM", Some("LOW")),
+            ],
+            None,
+        )
+        .await
+        .expect("bulk update");
+        assert!(matches!(result, ConvictionWriteOutcome::Written(_)));
+        let reloaded = find(&pool, a.id).await.expect("find").expect("row");
+        assert_eq!(reloaded.conviction, "MEDIUM");
+    }
+
+    #[tokio::test]
+    async fn conviction_writes_move_the_data_revision_with_them() {
+        let pool = memory_pool().await.expect("pool");
+        let (row, _) = upsert(&pool, &avanza("US7777777777"))
+            .await
+            .expect("upsert");
+        let revision = crate::data_revision::DataRevision::new(pool.clone());
+        let before = revision.current().await.expect("revision");
+        update_conviction(&pool, row.id, "LOW")
+            .await
+            .expect("update");
+        let single = revision.current().await.expect("revision");
+        assert_ne!(single, before);
+        update_convictions(&pool, &[write(row.id, "HIGH", Some("LOW"))], None)
+            .await
+            .expect("bulk update");
+        assert_ne!(revision.current().await.expect("revision"), single);
     }
 
     #[tokio::test]

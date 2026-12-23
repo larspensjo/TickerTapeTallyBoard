@@ -14,13 +14,15 @@ impl DataRevision {
         Self { pool }
     }
 
-    /// The current ledger-qualified revision. Clients treat this as opaque.
+    /// The current revision as `<ledger id>:<counter>`. The counter only grows,
+    /// so clients may order two revisions of one ledger.
     pub async fn current(&self) -> Result<String, sqlx::Error> {
         current(&self.pool).await
     }
 
     /// Record that stored data may have changed.
-    pub async fn bump(&self) -> Result<(), sqlx::Error> {
+    /// Returns the new revision.
+    pub async fn bump(&self) -> Result<String, sqlx::Error> {
         bump(&self.pool).await
     }
 }
@@ -36,14 +38,27 @@ where
     Ok(format!("{ledger_id}:{counter}"))
 }
 
-pub async fn bump<'e, E>(executor: E) -> Result<(), sqlx::Error>
+/// Identifies the ledger itself, whatever its data.
+pub async fn ledger_id<'e, E>(executor: E) -> Result<String, sqlx::Error>
 where
     E: Executor<'e, Database = sqlx::Sqlite>,
 {
-    sqlx::query("UPDATE data_revision SET counter = counter + 1 WHERE id = 1")
-        .execute(executor)
-        .await?;
-    Ok(())
+    sqlx::query_scalar("SELECT ledger_id FROM data_revision WHERE id = 1")
+        .fetch_one(executor)
+        .await
+}
+
+pub async fn bump<'e, E>(executor: E) -> Result<String, sqlx::Error>
+where
+    E: Executor<'e, Database = sqlx::Sqlite>,
+{
+    let (ledger_id, counter): (String, i64) = sqlx::query_as(
+        "UPDATE data_revision SET counter = counter + 1 WHERE id = 1 \
+         RETURNING ledger_id, counter",
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(format!("{ledger_id}:{counter}"))
 }
 
 #[cfg(test)]

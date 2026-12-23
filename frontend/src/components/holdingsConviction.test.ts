@@ -12,13 +12,12 @@ import {
   convictionEditsReducer,
   convictionEditsStatus,
   convictionEditsToChanges,
+  droppedConvictionNote,
   effectiveConviction,
   gapBarGeometry,
-  hasConvictionEdits,
   holdingConvictionSearchText,
   holdingValueSortField,
   initialConvictionEditState,
-  pendingConvictionChanges,
   TARGET_GAP_BAR_CLAMP_PERCENT,
   targetGapBar,
   targetGapPercentField,
@@ -67,118 +66,179 @@ function holding(id: number, conviction: Conviction): Holding {
   };
 }
 
+const edit = (to: Conviction, from: Conviction = "Other") => ({
+  name: "Alpha",
+  from,
+  to,
+  revision: "a:5",
+});
+
 describe("conviction edits reducer", () => {
   const staged = (edits: ConvictionEdits): ConvictionEditState => ({
+    ...initialConvictionEditState,
     edits,
-    justSaved: null,
+  });
+  const stage = (
+    instrumentId: number,
+    conviction: Conviction,
+    revision = "a:5",
+  ) =>
+    ({
+      type: "stage",
+      instrumentId,
+      name: "Alpha",
+      saved: "Other",
+      conviction,
+      revision,
+    }) as const;
+  const received = (revision: string, holdings: Holding[]) =>
+    ({ type: "allHoldingsReceived", revision, holdings }) as const;
+  const saved = convictionEditsReducer(staged({ 1: edit("High") }), {
+    type: "saved",
+    changes: [
+      { instrument_id: 1, conviction: "High", expected_conviction: "Other" },
+    ],
+    revision: "a:7",
   });
 
-  it("stages a change that differs from the saved value", () => {
-    const state = convictionEditsReducer(initialConvictionEditState, {
-      type: "stage",
-      instrumentId: 1,
-      saved: "Other",
-      conviction: "High",
-    });
-    expect(state.edits).toEqual({ 1: "High" });
-    expect(hasConvictionEdits(state.edits)).toBe(true);
+  it("stages a change with the value it replaces, without mutating", () => {
+    const before = staged({ 1: edit("High") });
+    const state = convictionEditsReducer(before, stage(2, "Low"));
+    expect(state.edits).toEqual({ 1: edit("High"), 2: edit("Low") });
+    expect(before).toEqual(staged({ 1: edit("High") }));
   });
 
   it("clears a pending change when the saved value is re-selected", () => {
-    const state = convictionEditsReducer(staged({ 1: "High" }), {
-      type: "stage",
-      instrumentId: 1,
-      saved: "Other",
-      conviction: "Other",
-    });
+    const state = convictionEditsReducer(
+      staged({ 1: edit("High") }),
+      stage(1, "Other"),
+    );
     expect(state.edits).toEqual({});
-    expect(hasConvictionEdits(state.edits)).toBe(false);
   });
 
   it("discards all staged changes", () => {
     expect(
-      convictionEditsReducer(staged({ 1: "High", 2: "Low" }), {
+      convictionEditsReducer(staged({ 1: edit("High"), 2: edit("Low") }), {
         type: "discard",
       }).edits,
     ).toEqual({});
   });
 
-  it("does not mutate the previous state", () => {
-    const before = staged({ 1: "High" });
-    convictionEditsReducer(before, {
-      type: "stage",
-      instrumentId: 2,
-      saved: "Other",
-      conviction: "Low",
-    });
-    expect(before).toEqual(staged({ 1: "High" }));
-  });
-
-  it("drops edits that arriving data matches and keeps the unlisted ones", () => {
+  it("keeps an edit only while the value it replaces still stands", () => {
     const state = convictionEditsReducer(
-      staged({ 1: "High", 2: "Low", 3: "Medium" }),
-      {
-        type: "holdingsReceived",
-        revision: "2",
-        holdings: [holding(1, "High"), holding(2, "Other")],
-      },
+      staged({
+        1: edit("High"),
+        2: edit("Low"),
+        3: edit("Medium"),
+        4: edit("Low"),
+      }),
+      received("a:6", [
+        holding(1, "High"),
+        holding(2, "Other"),
+        holding(3, "Low"),
+      ]),
     );
-    expect(state.edits).toEqual({ 2: "Low", 3: "Medium" });
+    expect(state.edits).toEqual({ 2: edit("Low") });
+    expect(state.dropped.map(droppedConvictionNote)).toEqual([
+      "Alpha was changed to Low elsewhere, so your unsaved Medium was dropped.",
+      "Alpha no longer exists, so your unsaved Low was dropped.",
+    ]);
   });
 
-  it("shows saved values over old data until newer data arrives", () => {
-    const old = [holding(1, "Other")];
-    const saved = convictionEditsReducer(staged({ 1: "High" }), {
-      type: "saved",
-      changes: [{ instrument_id: 1, conviction: "High" }],
-      shownRevision: "1",
-    });
-    expect(saved.edits).toEqual({});
+  it("leaves the state alone when no edit is affected", () => {
+    const before = staged({ 1: edit("High") });
     expect(
-      withSavedConvictions(old, saved.justSaved)[0].instrument.conviction,
-    ).toBe("High");
+      convictionEditsReducer(before, received("a:6", [holding(1, "Other")])),
+    ).toBe(before);
+  });
 
-    const same = convictionEditsReducer(saved, {
-      type: "holdingsReceived",
-      revision: "1",
-      holdings: old,
-    });
-    expect(same).toBe(saved);
+  it.each([
+    ["another value", [holding(1, "Low")]],
+    ["the wanted value", [holding(1, "High")]],
+    ["no such instrument", []],
+  ])("ignores older data that shows %s", (_name, holdings) => {
+    const before = staged({ 1: edit("High") });
+    expect(convictionEditsReducer(before, received("a:4", holdings))).toBe(
+      before,
+    );
+  });
 
-    const newer = convictionEditsReducer(saved, {
-      type: "holdingsReceived",
-      revision: "2",
-      holdings: [holding(1, "Medium")],
+  it("drops edits of another ledger, even where id and value agree", () => {
+    const before = staged({ 1: edit("High") });
+    const note =
+      "Alpha belongs to another ledger than the one now open, so your unsaved High was dropped.";
+    const arrived = convictionEditsReducer(
+      before,
+      received("b:1", [holding(1, "Other")]),
+    );
+    expect(arrived.edits).toEqual({});
+    expect(arrived.dropped.map(droppedConvictionNote)).toEqual([note]);
+
+    const editedThere = convictionEditsReducer(before, stage(2, "Low", "b:1"));
+    expect(Object.keys(editedThere.edits)).toEqual(["2"]);
+    expect(editedThere.dropped.map(droppedConvictionNote)).toEqual([note]);
+  });
+
+  it("forgets the note about an instrument that is edited again", () => {
+    const dropped = convictionEditsReducer(
+      staged({ 1: edit("High") }),
+      received("a:6", [holding(1, "Low")]),
+    );
+    expect(dropped.dropped).toHaveLength(1);
+    expect(convictionEditsReducer(dropped, stage(1, "Medium")).dropped).toEqual(
+      [],
+    );
+  });
+
+  it("shows saved values over all data from before the save", () => {
+    const shown = (revision: string) =>
+      withSavedConvictions(revision, [holding(1, "Medium")], saved.justSaved)[0]
+        .instrument.conviction;
+    expect(saved.edits).toEqual({});
+    expect(["a:5", "a:6", "a:7", "b:1"].map(shown)).toEqual([
+      "High",
+      "High",
+      "Medium",
+      "Medium",
+    ]);
+  });
+
+  it("judges an edit made after a save only by data that contains the save", () => {
+    const again = convictionEditsReducer(saved, {
+      ...stage(1, "Other"),
+      saved: "High",
     });
-    expect(newer.justSaved).toBeNull();
+    // A price refresh that overlapped the save: newer than the screen, older
+    // than the save, and still showing the value the user now wants back.
+    expect(
+      convictionEditsReducer(again, received("a:6", [holding(1, "Other")])),
+    ).toBe(again);
+    expect(
+      convictionEditsReducer(again, received("a:7", [holding(1, "Other")]))
+        .edits,
+    ).toEqual({});
   });
 });
 
 describe("conviction edits serialization", () => {
-  it("converts staged edits into API changes", () => {
-    const changes = convictionEditsToChanges({ 3: "Medium", 7: "Low" });
-    expect(changes).toEqual([
-      { instrument_id: 3, conviction: "Medium" },
-      { instrument_id: 7, conviction: "Low" },
+  it("sends each change with the value it expects to replace", () => {
+    expect(
+      convictionEditsToChanges({ 3: edit("Medium"), 7: edit("Low", "High") }),
+    ).toEqual([
+      { instrument_id: 3, conviction: "Medium", expected_conviction: "Other" },
+      { instrument_id: 7, conviction: "Low", expected_conviction: "High" },
     ]);
-  });
-
-  it("drops staged edits that already match the saved conviction", () => {
-    // Instrument 1's saved value is "Other" (from the holding factory), so a
-    // staged "Other" is a no-op; a staged "High" is a real change.
-    const holdings = [holding(1, "Other"), holding(2, "Other")];
-    const changes = pendingConvictionChanges(
-      { 1: "Other", 2: "High" },
-      holdings,
-    );
-    expect(changes).toEqual([{ instrument_id: 2, conviction: "High" }]);
   });
 });
 
 describe("conviction edits status", () => {
   const holdings = [holding(1, "Other"), holding(2, "Other")];
   const change = (instrument_id: number) =>
-    ({ instrument_id, conviction: "High" }) as const;
+    ({
+      instrument_id,
+      conviction: "High",
+      expected_conviction: "Other",
+    }) as const;
 
   it("is empty when nothing is unsaved", () => {
     expect(convictionEditsStatus([], holdings, new Set([1]))).toBeNull();
@@ -209,7 +269,7 @@ describe("effective conviction", () => {
   it("prefers a staged edit over the saved value", () => {
     const h = holding(1, "Other");
     expect(effectiveConviction(h, {})).toBe("Other");
-    expect(effectiveConviction(h, { 1: "High" })).toBe("High");
+    expect(effectiveConviction(h, { 1: edit("High") })).toBe("High");
   });
 });
 

@@ -60,12 +60,15 @@ import {
 interface HoldingsTableMeta {
   edits: ConvictionEdits;
   canEditConviction: boolean;
+  revision: string;
   dispatchEdits?: Dispatch<ConvictionEditAction>;
 }
 
 export interface ConvictionEditing {
   edits: ConvictionEdits;
   pendingChanges: ConvictionChange[];
+  /** The data revision of the shown holdings. */
+  revision: string;
   dispatch: Dispatch<ConvictionEditAction>;
   onSave: () => void;
   isSaving: boolean;
@@ -462,6 +465,10 @@ function convictionCell(holding: Holding, meta: HoldingsTableMeta) {
   const saved = holding.instrument.conviction;
   const value = effectiveConviction(holding, meta.edits);
   const dirty = value !== saved;
+  const name =
+    holding.instrument.name.trim() ||
+    holding.instrument.ticker ||
+    "Unnamed instrument";
   const targetValue = holding.conviction_target.target_value_base;
   return (
     <div className="conviction-stack">
@@ -469,14 +476,16 @@ function convictionCell(holding: Holding, meta: HoldingsTableMeta) {
         className={dirty ? "conviction-select dirty" : "conviction-select"}
         value={value}
         disabled={!meta.canEditConviction}
-        aria-label={`Conviction for ${holding.instrument.name.trim() || holding.instrument.ticker || "Unnamed instrument"}`}
+        aria-label={`Conviction for ${name}`}
         title={dirty ? `Unsaved change from ${saved}` : undefined}
         onChange={(event) =>
           meta.dispatchEdits?.({
             type: "stage",
             instrumentId: holding.instrument.id,
+            name,
             saved,
             conviction: event.target.value as Conviction,
+            revision: meta.revision,
           })
         }
       >
@@ -686,6 +695,7 @@ export function HoldingsTable({
   const meta: HoldingsTableMeta = {
     edits: convictionEditing?.edits ?? {},
     canEditConviction: convictionEditing !== null && !isSaving,
+    revision: convictionEditing?.revision ?? "",
     dispatchEdits: convictionEditing?.dispatch,
   };
   const table = useTable({

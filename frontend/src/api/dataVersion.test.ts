@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type DataVersion,
+  isOlderRevision,
   type RefreshProgress,
   selectRefreshing,
   selectRefreshProgress,
@@ -15,6 +16,13 @@ const version: DataVersion = {
   prices_refreshing: false,
   refresh_progress: null,
 };
+
+it("orders revisions by number, within one ledger only", () => {
+  expect(isOlderRevision("a:9", "a:10")).toBe(true);
+  expect(isOlderRevision("a:10", "a:10")).toBe(false);
+  expect(isOlderRevision("a:10", "a:9")).toBe(false);
+  expect(isOlderRevision("a:9", "b:10")).toBe(false);
+});
 
 it("selectors pick only their fields", () => {
   const progress: RefreshProgress = {

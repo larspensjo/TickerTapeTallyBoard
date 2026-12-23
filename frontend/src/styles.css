@@ -1976,6 +1976,14 @@ th.number-head .sort-button {
   color: var(--text-primary);
 }
 
+.holdings-banner-notes {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: var(--space-1);
+}
+
 .holdings-banner p {
   margin: 0;
   color: var(--text-primary);

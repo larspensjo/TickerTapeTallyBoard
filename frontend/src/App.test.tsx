@@ -32,6 +32,9 @@ vi.mock("./api/queries", () => ({
   useUpsertInstrument: () => ({ isPending: false }),
 }));
 vi.mock("./components/useAppMode", () => ({ useAppMode: () => useAppMode() }));
+vi.mock("./components/useConvictionEditing", () => ({
+  useConvictionEditing: () => null,
+}));
 vi.mock("./components/usePriceRefresh", () => ({
   usePriceRefresh: () => usePriceRefresh(),
 }));

@@ -136,27 +136,48 @@ impl HoldingResponse {
     }
 }
 
+/// Reads that a write overlaps are repeated this many times in all.
+const COHERENT_READ_ATTEMPTS: usize = 3;
+
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<HoldingsQuery>,
 ) -> Result<Json<HoldingsResponse>, ApiError> {
-    let valuation_date = state.clock.today();
-    let valued_holdings = load_valued_holdings(&state.pool, valuation_date).await?;
-    let (holdings, hidden_watchlist_pool_count) = build_holdings(
-        &state.pool,
-        &state.clock,
-        valuation_date,
-        valued_holdings,
-        query.include_watchlist,
-    )
-    .await?;
-    Ok(Json(HoldingsResponse {
-        holdings,
-        hidden_watchlist_pool_count,
-        data_revision: state.revision.current().await.map_err(|error| {
-            ApiError::internal(format!("could not read data revision: {error}"))
-        })?,
-    }))
+    let mut data_revision = current_revision(&state).await?;
+    let mut attempt = 1;
+    loop {
+        let valuation_date = state.clock.today();
+        let valued_holdings = load_valued_holdings(&state.pool, valuation_date).await?;
+        let (holdings, hidden_watchlist_pool_count) = build_holdings(
+            &state.pool,
+            &state.clock,
+            valuation_date,
+            valued_holdings,
+            query.include_watchlist,
+        )
+        .await?;
+        // Older values must never carry a newer revision: a client would take
+        // them for the outcome of a later change. If writes keep coming, the
+        // revision from before the read is the safe one to name.
+        let after = current_revision(&state).await?;
+        if after == data_revision || attempt == COHERENT_READ_ATTEMPTS {
+            return Ok(Json(HoldingsResponse {
+                holdings,
+                hidden_watchlist_pool_count,
+                data_revision,
+            }));
+        }
+        data_revision = after;
+        attempt += 1;
+    }
+}
+
+async fn current_revision(state: &AppState) -> Result<String, ApiError> {
+    state
+        .revision
+        .current()
+        .await
+        .map_err(|error| ApiError::internal(format!("could not read data revision: {error}")))
 }
 
 pub(super) async fn build_holdings(

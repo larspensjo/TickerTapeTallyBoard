@@ -1,3 +1,4 @@
+import { isOlderRevision, revisionLedger } from "../api/dataVersion";
 import type { ConvictionChange } from "../api/queries";
 import type {
   AvailabilityValue,
@@ -140,7 +141,7 @@ export function effectiveConviction(
   holding: Holding,
   edits: ConvictionEdits,
 ): Conviction {
-  return edits[holding.instrument.id] ?? holding.instrument.conviction;
+  return edits[holding.instrument.id]?.to ?? holding.instrument.conviction;
 }
 
 /** Extra searchable text for a holding: its saved conviction and target
@@ -189,42 +190,62 @@ export function targetGapPercentField(target: ConvictionTarget) {
   return target.target_gap_percent;
 }
 
-/**
- * Staged, not-yet-saved conviction edits keyed by instrument id. A key is
- * present only when the staged value differs from the saved value, so the map
- * being non-empty is exactly "there are unsaved changes".
- */
-export type ConvictionEdits = Record<number, Conviction>;
+/** One unsaved choice, and the saved value it was meant to replace. */
+export interface ConvictionEdit {
+  name: string;
+  from: Conviction;
+  to: Conviction;
+  /** The data the choice was made on. Older data cannot overrule it. */
+  revision: string;
+}
 
-/**
- * Staged edits plus the values a save has just written. Until the refreshed
- * holdings arrive the shown data still carries the old values, so the written
- * ones stand in for them; `shownRevision` names the data they replace.
- */
+/** Unsaved edits keyed by instrument id, all made on one ledger. */
+export type ConvictionEdits = Record<number, ConvictionEdit>;
+
+/** An edit that gave way, and why. */
+export interface DroppedConvictionEdit {
+  instrumentId: number;
+  name: string;
+  to: Conviction;
+  reason: { changedTo: Conviction } | "deleted" | "otherLedger";
+}
+
 export interface ConvictionEditState {
   edits: ConvictionEdits;
-  justSaved: { shownRevision: string | null; values: ConvictionEdits } | null;
+  /**
+   * Values written from here, with the first revision that contains each. They
+   * stand in for what older data says.
+   */
+  justSaved: Record<number, { conviction: Conviction; revision: string }>;
+  dropped: DroppedConvictionEdit[];
 }
 
 export const initialConvictionEditState: ConvictionEditState = {
   edits: {},
-  justSaved: null,
+  justSaved: {},
+  dropped: [],
 };
 
 export type ConvictionEditAction =
   | {
       type: "stage";
       instrumentId: number;
+      name: string;
       saved: Conviction;
       conviction: Conviction;
+      /** The data on screen when the choice was made. */
+      revision: string;
     }
   | { type: "discard" }
   | {
       type: "saved";
       changes: ConvictionChange[];
-      shownRevision: string | null;
+      /** The first revision that contains the changes, if known. */
+      revision: string | null;
     }
-  | { type: "holdingsReceived"; revision: string; holdings: Holding[] };
+  /** `holdings` must list every instrument: a missing one was deleted. */
+  | { type: "allHoldingsReceived"; revision: string; holdings: Holding[] }
+  | { type: "droppedDismissed" };
 
 export function convictionEditsReducer(
   state: ConvictionEditState,
@@ -232,106 +253,137 @@ export function convictionEditsReducer(
 ): ConvictionEditState {
   switch (action.type) {
     case "stage": {
-      const edits = { ...state.edits };
-      if (action.conviction === action.saved) {
-        // Selecting the saved value again clears the pending change.
-        delete edits[action.instrumentId];
-      } else {
-        edits[action.instrumentId] = action.conviction;
+      const { instrumentId, name, saved, conviction, revision } = action;
+      const { edits, dropped } = dropOtherLedgers(state, revision);
+      delete edits[instrumentId];
+      // Selecting the saved value again clears the pending change.
+      if (conviction !== saved) {
+        const written = state.justSaved[instrumentId]?.revision;
+        edits[instrumentId] = {
+          name,
+          from: saved,
+          to: conviction,
+          revision:
+            written && isOlderRevision(revision, written) ? written : revision,
+        };
       }
-      return { ...state, edits };
+      return {
+        ...state,
+        edits,
+        dropped: dropped.filter((drop) => drop.instrumentId !== instrumentId),
+      };
     }
     case "discard":
       return { ...state, edits: {} };
     case "saved": {
       const edits = { ...state.edits };
-      const values = { ...state.justSaved?.values };
+      const justSaved = { ...state.justSaved };
       for (const { instrument_id, conviction } of action.changes) {
         delete edits[instrument_id];
-        values[instrument_id] = conviction;
+        if (action.revision !== null) {
+          justSaved[instrument_id] = { conviction, revision: action.revision };
+        }
       }
-      return {
-        edits,
-        justSaved: { shownRevision: action.shownRevision, values },
-      };
+      return { ...state, edits, justSaved };
     }
-    case "holdingsReceived": {
-      const justSaved =
-        state.justSaved?.shownRevision === action.revision
-          ? state.justSaved
-          : null;
-      // An edit the data has caught up with is done. Left in place it would
-      // come back, and overwrite newer data, if the value changed again.
-      const pending = pendingConvictionChanges(
-        state.edits,
-        withSavedConvictions(action.holdings, justSaved),
-      );
-      if (
-        justSaved === state.justSaved &&
-        pending.length === Object.keys(state.edits).length
-      ) {
-        return state;
-      }
-      return {
-        edits: Object.fromEntries(
-          pending.map((change) => [change.instrument_id, change.conviction]),
-        ),
-        justSaved,
-      };
+    case "allHoldingsReceived":
+      return reconcileEdits(state, action.revision, action.holdings);
+    case "droppedDismissed":
+      return { ...state, dropped: [] };
+  }
+}
+
+/** Instrument ids mean other things in another ledger. */
+function dropOtherLedgers(state: ConvictionEditState, revision: string) {
+  const edits: ConvictionEdits = {};
+  const dropped = [...state.dropped];
+  for (const [key, edit] of Object.entries(state.edits)) {
+    const instrumentId = Number(key);
+    if (revisionLedger(edit.revision) === revisionLedger(revision)) {
+      edits[instrumentId] = edit;
+    } else {
+      const { name, to } = edit;
+      dropped.push({ instrumentId, name, to, reason: "otherLedger" });
     }
   }
+  return { edits, dropped };
+}
+
+/**
+ * Keeps only the edits whose saved value is still the one they were meant to
+ * replace. An edit the data has caught up with is done; one that a newer value
+ * or a deletion has overtaken gives way, and is reported. Data older than what
+ * the edit was made on says nothing about it.
+ */
+function reconcileEdits(
+  state: ConvictionEditState,
+  revision: string,
+  holdings: Holding[],
+): ConvictionEditState {
+  const saved = new Map(
+    holdings.map(({ instrument }) => [instrument.id, instrument.conviction]),
+  );
+  const { edits, dropped } = dropOtherLedgers(state, revision);
+  for (const [key, { name, from, to, revision: madeOn }] of Object.entries(
+    edits,
+  )) {
+    const instrumentId = Number(key);
+    const now = saved.get(instrumentId);
+    if (now === from || isOlderRevision(revision, madeOn)) {
+      continue;
+    }
+    delete edits[instrumentId];
+    if (now !== to) {
+      const reason = now === undefined ? "deleted" : { changedTo: now };
+      dropped.push({ instrumentId, name, to, reason });
+    }
+  }
+
+  return Object.keys(edits).length === Object.keys(state.edits).length
+    ? state
+    : { ...state, edits, dropped };
 }
 
 /** Holdings with the values a save has just written in place of older ones. */
 export function withSavedConvictions(
+  revision: string,
   holdings: Holding[],
   justSaved: ConvictionEditState["justSaved"],
 ): Holding[] {
-  if (justSaved === null) {
-    return holdings;
-  }
-
   return holdings.map((holding) => {
-    const conviction = justSaved.values[holding.instrument.id];
-    return conviction === undefined ||
-      conviction === holding.instrument.conviction
-      ? holding
-      : { ...holding, instrument: { ...holding.instrument, conviction } };
+    const saved = justSaved[holding.instrument.id];
+    return saved && isOlderRevision(revision, saved.revision)
+      ? {
+          ...holding,
+          instrument: { ...holding.instrument, conviction: saved.conviction },
+        }
+      : holding;
   });
 }
 
-export function hasConvictionEdits(edits: ConvictionEdits): boolean {
-  return Object.keys(edits).length > 0;
+/** Says why an unsaved change gave way. */
+export function droppedConvictionNote({
+  name,
+  to,
+  reason,
+}: DroppedConvictionEdit): string {
+  const what =
+    reason === "deleted"
+      ? `${name} no longer exists`
+      : reason === "otherLedger"
+        ? `${name} belongs to another ledger than the one now open`
+        : `${name} was changed to ${convictionLabel(reason.changedTo)} elsewhere`;
+  return `${what}, so your unsaved ${convictionLabel(to)} was dropped.`;
 }
 
 export function convictionEditsToChanges(
   edits: ConvictionEdits,
 ): ConvictionChange[] {
-  return Object.entries(edits).map(([instrumentId, conviction]) => ({
+  return Object.entries(edits).map(([instrumentId, { from, to }]) => ({
     instrument_id: Number(instrumentId),
-    conviction,
+    conviction: to,
+    expected_conviction: from,
   }));
-}
-
-/**
- * Staged changes that still differ from the currently saved conviction. A
- * background refetch can move a holding's saved value to match a staged edit;
- * such edits are no-ops and are dropped so Save is not enabled for a write
- * that would change nothing.
- */
-export function pendingConvictionChanges(
-  edits: ConvictionEdits,
-  holdings: Holding[],
-): ConvictionChange[] {
-  const saved = new Map(
-    holdings.map((holding) => [
-      holding.instrument.id,
-      holding.instrument.conviction,
-    ]),
-  );
-  return convictionEditsToChanges(edits).filter(
-    (change) => saved.get(change.instrument_id) !== change.conviction,
-  );
 }
 
 /** `1 change`, `3 changes`: the number that Save and Discard act on. */

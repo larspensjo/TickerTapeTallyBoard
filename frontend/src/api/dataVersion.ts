@@ -25,6 +25,25 @@ export interface DataVersion {
   refresh_progress: RefreshProgress | null;
 }
 
+function parseRevision(revision: string) {
+  const split = revision.lastIndexOf(":");
+  return {
+    ledger: revision.slice(0, Math.max(split, 0)),
+    counter: Number(revision.slice(split + 1)),
+  };
+}
+
+/** The ledger a revision (`<ledger id>:<counter>`) belongs to. */
+export function revisionLedger(revision: string): string {
+  return parseRevision(revision).ledger;
+}
+
+/** Whether `a` names older data than `b`, of the same ledger. */
+export function isOlderRevision(a: string, b: string): boolean {
+  const [left, right] = [parseRevision(a), parseRevision(b)];
+  return left.ledger === right.ledger && left.counter < right.counter;
+}
+
 export function versionToken(version: DataVersion): string {
   return `${version.data_revision}@${version.valuation_date}`;
 }

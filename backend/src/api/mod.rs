@@ -190,6 +190,9 @@ async fn demo_read_only_layer(
 /// A client error means the request was rejected before touching anything, so
 /// the revision stays put. A server error may follow committed writes, so it
 /// still publishes a revision to make those changes visible.
+///
+/// The response names the new revision in `x-data-revision`: data stamped with
+/// an older one may not contain the write.
 async fn data_revision_layer(
     State(state): State<AppState>,
     request: Request<Body>,
@@ -200,11 +203,18 @@ async fn data_revision_layer(
             request.uri().path(),
             "/api/prices/refresh" | "/prices/refresh"
         );
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
 
     if mutating && !response.status().is_client_error() {
-        if let Err(error) = state.revision.bump().await {
-            crate::engine_error!("failed to bump data revision after mutation: {error}");
+        match state.revision.bump().await {
+            Ok(revision) => {
+                if let Ok(value) = revision.parse() {
+                    response.headers_mut().insert("x-data-revision", value);
+                }
+            }
+            Err(error) => {
+                crate::engine_error!("failed to bump data revision after mutation: {error}");
+            }
         }
     }
 

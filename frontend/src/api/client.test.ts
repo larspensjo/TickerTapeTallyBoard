@@ -17,6 +17,7 @@ function mockResponse(status: number, body: unknown = undefined): Response {
   return {
     status,
     ok: status >= 200 && status < 300,
+    headers: new Headers({ "x-data-revision": "ledger:2" }),
     text: () => Promise.resolve(body === undefined ? "" : JSON.stringify(body)),
   } as unknown as Response;
 }
@@ -287,6 +288,7 @@ describe("apiSendWithStatus", () => {
     ).resolves.toEqual({
       status: 200,
       body: { ok: true },
+      revision: "ledger:2",
     });
   });
 });

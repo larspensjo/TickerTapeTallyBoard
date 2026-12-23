@@ -5,7 +5,9 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{error::ApiError, extract::ApiJson};
-use crate::db::instruments::{self, InstrumentRow, NewInstrument};
+use crate::db::instruments::{
+    self, ConvictionWrite, ConvictionWriteOutcome, InstrumentRow, NewInstrument,
+};
 use crate::domain::ConvictionLevel;
 use crate::ledger_writes::instruments::delete_unused_instrument;
 use crate::state::AppState;
@@ -203,37 +205,68 @@ pub async fn update_conviction(
 pub struct ConvictionChange {
     pub instrument_id: i64,
     pub conviction: ConvictionDto,
+    /// The saved value the caller means to replace. When given, a different
+    /// stored value refuses the batch instead of being overwritten.
+    #[serde(default)]
+    pub expected_conviction: Option<ConvictionDto>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateConvictions {
     pub changes: Vec<ConvictionChange>,
+    /// The ledger the changes were made on. When given, any other ledger
+    /// refuses them: the same ids name other instruments there.
+    #[serde(default)]
+    pub ledger_id: Option<String>,
 }
 
 /// `PUT /api/instruments/convictions` — apply several conviction changes in one
 /// SQL transaction. Used by the Holdings apply-all action. Any unknown id fails
-/// the whole batch with 404 so the frontend never sees a partial apply.
+/// the whole batch with 404, and a value that is no longer the expected one
+/// with 409, so the frontend never sees a partial apply.
 pub async fn update_convictions(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<UpdateConvictions>,
 ) -> Result<Json<Vec<InstrumentResponse>>, ApiError> {
     crate::api::reject_demo_mutation(&state)?;
 
-    let changes: Vec<(i64, String)> = body
+    let changes: Vec<ConvictionWrite> = body
         .changes
         .iter()
-        .map(|change| (change.instrument_id, change.conviction.db_str().to_owned()))
+        .map(|change| ConvictionWrite {
+            id: change.instrument_id,
+            conviction: change.conviction.db_str().to_owned(),
+            expected: change
+                .expected_conviction
+                .map(|expected| expected.db_str().to_owned()),
+        })
         .collect();
 
-    let rows = instruments::update_convictions(&state.pool, &changes)
-        .await?
-        .ok_or_else(|| {
-            ApiError::new(
-                axum::http::StatusCode::NOT_FOUND,
-                "not_found",
-                "one or more instrument ids in the batch do not exist",
-            )
-        })?;
+    let rows =
+        match instruments::update_convictions(&state.pool, &changes, body.ledger_id.as_deref())
+            .await?
+        {
+            ConvictionWriteOutcome::Written(rows) => rows,
+            ConvictionWriteOutcome::UnknownInstrument => {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "one or more instrument ids in the batch do not exist",
+                ))
+            }
+            ConvictionWriteOutcome::Changed => {
+                return Err(ApiError::conflict(
+                    "conviction_changed",
+                    "a conviction was changed elsewhere, so nothing was saved",
+                ))
+            }
+            ConvictionWriteOutcome::OtherLedger => {
+                return Err(ApiError::conflict(
+                    "other_ledger",
+                    "another ledger is open now, so nothing was saved",
+                ))
+            }
+        };
     let tickers = crate::db::instrument_tickers::list(&state.pool).await?;
     let body = rows
         .iter()
@@ -384,6 +417,94 @@ mod tests {
             .collect();
         assert!(convictions.contains(&"Low"));
         assert!(convictions.contains(&"High"));
+    }
+
+    #[tokio::test]
+    async fn bulk_update_replaces_the_expected_values_on_the_expected_ledger() {
+        let state = AppState::for_tests().await;
+        let a = create_instrument(&state, "AAA").await;
+        let b = create_instrument(&state, "BBB").await;
+        let revision = state.revision.current().await.expect("revision");
+        let (ledger, _) = revision.rsplit_once(':').expect("ledger and counter");
+        let changes = json!([
+            {"instrument_id":a,"conviction":"Low","expected_conviction":"Other"},
+            {"instrument_id":b,"conviction":"High","expected_conviction":"Other"}
+        ]);
+        let stored = || async {
+            let (_, list) = send(&state, "GET", "/api/instruments", Value::Null).await;
+            [list[0]["conviction"].clone(), list[1]["conviction"].clone()]
+        };
+
+        let (status, body) = send(
+            &state,
+            "PUT",
+            "/api/instruments/convictions",
+            json!({"changes":changes,"ledger_id":"another-ledger"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "other_ledger");
+        assert_eq!(stored().await, ["Other", "Other"]);
+
+        let (status, _) = send(
+            &state,
+            "PUT",
+            "/api/instruments/convictions",
+            json!({"changes":changes,"ledger_id":ledger}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stored().await, ["Low", "High"]);
+    }
+
+    #[tokio::test]
+    async fn a_write_names_the_revision_that_contains_it() {
+        let state = AppState::for_tests().await;
+        let id = create_instrument(&state, "AAA").await;
+        let response = router(state.clone())
+            .oneshot(
+                Request::put(format!("/api/instruments/{id}/conviction"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"conviction":"Low"}).to_string()))
+                    .expect("request builds"),
+            )
+            .await
+            .expect("request completes");
+        assert_eq!(
+            response.headers()["x-data-revision"],
+            state.revision.current().await.expect("revision").as_str()
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_update_refuses_to_overwrite_a_value_that_has_moved() {
+        let state = AppState::for_tests().await;
+        let a = create_instrument(&state, "AAA").await;
+        let b = create_instrument(&state, "BBB").await;
+        send(
+            &state,
+            "PUT",
+            &format!("/api/instruments/{b}/conviction"),
+            json!({"conviction":"Medium"}),
+        )
+        .await;
+
+        let (status, body) = send(
+            &state,
+            "PUT",
+            "/api/instruments/convictions",
+            json!({"changes":[
+                {"instrument_id":a,"conviction":"Low","expected_conviction":"Other"},
+                {"instrument_id":b,"conviction":"High","expected_conviction":"Other"}
+            ]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "conviction_changed");
+
+        let (_, list) = send(&state, "GET", "/api/instruments", Value::Null).await;
+        assert_eq!(list[0]["conviction"], "Other");
+        assert_eq!(list[1]["conviction"], "Medium");
     }
 
     #[tokio::test]

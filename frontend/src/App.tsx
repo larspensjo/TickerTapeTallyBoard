@@ -11,6 +11,7 @@ import {
   saveDateRangeSelection,
 } from "./components/DateRangeSelector";
 import { useAppMode } from "./components/useAppMode";
+import { useConvictionEditing } from "./components/useConvictionEditing";
 import { usePriceRefresh } from "./components/usePriceRefresh";
 
 const Dashboard = lazy(() =>
@@ -72,6 +73,7 @@ export function App() {
 
   const appMode = useAppMode();
   const priceRefresh = usePriceRefresh();
+  const convictionEditing = useConvictionEditing();
   const { data: valuationDate } = useDataVersion(selectValuationDate);
 
   const dateRangeProps = {
@@ -95,7 +97,10 @@ export function App() {
               element={<PortfolioLayout refreshStatus={priceRefresh.status} />}
             >
               <Route path="/" element={<Dashboard {...dateRangeProps} />} />
-              <Route path="/holdings" element={<HoldingsPage />} />
+              <Route
+                path="/holdings"
+                element={<HoldingsPage convictionEditing={convictionEditing} />}
+              />
               <Route path="/rebalance" element={<RebalancePage />} />
               <Route path="/opportunities" element={<OpportunitiesPage />} />
               <Route

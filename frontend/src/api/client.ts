@@ -25,6 +25,8 @@ async function parseJson(text: string): Promise<unknown> {
 export interface ApiResponse<T> {
   status: number;
   body: T;
+  /** After a write: the first data revision sure to contain it. */
+  revision: string | null;
 }
 
 async function parseBody<T>(response: Response): Promise<T> {
@@ -56,6 +58,7 @@ async function parseWithStatus<T>(response: Response): Promise<ApiResponse<T>> {
   return {
     status: response.status,
     body: await parseBody<T>(response),
+    revision: response.headers.get("x-data-revision"),
   };
 }
 
