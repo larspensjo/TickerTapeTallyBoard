@@ -54,7 +54,7 @@ pub use price_resolution::{
 };
 pub(crate) use price_resolution::{pick_latest_on_or_before_by_date, resolve_series_by_date};
 pub use price_scale::ValuationPrice;
-pub(crate) use price_scale::{split_steps, SplitStep};
+pub(crate) use price_scale::{closes_agree, split_steps, SplitStep};
 #[allow(unused_imports)]
 pub use rebalance::{
     build_ladder, CandidateBalance, PlannedTrade, RankBy, RebalanceCandidate, RebalanceLadder,
@@ -84,5 +84,5 @@ pub use valuation::{
 pub use value_history::{build_value_history, ValueHistoryInstrument, ValueHistoryPoint};
 pub mod company_figures;
 pub mod fundamentals;
-pub(crate) use market_snapshot::data_freshness;
+pub(crate) use market_snapshot::{data_freshness, trading_days_stale};
 pub mod report_dates;

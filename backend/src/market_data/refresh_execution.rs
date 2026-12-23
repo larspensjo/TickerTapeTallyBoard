@@ -10,7 +10,8 @@ use crate::{
 };
 
 use super::{
-    fx_refresh, price_source_refresh,
+    backup_price_source::{self, PricePass},
+    fx_refresh,
     provider_registry::{self, ProviderSet},
     refresh::{self, RefreshLease},
     refresh_contract::{
@@ -121,6 +122,12 @@ pub(super) async fn execute_refresh(
             .finish_result(&targets);
     }
     let targets = targets?;
+    match backup_price_source::connect(providers, pool, &targets, lease).await {
+        Err(MarketDataError::LeaseLost) => {
+            return Ok(RefreshOutcome::lease_lost(0, 0, 0, 0, Vec::new()));
+        }
+        connected => connected?,
+    }
     let mut predicted_sources = Vec::with_capacity(targets.len());
     for target in &targets {
         let sources = match effective_prices::enabled_price_sources(pool, target.instrument.id)
@@ -144,6 +151,7 @@ pub(super) async fn execute_refresh(
     let total = predicted_sources.iter().map(Vec::len).sum();
     let mut prices_step = lease.progress.begin_step(RefreshStep::Prices, Some(total));
     let mut rows_by_provider: Vec<(MarketDataProvider, usize)> = Vec::new();
+    let mut price_pass = PricePass::default();
 
     for (target, mut predicted) in targets.iter().zip(predicted_sources) {
         if lease.cancelled.load(Ordering::Acquire) {
@@ -165,6 +173,7 @@ pub(super) async fn execute_refresh(
             items.push(unsourced_item(target, &ambiguous));
         }
 
+        let mut supplied = Vec::new();
         for source in &sources {
             if lease.cancelled.load(Ordering::Acquire) {
                 prices_step.fail(StepOutcome::LeaseLost);
@@ -176,18 +185,22 @@ pub(super) async fn execute_refresh(
                     items,
                 ));
             }
-            let outcome = match price_source_refresh::refresh_one_source(
-                providers,
-                pool,
-                target,
-                source,
-                &target_window,
-                request.mode,
-                lease,
-            )
-            .await
+            let outcome = match price_pass
+                .refresh_source(
+                    providers,
+                    pool,
+                    target,
+                    source,
+                    &supplied,
+                    &target_window,
+                    request.mode,
+                    lease,
+                )
+                .await
             {
-                Ok(outcome) => outcome,
+                Ok(Some(outcome)) => outcome,
+                // A backup that was not needed; its count advances below.
+                Ok(None) => continue,
                 Err(MarketDataError::LeaseLost) => {
                     prices_step.fail(StepOutcome::LeaseLost);
                     return Ok(RefreshOutcome::lease_lost(
@@ -208,6 +221,7 @@ pub(super) async fn execute_refresh(
             }
             prices_written += outcome.item.rows_written;
             if outcome.item.rows_written > 0 {
+                supplied.push(source.provider);
                 provider_registry::add_provider_rows(
                     &mut rows_by_provider,
                     source.provider,
@@ -318,7 +332,16 @@ pub(super) async fn execute_refresh(
     let mut history_provider_stopped = false;
     if request.mode == RefreshMode::Latest {
         let history_result = super::history_topup::run(
-            providers, pool, &targets, &grouped, clock, lease, &mut items,
+            super::history_topup::HistoryPass {
+                providers,
+                pool,
+                clock,
+                lease,
+                unanswered: price_pass.unanswered(),
+            },
+            &targets,
+            &grouped,
+            &mut items,
         )
         .await;
         match history_result {

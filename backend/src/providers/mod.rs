@@ -13,6 +13,7 @@ use crate::domain::currency::subunit_of;
 
 pub mod frankfurter;
 pub(crate) mod http;
+pub mod morgan_stanley;
 pub mod nasdaq_earnings_calendar;
 pub mod nasdaq_nordic;
 pub use nasdaq_earnings_calendar::{
@@ -25,11 +26,15 @@ pub use yahoo_fundamentals::{
 };
 
 pub use frankfurter::FrankfurterClient;
+pub use morgan_stanley::MorganStanleyClient;
 pub use nasdaq_nordic::NasdaqNordicClient;
 pub use yahoo::{YahooChartClient, YahooSearchClient};
 
-pub const PRICE_PROVIDER_PRECEDENCE: &[MarketDataProvider] =
-    &[MarketDataProvider::Yahoo, MarketDataProvider::NasdaqNordic];
+pub const PRICE_PROVIDER_PRECEDENCE: &[MarketDataProvider] = &[
+    MarketDataProvider::Yahoo,
+    MarketDataProvider::NasdaqNordic,
+    MarketDataProvider::MorganStanley,
+];
 pub const BASE_FX_PROVIDER: FxProvider = FxProvider::Frankfurter;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -37,6 +42,7 @@ pub const BASE_FX_PROVIDER: FxProvider = FxProvider::Frankfurter;
 pub enum MarketDataProvider {
     Yahoo,
     NasdaqNordic,
+    MorganStanley,
     TwelveData,
     Manual,
 }
@@ -54,10 +60,17 @@ impl MarketDataProvider {
         matches!(self, Self::Yahoo | Self::NasdaqNordic)
     }
 
+    /// A backup only fills days its instrument has no other price for. It is
+    /// asked when the ordinary source fails, never for long history.
+    pub fn is_backup(self) -> bool {
+        matches!(self, Self::MorganStanley)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Yahoo => "YAHOO",
             Self::NasdaqNordic => "NASDAQ_NORDIC",
+            Self::MorganStanley => "MORGAN_STANLEY",
             Self::TwelveData => "TWELVE_DATA",
             Self::Manual => "MANUAL",
         }
@@ -67,6 +80,7 @@ impl MarketDataProvider {
         match value {
             "YAHOO" => Some(Self::Yahoo),
             "NASDAQ_NORDIC" => Some(Self::NasdaqNordic),
+            "MORGAN_STANLEY" => Some(Self::MorganStanley),
             "TWELVE_DATA" => Some(Self::TwelveData),
             "MANUAL" => Some(Self::Manual),
             _ => None,
@@ -599,12 +613,13 @@ mod tests {
 
     #[test]
     fn valuation_sources_restate_history() {
-        use MarketDataProvider::{Manual, NasdaqNordic, TwelveData, Yahoo};
+        use MarketDataProvider::{Manual, MorganStanley, NasdaqNordic, TwelveData, Yahoo};
 
         assert!(Yahoo.restates_history_for_valuation());
         assert!(NasdaqNordic.restates_history_for_valuation());
         assert!(!TwelveData.restates_history_for_valuation());
         assert!(!Manual.restates_history_for_valuation());
+        assert!(!MorganStanley.restates_history_for_valuation());
     }
 
     #[test]

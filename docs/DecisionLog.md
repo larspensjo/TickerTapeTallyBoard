@@ -918,3 +918,8 @@ Consequences: Same-day buys and sells still follow the export's order.
 Decision: An imported dividend may be in another currency than its security, except on a SEK security; buys and sells keep one currency per security.
 Context: Some securities trade in one currency and pay dividends in another.
 Consequences: Manual entry still requires the security's currency.
+
+## 2026-12-23 - One certificate has a backup price source — refines 2026-08-29 Nasdaq Nordic is a second automatic provider with per-date resolution
+Decision: Morgan Stanley's product site supplies prices for JE00BJ7HNC92 only, on days without a Nasdaq close, and only when its ISIN, currency and price level check out. After Nasdaq's first unanswered price request, a refresh asks it for no more prices.
+Context: Nasdaq stopped answering the app, and no other source that allows it covers this certificate.
+Consequences: Backup prices are the market maker's last quotes, not official closes; the feed is undocumented and for personal use, so it needs a new check before any distribution.

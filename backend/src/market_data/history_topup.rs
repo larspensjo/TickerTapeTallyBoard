@@ -166,15 +166,28 @@ pub(super) enum PassOutcome {
     ProviderStopped,
 }
 
+pub(super) struct HistoryPass<'a> {
+    pub(super) providers: &'a ProviderSet,
+    pub(super) pool: &'a SqlitePool,
+    pub(super) clock: &'a Clock,
+    pub(super) lease: &'a RefreshLease,
+    /// A source that already failed to answer in this refresh is not asked again.
+    pub(super) unanswered: Option<MarketDataProvider>,
+}
+
 pub(super) async fn run(
-    providers: &ProviderSet,
-    pool: &SqlitePool,
+    pass: HistoryPass<'_>,
     targets: &[RefreshTarget],
     grouped: &BTreeMap<i64, Vec<transactions::TransactionRow>>,
-    clock: &Clock,
-    lease: &RefreshLease,
     items: &mut Vec<RefreshItem>,
 ) -> Result<PassOutcome, MarketDataError> {
+    let HistoryPass {
+        providers,
+        pool,
+        clock,
+        lease,
+        unanswered,
+    } = pass;
     let (start, today) = request_range(clock.today());
     let mut predicted = BTreeSet::new();
     for target in targets {
@@ -188,7 +201,10 @@ pub(super) async fn run(
             predicting: true,
         };
         let prediction = async {
-            let Some(mapping) = selected_mapping(pool, grouped, &context).await? else {
+            let Some(mapping) = selected_mapping(pool, grouped, &context)
+                .await?
+                .filter(|mapping| Some(mapping.provider) != unanswered)
+            else {
                 return Ok(false);
             };
             let context = HistoryContext {
@@ -230,7 +246,10 @@ pub(super) async fn run(
             };
             check_cancelled(lease)?;
             let predicted = predicted.contains(&target.instrument.id);
-            if let Some(mapping) = selected_mapping(pool, grouped, &context).await? {
+            if let Some(mapping) = selected_mapping(pool, grouped, &context)
+                .await?
+                .filter(|mapping| Some(mapping.provider) != unanswered)
+            {
                 let context = HistoryContext {
                     provider: Some(mapping.provider),
                     symbol: &mapping.provider_symbol,
@@ -307,12 +326,19 @@ async fn selected_mapping(
     let latest = effective_prices::effective_latest_on_or_before(pool, target.instrument.id, today)
         .await
         .map_err(|error| context.error("effective_latest", error))?;
-    let sources = effective_prices::enabled_price_sources(pool, target.instrument.id)
+    let mut sources = effective_prices::enabled_price_sources(pool, target.instrument.id)
         .await
         .map_err(|error| context.error("enabled_sources", error))?;
+    // A backup price can be the latest one, but long history stays with the ordinary source.
+    sources.retain(|source| !source.provider.is_backup());
     let selected = latest
         .as_ref()
         .map(|close| close.source.clone())
+        .filter(|latest| {
+            sources
+                .iter()
+                .any(|source| source.provider.as_str() == latest.as_str())
+        })
         .or_else(|| {
             sources
                 .first()

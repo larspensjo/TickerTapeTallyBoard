@@ -12,6 +12,12 @@ const LIST_BY_PROVIDER_SYMBOL_SQL: &str = "SELECT id, instrument_id, provider, p
     FROM instrument_provider_symbols WHERE provider = ? AND provider_symbol = ? ORDER BY instrument_id, id";
 const DELETE_BY_INSTRUMENT_SQL: &str =
     "DELETE FROM instrument_provider_symbols WHERE instrument_id = ?";
+const CONNECT_BESIDE_SQL: &str = "INSERT INTO instrument_provider_symbols \
+       (instrument_id, provider, provider_symbol, asset_class, currency, enabled, created_at, updated_at) \
+     SELECT ?, ?, ?, ?, ?, ?, ?, ? \
+     WHERE EXISTS (SELECT 1 FROM instrument_provider_symbols \
+       WHERE instrument_id = ? AND provider = ? AND enabled = 1) \
+     ON CONFLICT (instrument_id, provider) DO NOTHING";
 const UPSERT_SQL: &str = "INSERT INTO instrument_provider_symbols \
        (instrument_id, provider, provider_symbol, asset_class, currency, enabled, created_at, updated_at) \
      VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
@@ -127,6 +133,29 @@ pub async fn list_by_provider_symbol(
 }
 
 /// Upsert a provider-symbol mapping by `(instrument_id, provider)`.
+/// Add a mapping beside an enabled one. An existing mapping is never changed,
+/// so a choice made while a refresh runs stands. Returns whether it was added.
+pub async fn connect_beside(
+    conn: &mut SqliteConnection,
+    new: &NewProviderSymbol,
+    primary: MarketDataProvider,
+) -> Result<bool, RepoError> {
+    let result = sqlx::query(CONNECT_BESIDE_SQL)
+        .bind(new.instrument_id)
+        .bind(new.provider.as_str())
+        .bind(&new.provider_symbol)
+        .bind(&new.asset_class)
+        .bind(&new.currency)
+        .bind(new.enabled)
+        .bind(&new.created_at)
+        .bind(&new.updated_at)
+        .bind(new.instrument_id)
+        .bind(primary.as_str())
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn upsert<'e, E>(
     executor: E,
     new: &NewProviderSymbol,

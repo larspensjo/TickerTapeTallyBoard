@@ -344,6 +344,17 @@ fn map_http_or_envelope_error<T>(
     operation: &str,
     subject: &str,
 ) -> ProviderResult<T> {
+    // An outage page is rarely the usual envelope, so its status decides first.
+    if http_status >= 500 {
+        let detail = body.trim().chars().take(200).collect::<String>();
+        return Err(ProviderError::with_http_status(
+            MarketDataProvider::NasdaqNordic.as_str(),
+            http_status,
+            format!(
+                "Nasdaq {operation} request for {subject} failed with HTTP {http_status}: {detail}"
+            ),
+        ));
+    }
     let envelope: NasdaqEnvelope<serde_json::Value> = parse_envelope(body, operation)?;
     Err(envelope
         .status
@@ -389,6 +400,8 @@ impl NasdaqStatus {
             .contains("instrument not found")
         {
             ProviderMissingReason::NotListed
+        } else if self.r_code >= 500 {
+            ProviderMissingReason::ProviderUnavailable
         } else {
             ProviderMissingReason::ProviderError
         };
@@ -640,6 +653,23 @@ mod tests {
         assert_eq!(error.reason(), ProviderMissingReason::NotListed);
         assert!(error.message().contains("10003"));
         assert!(error.message().contains("Instrument not found"));
+    }
+
+    #[test]
+    fn a_server_failure_is_an_outage_whatever_its_body_holds() {
+        let envelope = r#"{"data":null,"status":{"rCode":503,"bCodeMessage":[{"code":1,"errorMessage":"busy"}]}}"#;
+        for body in ["", "<html>busy</html>", envelope] {
+            let error = map_http_or_envelope_error::<()>(503, body, "price history", "TX1")
+                .expect_err("outage");
+            assert_eq!(error.reason(), ProviderMissingReason::ProviderUnavailable);
+            assert_eq!(error.status(), Some(503));
+        }
+        let error = NasdaqNordicClient::parse_price_response(
+            &request("TX1", Some("SHARES"), Some("SEK")),
+            envelope,
+        )
+        .expect_err("outage envelope");
+        assert_eq!(error.reason(), ProviderMissingReason::ProviderUnavailable);
     }
 
     #[test]

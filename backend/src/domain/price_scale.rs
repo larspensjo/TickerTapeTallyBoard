@@ -85,6 +85,16 @@ pub(super) fn close_price_scale(
     Some(scale)
 }
 
+/// Whether two closes are close enough to be the same product on one scale.
+/// Values too extreme to compare do not agree.
+pub(crate) fn closes_agree(left: Decimal, right: Decimal, max_percent: Decimal) -> bool {
+    let limit = left.abs().min(right.abs()).checked_mul(max_percent);
+    let difference = left
+        .checked_sub(right)
+        .and_then(|difference| difference.abs().checked_mul(Decimal::ONE_HUNDRED));
+    matches!((difference, limit), (Some(difference), Some(limit)) if difference <= limit)
+}
+
 /// Express a ledger quantity on the scale of the close used to value it.
 pub(super) fn valuation_quantity(ledger_quantity: i64, close_scale: Decimal) -> Decimal {
     Decimal::from(ledger_quantity) * close_scale

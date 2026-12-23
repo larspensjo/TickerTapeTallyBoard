@@ -165,6 +165,10 @@ impl MarketDataService {
                     MarketDataProvider::NasdaqNordic,
                     crate::providers::NasdaqNordicClient::new(),
                 )
+                .with_price_provider(
+                    MarketDataProvider::MorganStanley,
+                    crate::providers::MorganStanleyClient::new(),
+                )
                 .with_symbol_search_provider(
                     MarketDataProvider::Yahoo,
                     crate::providers::YahooSearchClient::new(),

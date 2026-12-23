@@ -12,6 +12,7 @@ use crate::{
         provider_symbols::{self, NewProviderSymbol, ProviderSymbolRow},
     },
     import::now_iso8601,
+    market_data::backup_price_source,
     providers::MarketDataProvider,
     state::AppState,
 };
@@ -63,12 +64,9 @@ pub async fn update(
 ) -> Result<(StatusCode, Json<ProviderSymbolResponse>), ApiError> {
     crate::api::reject_demo_mutation(&state)?;
 
-    if instruments::find(&state.pool, instrument_id)
+    let instrument = instruments::find(&state.pool, instrument_id)
         .await?
-        .is_none()
-    {
-        return Err(ApiError::not_found("instrument", instrument_id));
-    }
+        .ok_or_else(|| ApiError::not_found("instrument", instrument_id))?;
 
     let provider = provider.trim().to_ascii_uppercase();
     let provider = MarketDataProvider::from_db_str(&provider).ok_or_else(|| {
@@ -107,6 +105,20 @@ pub async fn update(
                 "currency is required for NASDAQ_NORDIC mappings",
             ));
         }
+    }
+
+    if provider.is_backup()
+        && !backup_price_source::is_supported_mapping(
+            &instrument,
+            provider,
+            &provider_symbol,
+            currency.as_deref(),
+        )
+    {
+        return Err(ApiError::bad_request(
+            "backup_not_supported",
+            format!("{provider} is a backup for one verified listing only"),
+        ));
     }
 
     let now = now_iso8601();
@@ -352,6 +364,33 @@ mod tests {
         .expect("row should exist");
         assert_eq!(row.asset_class.as_deref(), Some("TRACKER_CERTIFICATES"));
         assert_eq!(row.currency.as_deref(), Some("SEK"));
+    }
+
+    #[tokio::test]
+    async fn the_backup_source_is_accepted_only_for_its_verified_listing() {
+        let state = AppState::with_market_data(
+            db::memory_pool().await.expect("memory pool"),
+            MarketDataService::with_providers(FakePriceProvider::new(), FakeFxRateProvider::new()),
+        );
+        let instrument_id = instrument(&state.pool).await;
+        let uri = format!("/api/instruments/{instrument_id}/provider-symbols/MORGAN_STANLEY");
+        let body = json!({"provider_symbol":"JE00BJ7HNC92","currency":"SEK","enabled":false});
+
+        let (status, answer) = send(&state, "PUT", &uri, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer["error"]["code"], "backup_not_supported");
+
+        sqlx::query("UPDATE instruments SET isin = 'JE00BJ7HNC92', currency = 'SEK' WHERE id = ?")
+            .bind(instrument_id)
+            .execute(&state.pool)
+            .await
+            .expect("certificate");
+        let (status, answer) = send(&state, "PUT", &uri, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer["enabled"], false);
+        let in_euro = json!({"provider_symbol":"JE00BJ7HNC92","currency":"EUR"});
+        let (status, _) = send(&state, "PUT", &uri, in_euro).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     /// Nasdaq cannot fetch without either field, so both are rejected before a

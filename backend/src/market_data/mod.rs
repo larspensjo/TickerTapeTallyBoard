@@ -1,3 +1,4 @@
+pub(crate) mod backup_price_source;
 mod dividend_capture;
 pub mod effective_prices;
 mod fundamentals_preview;
