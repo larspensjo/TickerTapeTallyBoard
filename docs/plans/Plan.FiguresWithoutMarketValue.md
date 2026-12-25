@@ -171,10 +171,12 @@ ordinary shares, as it does with that quarter's equity:
 
 `units = P/B(q) × common equity(q−1) ÷ (close at q × ordinary shares(q−1) × FX)`
 
-In the ledger copy this gave 1.000 for all 52 comparable quarters, against 0.853–1.009 with the
-latest count, which left three of 21 companies blank. The latest count must exist and lie within
-0.80–1.25 of the checked one. The accepted band stays 0.95–1.05. Unit evidence in D5 therefore
-also needs the previous quarter's ordinary shares. The table above used the latest count, so its
+In the first ledger copy this gave 1.000 for all 52 comparable same-currency quarters, against
+0.853–1.009 with the latest count, which left three of 21 companies blank. A later copy with five
+more companies fetched had 66 quarters at 0.995–1.001. Equity and shares must carry the same date. The latest count must exist and lie within
+0.80–1.25 of the checked one, and so must every quarter approved through diluted shares, because
+both counts can change unit together. The accepted band stays 0.95–1.05. Unit evidence in D5
+therefore also needs the latest and the previous quarter's ordinary shares. The table above used the latest count, so its
 spread, including Salesforce's 1.134, reflects changes in share count rather than another unit.
 
 ## Phases
@@ -219,6 +221,11 @@ spike's parameter table and, once approved, the decision log. Frontend tests,
   check on the nearest quarter. Later revisions overwrite stored figures, so this is a
   *reconstruction*, not history. Companies without a comparable pair are counted separately.
   Any "mismatch before, one-to-one now" stops the release until explained.
+
+Result 2026-12-25, final version, copy deleted: all 21 companies were blank because every market
+value was over 30 days old. After one fetch each, 16 are verified, 15 show P/S and 11 P/E (five
+make a loss). No company went from "mismatch before" to "one-to-one now"; 16 were one-to-one in
+both and two had no market value. No Opportunities result changed.
 
 Then the owner refreshes the real app and compares a few ratios with a public site.
 

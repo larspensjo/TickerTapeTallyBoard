@@ -96,7 +96,7 @@ impl ShareBases {
             diluted: carried.unwrap_or_else(|| from_market(ShareMeasure::Diluted)),
             ordinary,
             counts_agree,
-            ordinary_count: book_count(grid).map(|(checked, _)| checked),
+            ordinary_count: checked_quarter(grid).and_then(ordinary_count),
         }
     }
 
@@ -145,11 +145,17 @@ impl ShareBases {
             && count(&|q| q.substitute.eps.value.is_some()) >= count(&|q| q.eps.value.is_some())
     }
 
-    /// Every quarter must itself agree, or lie among quarters that all do.
+    /// Every quarter's counts must agree with each other and with the verified count:
+    /// two counts can change unit together. A quarter without a pair must also lie
+    /// among quarters that all agree.
     fn carry_over_covers(&self, window: &[Quarter]) -> bool {
-        window
-            .iter()
-            .all(|q| q.counts_agree().unwrap_or(self.counts_agree))
+        window.iter().all(|q| {
+            let own = q
+                .shares_of(ShareMeasure::Ordinary)
+                .or(q.shares_of(ShareMeasure::Diluted));
+            q.counts_agree().unwrap_or(self.counts_agree)
+                && own.is_none_or(|s| self.ordinary_count.is_some_and(|c| same_unit(s, c)))
+        })
     }
 }
 
@@ -204,16 +210,20 @@ fn book_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
     if input.splits.iter().any(|s| *s > end && *s <= input.today) {
         return gap("unit_split_since_quarter");
     }
-    let Some(equity) = evidence(Metric::CommonEquity)
-        .filter(|v| is_previous_quarter(v.period_end, end))
-        .max_by_key(|v| v.period_end)
-    else {
+    // Equity and shares must describe the same quarter end.
+    let previous = checked_quarter(grid);
+    let Some(equity) = previous.and_then(|previous| {
+        evidence(Metric::CommonEquity).find(|v| v.period_end == previous.period_end)
+    }) else {
         return gap("unit_equity_missing");
     };
     if equity.value <= Decimal::ZERO || price_to_book.value <= Decimal::ZERO {
         return gap("unit_equity_not_positive");
     }
-    let Some((shares, newest)) = book_count(grid) else {
+    let Some((shares, newest)) = previous
+        .and_then(ordinary_count)
+        .zip(ordinary_count(latest))
+    else {
         return gap("unit_share_count_missing");
     };
     if !same_unit(newest, shares) {
@@ -258,19 +268,18 @@ fn book_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
     result
 }
 
-/// The ordinary count behind the latest price-to-book, and the latest quarter's own.
-/// The evidence is only useful when both exist.
-fn book_count(grid: &[Quarter]) -> Option<(Decimal, Decimal)> {
-    let count = |q: &Quarter| {
-        q.shares_of(ShareMeasure::Ordinary)
-            .filter(|s| *s > Decimal::ZERO)
-    };
+/// The reported quarter whose equity and shares lie behind the latest price-to-book.
+fn checked_quarter(grid: &[Quarter]) -> Option<&Quarter> {
     let latest = grid.last()?;
-    let previous = grid
-        .iter()
+    grid.iter()
         .rev()
-        .find(|q| is_previous_quarter(q.period_end, latest.period_end))?;
-    Some((count(previous)?, count(latest)?))
+        .find(|q| !q.missing && is_previous_quarter(q.period_end, latest.period_end))
+}
+
+fn ordinary_count(quarter: &Quarter) -> Option<Decimal> {
+    quarter
+        .shares_of(ShareMeasure::Ordinary)
+        .filter(|s| *s > Decimal::ZERO)
 }
 
 /// Compare a recent market value with price × shares.

@@ -648,3 +648,76 @@ fn both_counts_changing_unit_in_the_latest_quarter_blocks_the_ratios() {
     company.set(Metric::DilutedEps, PeriodType::Quarter, end, eps);
     blank(&company, "unit_share_counts_differ");
 }
+
+#[test]
+fn equity_and_shares_must_describe_the_same_quarter_end() {
+    for metric in [Metric::CommonEquity, Metric::OrdinaryShares] {
+        let mut company = Company::msft();
+        for v in &mut company.values {
+            if v.input.metric == metric && v.input.period_end == date("2026-06-30") {
+                v.input.period_end = date("2026-06-29");
+            }
+        }
+        let f = company.run();
+        assert_eq!(f.share_basis.state, ShareBasisState::Unverified);
+        assert_eq!((f.pe.value, f.ps.value), (None, None), "{metric:?}");
+        let inputs: Vec<_> = company.values.iter().map(|v| v.input.clone()).collect();
+        assert_eq!(missing_inputs(&inputs, company.today), ["share_unit"]);
+    }
+}
+
+#[test]
+fn both_counts_in_another_unit_in_an_older_quarter_block_what_uses_it() {
+    // Reported earnings follow the counts, and the counts agree with each other.
+    let mut company = with_every_close(Company::msft());
+    restore_old_series(&mut company, dec!(1));
+    for (metric, factor) in [
+        (Metric::OrdinaryShares, dec!(0.2)),
+        (Metric::DilutedShares, dec!(0.2)),
+        (Metric::DilutedEps, dec!(5)),
+    ] {
+        let value = company.at(metric, ENDS[2]) * factor;
+        company.set(metric, PeriodType::Quarter, ENDS[2], value);
+    }
+    let bar = |c: &Company, i: usize| c.run().quarters[i].valuation.clone().unwrap().pe;
+    blank(&company, "unit_share_counts_differ");
+    assert_eq!(codes(&bar(&company, 2)), ["unit_share_counts_differ"]);
+    assert!(bar(&company, 3).value.is_some());
+    // The diluted count alone still contradicts the verified one.
+    company.values.retain(|v| {
+        v.input.metric != Metric::OrdinaryShares || v.input.period_end != date(ENDS[2])
+    });
+    blank(&company, "unit_share_counts_differ");
+    assert_eq!(codes(&bar(&company, 2)), ["unit_share_counts_differ"]);
+}
+
+#[test]
+fn an_answer_without_the_latest_ordinary_count_is_incomplete() {
+    let missing = |c: &Company| {
+        let inputs: Vec<_> = c.values.iter().map(|v| v.input.clone()).collect();
+        missing_inputs(&inputs, c.today)
+    };
+    let mut company = Company::msft();
+    let count = company.at(Metric::OrdinaryShares, "2026-09-30");
+    company.set(
+        Metric::DilutedShares,
+        PeriodType::Quarter,
+        "2026-09-30",
+        count,
+    );
+    assert!(missing(&company).is_empty());
+    company.values.retain(|v| {
+        v.input.metric != Metric::OrdinaryShares || v.input.period_end != quarter_end()
+    });
+    assert_eq!(missing(&company), ["share_unit"]);
+    // A new listing has no earlier quarter to send.
+    let mut listing = Company::msft();
+    listing
+        .values
+        .retain(|v| v.input.period_end == quarter_end());
+    assert!(missing(&listing).is_empty());
+    // A recent market value needs no other evidence.
+    let cap = company.price.close * count;
+    company.set(Metric::MarketCap, PeriodType::Evidence, "2026-12-24", cap);
+    assert!(missing(&company).is_empty());
+}
