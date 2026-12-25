@@ -364,7 +364,10 @@ pub fn run(
                     continue;
                 }
                 if reported_eps_pair(instrument, date) {
-                    *report.reported_eps_pairs.entry(window.as_str()).or_default() += 1;
+                    *report
+                        .reported_eps_pairs
+                        .entry(window.as_str())
+                        .or_default() += 1;
                 }
                 let observation = Observation {
                     instrument: instrument.key,

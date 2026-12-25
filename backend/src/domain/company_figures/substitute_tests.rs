@@ -441,3 +441,28 @@ fn a_severe_disagreement_among_old_quarters_still_blocks_the_ratios() {
     assert_eq!(f.eps_consistency.state, EpsConsistencyState::Inconsistent);
     assert_eq!(codes(&f.pe), ["figures_inconsistent"]);
 }
+
+#[test]
+fn a_market_value_decides_for_thirty_days_and_then_gives_way_to_the_quarter_end_check() {
+    // A stored value that contradicts the listing shows which evidence was used.
+    let with_market_value = |day: &str| {
+        let mut company = Company::msft();
+        let shares = company.at(Metric::OrdinaryShares, "2026-09-30");
+        let cap = company.price.close * shares / dec!(5);
+        company.price.date = date(day);
+        company.set(Metric::MarketCap, PeriodType::Evidence, day, cap);
+        company
+    };
+    let recent = with_market_value("2026-11-25");
+    blank(&recent, "listing_unit_mismatch");
+    assert_eq!(
+        book_check_quarter(recent.values.iter().map(|v| &v.input), recent.today),
+        None
+    );
+    let old = with_market_value("2026-11-24");
+    near(&old.run().pe, dec!(24.3012));
+    assert_eq!(
+        book_check_quarter(old.values.iter().map(|v| &v.input), old.today),
+        Some(quarter_end())
+    );
+}
