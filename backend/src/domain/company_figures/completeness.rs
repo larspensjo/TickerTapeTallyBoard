@@ -31,7 +31,10 @@ pub fn missing_inputs(answer: &[FundamentalValue], today: NaiveDate) -> Vec<&'st
     let previous = unit_check::previous_quarter(answer, latest.period_end);
     let unit_evidence = unit_check::recent_market_value(answer.iter(), today).is_some()
         || (has(Metric::PriceToBook, PeriodType::Evidence, latest.period_end)
-            && previous.is_none_or(|end| has(Metric::CommonEquity, PeriodType::Evidence, end)));
+            && previous.is_none_or(|end| {
+                has(Metric::CommonEquity, PeriodType::Evidence, end)
+                    && has(Metric::OrdinaryShares, PeriodType::Quarter, end)
+            }));
     [
         (
             "revenue",

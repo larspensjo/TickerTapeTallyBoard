@@ -166,6 +166,17 @@ ones only if no quarter in the calculation contradicts it, and ordinary counts m
 within 0.80–1.25 of the verified one. Diluted EPS that returns without its share count gives
 way to the verified ordinary calculation. An attempt is recorded before it is sent.
 
+**Corrected after the check on real figures.** The P/B belongs with the *previous* quarter's
+ordinary shares, as it does with that quarter's equity:
+
+`units = P/B(q) × common equity(q−1) ÷ (close at q × ordinary shares(q−1) × FX)`
+
+In the ledger copy this gave 1.000 for all 52 comparable quarters, against 0.853–1.009 with the
+latest count, which left three of 21 companies blank. The latest count must exist and lie within
+0.80–1.25 of the checked one. The accepted band stays 0.95–1.05. Unit evidence in D5 therefore
+also needs the previous quarter's ordinary shares. The table above used the latest count, so its
+spread, including Salesforce's 1.134, reflects changes in share count rather than another unit.
+
 ## Phases
 
 Each phase: failing tests first, then code, then backend tests, clippy and fmt. Phases are

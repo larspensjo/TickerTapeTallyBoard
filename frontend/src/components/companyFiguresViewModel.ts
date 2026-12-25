@@ -77,7 +77,7 @@ export const COMPANY_FIGURE_REASON_TEXT: Record<FigureReasonCode, string> = {
   unit_equity_not_positive:
     "Could not check what one listing unit represents: reported equity is zero or negative",
   unit_share_count_missing:
-    "Could not check what one listing unit represents: the latest quarter has no share count",
+    "Could not check what one listing unit represents: the latest or the previous quarter has no share count",
   unit_close_missing:
     "Could not check what one listing unit represents: no usable close near the quarter end",
   unit_rate_missing:

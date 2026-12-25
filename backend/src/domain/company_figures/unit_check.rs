@@ -66,6 +66,7 @@ pub(super) struct ShareBases {
     carried: bool,
     /// No trailing quarter reports two counts in different units.
     counts_agree: bool,
+    /// The ordinary count the evidence was checked with.
     ordinary_count: Option<Decimal>,
 }
 
@@ -79,14 +80,13 @@ impl ShareBases {
             .rev()
             .take(5)
             .all(|q| q.counts_agree() != Some(false));
-        let ordinary_count = latest(ShareMeasure::Ordinary);
         if recent_market_value(input.values.iter().map(|v| &v.input), input.today).is_some() {
             return Self {
                 diluted: from_market(ShareMeasure::Diluted),
                 ordinary: from_market(ShareMeasure::Ordinary),
                 carried: false,
                 counts_agree,
-                ordinary_count,
+                ordinary_count: latest(ShareMeasure::Ordinary),
             };
         }
         let ordinary = book_basis(input, grid);
@@ -96,7 +96,7 @@ impl ShareBases {
             diluted: carried.unwrap_or_else(|| from_market(ShareMeasure::Diluted)),
             ordinary,
             counts_agree,
-            ordinary_count,
+            ordinary_count: book_count(grid).map(|(checked, _)| checked),
         }
     }
 
@@ -173,8 +173,9 @@ fn same_unit_as_ordinary(ordinary: &ShareBasis, grid: &[Quarter]) -> Option<Shar
 }
 
 /// Yahoo's price-to-book at a quarter end is that day's price over the equity known
-/// that day, which is the previous quarter's. With reported equity and shares it
-/// therefore yields the market value the provider no longer states.
+/// that day, which is the previous quarter's, per share counted at that same quarter.
+/// Its shares therefore belong to the check; a buyback or issue during the quarter
+/// would otherwise look like another unit.
 fn book_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
     let old_market_value = input
         .values
@@ -212,12 +213,12 @@ fn book_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
     if equity.value <= Decimal::ZERO || price_to_book.value <= Decimal::ZERO {
         return gap("unit_equity_not_positive");
     }
-    let Some(shares) = latest
-        .shares_of(ShareMeasure::Ordinary)
-        .filter(|s| *s > Decimal::ZERO)
-    else {
+    let Some((shares, newest)) = book_count(grid) else {
         return gap("unit_share_count_missing");
     };
+    if !same_unit(newest, shares) {
+        return gap("unit_share_counts_differ");
+    }
     let close = quarter_valuation::located_close(input, end);
     let Ok(price) = quarter_valuation::usable_close(end, close, input.splits) else {
         return gap("unit_close_missing");
@@ -244,7 +245,7 @@ fn book_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
         return gap("unit_ratio_unclear");
     };
     let mut result = gap("unit_ratio_unclear");
-    // Ordinary listings measured 0.97–1.03; a wider band could hide a real ratio.
+    // Ordinary listings measure within 0.5% of one; a wider band could hide a real ratio.
     if (dec!(0.95)..=dec!(1.05)).contains(&units) {
         result.state = ShareBasisState::Established;
     } else {
@@ -255,6 +256,21 @@ fn book_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
         result.gap = None;
     }
     result
+}
+
+/// The ordinary count behind the latest price-to-book, and the latest quarter's own.
+/// The evidence is only useful when both exist.
+fn book_count(grid: &[Quarter]) -> Option<(Decimal, Decimal)> {
+    let count = |q: &Quarter| {
+        q.shares_of(ShareMeasure::Ordinary)
+            .filter(|s| *s > Decimal::ZERO)
+    };
+    let latest = grid.last()?;
+    let previous = grid
+        .iter()
+        .rev()
+        .find(|q| is_previous_quarter(q.period_end, latest.period_end))?;
+    Some((count(previous)?, count(latest)?))
 }
 
 /// Compare a recent market value with price × shares.

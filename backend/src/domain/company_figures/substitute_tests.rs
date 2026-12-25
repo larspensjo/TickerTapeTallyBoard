@@ -505,10 +505,10 @@ fn one_quarter_counted_in_another_unit_blocks_every_calculation_that_uses_it() {
     }
     // A quarter without its own pair cannot rely on contradictory neighbours.
     company.values.retain(|v| {
-        v.input.metric != Metric::OrdinaryShares || v.input.period_end != date(ENDS[3])
+        v.input.metric != Metric::OrdinaryShares || v.input.period_end != date(ENDS[1])
     });
     assert_eq!(
-        codes(&bar(&company.run(), 3).pe),
+        codes(&bar(&company.run(), 1).pe),
         ["unit_share_counts_differ"]
     );
 }
@@ -551,4 +551,85 @@ fn each_returning_series_alone_keeps_the_ratios() {
     company.price.date = date("2026-12-24");
     company.set(Metric::MarketCap, PeriodType::Evidence, "2026-12-24", cap);
     near(&company.run().pe, dec!(24.3012));
+}
+
+#[test]
+fn a_large_buyback_or_issue_during_the_quarter_does_not_blank_the_ratios() {
+    // Price-to-book rests on the share count known with the equity, one quarter back.
+    for change in [dec!(0.85), dec!(0.93), dec!(1.08), dec!(1.17)] {
+        let mut company = Company::msft();
+        let count = company.at(Metric::OrdinaryShares, "2026-06-30") * change;
+        company.set(
+            Metric::OrdinaryShares,
+            PeriodType::Quarter,
+            "2026-09-30",
+            count,
+        );
+        let f = company.run();
+        assert_eq!(
+            f.share_basis.state,
+            ShareBasisState::Established,
+            "{change}"
+        );
+        for figure in [&f.pe, &f.ps] {
+            assert!(figure.value.is_some(), "{change} {figure:?}");
+        }
+    }
+}
+
+#[test]
+fn the_checked_count_never_approves_a_latest_count_in_another_unit() {
+    for (count, code) in [
+        (Some(dec!(5)), "unit_share_counts_differ"),
+        (Some(dec!(0.2)), "unit_share_counts_differ"),
+        (Some(dec!(1.3)), "unit_share_counts_differ"),
+        (None, "unit_share_count_missing"),
+    ] {
+        let mut company = Company::msft();
+        let latest = company.at(Metric::OrdinaryShares, "2026-09-30");
+        match count {
+            Some(factor) => company.set(
+                Metric::OrdinaryShares,
+                PeriodType::Quarter,
+                "2026-09-30",
+                latest * factor,
+            ),
+            None => company.values.retain(|v| {
+                v.input.metric != Metric::OrdinaryShares || v.input.period_end != quarter_end()
+            }),
+        }
+        let f = company.run();
+        assert_eq!(f.share_basis.gap, Some(code), "{count:?}");
+        for figure in [&f.pe, &f.ps] {
+            assert_eq!(figure.value, None, "{count:?} {figure:?}");
+        }
+    }
+    // Without the earlier count there is nothing to check.
+    let mut company = Company::msft();
+    company.values.retain(|v| {
+        v.input.metric != Metric::OrdinaryShares || v.input.period_end != date("2026-06-30")
+    });
+    assert_eq!(
+        company.run().share_basis.gap,
+        Some("unit_share_count_missing")
+    );
+    let inputs: Vec<_> = company.values.iter().map(|v| v.input.clone()).collect();
+    assert_eq!(missing_inputs(&inputs, company.today), ["share_unit"]);
+}
+
+#[test]
+fn the_recorded_answer_fits_the_earlier_count_almost_exactly() {
+    // Both edges of the band lie where they would for exactly one unit.
+    let mut company = Company::msft();
+    for (factor, state) in [
+        (dec!(1.052), ShareBasisState::Established),
+        (dec!(1.053), ShareBasisState::Unverified),
+        (dec!(0.953), ShareBasisState::Established),
+        (dec!(0.952), ShareBasisState::Unverified),
+    ] {
+        company.closes = Company::msft().closes;
+        let close = &mut company.closes[0].close.as_mut().unwrap().price.close;
+        *close *= factor;
+        assert_eq!(company.run().share_basis.state, state, "{factor}");
+    }
 }
