@@ -47,6 +47,7 @@ pub struct SourceLink {
     pub last_attempt_reason: Option<String>,
     pub last_success_at: Option<String>,
     pub consecutive_empty: i64,
+    pub answered_request_set: i64,
 }
 
 /// Calculation inputs exclude provider identity, discovery candidates and the
@@ -126,6 +127,7 @@ fn decode(row: sqlx::sqlite::SqliteRow) -> Result<SourceLink, RepoError> {
         last_attempt_reason: row.try_get("last_attempt_reason")?,
         last_success_at: row.try_get("last_success_at")?,
         consecutive_empty: row.try_get("consecutive_empty")?,
+        answered_request_set: row.try_get("answered_request_set")?,
     })
 }
 pub async fn find<'e, E>(executor: E, instrument_id: i64) -> Result<Option<SourceLink>, RepoError>
@@ -165,7 +167,7 @@ pub(super) async fn replace(
     instrument_id: i64,
     definition: &LinkDefinition,
 ) -> Result<SourceLink, RepoError> {
-    sqlx::query("INSERT INTO instrument_fundamentals_sources (instrument_id, source, provider_symbol, security_type, classification, origin, status, candidates, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(instrument_id) DO UPDATE SET source=excluded.source, provider_symbol=excluded.provider_symbol, security_type=excluded.security_type, classification=excluded.classification, origin=excluded.origin, status=excluded.status, candidates=excluded.candidates, generation=generation+1, last_attempt_at=NULL, last_attempt_status=NULL, last_attempt_reason=NULL, last_success_at=NULL, consecutive_empty=0")
+    sqlx::query("INSERT INTO instrument_fundamentals_sources (instrument_id, source, provider_symbol, security_type, classification, origin, status, candidates, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(instrument_id) DO UPDATE SET source=excluded.source, provider_symbol=excluded.provider_symbol, security_type=excluded.security_type, classification=excluded.classification, origin=excluded.origin, status=excluded.status, candidates=excluded.candidates, generation=generation+1, last_attempt_at=NULL, last_attempt_status=NULL, last_attempt_reason=NULL, last_success_at=NULL, consecutive_empty=0, answered_request_set=0")
         .bind(instrument_id).bind(definition.source.map(FundamentalsSource::as_str)).bind(&definition.symbol).bind(&definition.security_type)
         .bind(definition.classification.as_str()).bind(definition.origin.as_str()).bind(definition.status.as_str()).bind(&definition.candidates).execute(&mut *conn).await?;
     find(&mut *conn, instrument_id)

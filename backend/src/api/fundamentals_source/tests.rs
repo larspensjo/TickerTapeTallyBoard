@@ -101,6 +101,7 @@ async fn seed(state: &AppState, id: i64) {
             previous_success_on: None,
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await
@@ -127,6 +128,7 @@ async fn seed(state: &AppState, id: i64) {
             previous_success_on: Some("2026-11-01".parse().unwrap()),
             status: AttemptStatus::Empty,
             reason: Some("no_quarterly_data".into()),
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await
@@ -655,6 +657,7 @@ async fn awaiting_ends_on_completed_attempts_and_persists_through_outages() {
                 previous_success_on: None,
                 status,
                 reason: Some(reason.into()),
+                answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
             },
         )
         .await
@@ -696,6 +699,7 @@ async fn source_dates_use_the_application_local_calendar_and_preserve_timestamps
             previous_success_on: None,
             status: AttemptStatus::Empty,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await

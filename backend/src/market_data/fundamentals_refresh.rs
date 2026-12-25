@@ -13,11 +13,14 @@ use crate::{
         market_data_runs,
     },
     domain::{
+        company_figures::missing_inputs,
         fundamentals::PeriodType,
         report_dates::{self, FetchDecision, FetchTiming},
     },
     providers::{
-        yahoo_fundamentals::{FundamentalsRequest, CHART_ENDPOINT, TIMESERIES_ENDPOINT},
+        yahoo_fundamentals::{
+            FundamentalsRequest, CHART_ENDPOINT, REQUEST_SET, TIMESERIES_ENDPOINT,
+        },
         ProviderMissingReason,
     },
 };
@@ -42,6 +45,9 @@ pub struct FundamentalsItem {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fx_pair: Option<String>,
+    /// Groups of company figures the provider answered without.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_inputs: Vec<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FundamentalsSummary {
@@ -93,7 +99,11 @@ impl FundamentalsSummary {
         }
         let all = || self.items.iter().chain(&self.report_dates);
         self.status = if !all().any(|i| i.status == FundamentalsItemStatus::Failed) {
-            FundamentalsStatus::Succeeded
+            if all().any(|i| !i.missing_inputs.is_empty()) {
+                FundamentalsStatus::Partial
+            } else {
+                FundamentalsStatus::Succeeded
+            }
         } else if all().any(|i| i.status == FundamentalsItemStatus::Fetched) {
             FundamentalsStatus::Partial
         } else {
@@ -208,6 +218,11 @@ pub(super) async fn run(
             &mut attempted_fx,
         )
         .await,
+    )?;
+    fx_failed |= merge_fx(
+        &mut summary,
+        lease,
+        super::fx_refresh::complete_quarter_end_rates(providers, pool, targets, clock, lease).await,
     )?;
     if fx_failed || summary.failed > 0 {
         summary.status = if summary.fetched == 0 && !figures_fetched {
@@ -380,6 +395,7 @@ async fn read_figures_inputs(
             )
         ),
         newer_quarter_seen_on: None,
+        request_set_changed: link.is_some_and(|s| s.answered_request_set < REQUEST_SET),
     };
     Ok(FiguresInputs::Timing { today, timing })
 }
@@ -462,6 +478,7 @@ async fn fetch_due_figures(
             status: FundamentalsItemStatus::Skipped,
             reason: None,
             fx_pair: None,
+            missing_inputs: vec![],
         };
         let mut generation = 0;
         let result: Result<(), MarketDataError> = async {
@@ -529,6 +546,7 @@ async fn fetch_due_figures(
                 previous_success_on,
                 status: AttemptStatus::Failed,
                 reason: None,
+                answered_request_set: Some(REQUEST_SET),
             };
             match result {
                 Ok(found) => {
@@ -546,8 +564,16 @@ async fn fetch_due_figures(
                     } else {
                         FundamentalsItemStatus::Failed
                     };
-                    item.reason = found.reason.clone();
-                    write.reason = found.reason;
+                    item.reason = found.reason;
+                    if item.status == FundamentalsItemStatus::Fetched {
+                        let missing = missing_inputs(&found.values, today);
+                        if !missing.is_empty() {
+                            crate::engine_warn!("fundamentals answer incomplete instrument_id={} symbol={:?} endpoint={} run_id={} link_generation={} missing={}", id, item.symbol, TIMESERIES_ENDPOINT, lease.run_id, generation, missing.join(","));
+                            item.reason = Some("figures_incomplete".to_owned());
+                            item.missing_inputs = missing.into_iter().map(str::to_owned).collect();
+                        }
+                    }
+                    write.reason = item.reason.clone();
                     write.values = found.values;
                     write.splits = found.splits;
                     if rediscover {
@@ -561,6 +587,14 @@ async fn fetch_due_figures(
                     item.status = FundamentalsItemStatus::Failed;
                     item.reason = Some(error.reason_code().to_owned());
                     write.reason = item.reason.clone();
+                    // An outage or rate limit is no answer; today's retry rule applies.
+                    if matches!(
+                        error.reason(),
+                        ProviderMissingReason::RateLimited
+                            | ProviderMissingReason::ProviderUnavailable
+                    ) {
+                        write.answered_request_set = None;
+                    }
                     if link.is_none() {
                         write.discovery = Some(fundamentals_sources::LinkDefinition::pending());
                     }
@@ -715,6 +749,7 @@ mod tests {
                     next_report,
                     unresolved_announcement: false,
                     newer_quarter_seen_on: None,
+                    request_set_changed: false,
                 },
             })
         };
@@ -762,6 +797,7 @@ mod tests {
                 status,
                 reason: Some(reason.into()),
                 fx_pair: None,
+                missing_inputs: vec![],
             };
             let mut summary = FundamentalsSummary::default();
             summary.push(item(figures, "figures_reason"));

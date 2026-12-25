@@ -327,6 +327,7 @@ async fn seed_company_quarters(
         previous_success_on: None,
         status: AttemptStatus::Succeeded,
         reason: None,
+        answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
     };
     assert!(matches!(
         fundamental_values::write_fetch(&mut tx, &write)
@@ -857,6 +858,7 @@ async fn finish_attempt(state: &AppState, id: i64, status: AttemptStatus) {
                 status,
                 reason: (status == AttemptStatus::Failed)
                     .then(|| "temporary source failure".into()),
+                answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
             }
         )
         .await
@@ -1113,6 +1115,7 @@ async fn current_ticker_and_wrong_company_corrections_exclude_old_next_and_last_
                 previous_success_on: None,
                 status: AttemptStatus::Succeeded,
                 reason: None,
+                answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
             };
             write.values.push(FundamentalValue {
                 period_type: PeriodType::Quarter,

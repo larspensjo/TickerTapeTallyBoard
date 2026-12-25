@@ -157,7 +157,7 @@ fn usable_close<'a>(
         .filter(|close| close.price.date <= end && close.price.close > Decimal::ZERO)
         .ok_or_else(|| Reason::new("quarter_close_missing"))?;
     let price = &close.price;
-    if too_old(end, price.date) {
+    if too_old_for_quarter_end(end, price.date) {
         return Err(Reason::detail("quarter_close_too_old", price.date));
     }
     if let Some(split) = splits
@@ -176,7 +176,7 @@ fn usable_close<'a>(
 
 fn check_fx_age(end: NaiveDate, fx: &FxConversion) -> Result<(), Reason> {
     for (currency, date) in [(&fx.from, fx.from_rate_date), (&fx.to, fx.to_rate_date)] {
-        if too_old(end, date) {
+        if too_old_for_quarter_end(end, date) {
             return Err(Reason::detail(
                 "quarter_fx_too_old",
                 format!("{currency} {date}"),
@@ -186,6 +186,7 @@ fn check_fx_age(end: NaiveDate, fx: &FxConversion) -> Result<(), Reason> {
     Ok(())
 }
 
-fn too_old(end: NaiveDate, date: NaiveDate) -> bool {
+/// Shared by every quarter-end close and exchange rate.
+pub fn too_old_for_quarter_end(end: NaiveDate, date: NaiveDate) -> bool {
     trading_days_stale(end, date) > QUARTER_END_TOLERANCE_WEEKDAYS
 }

@@ -14,6 +14,7 @@ use crate::{
 };
 use std::time::Duration as StdDuration;
 mod report_calendar;
+mod substitutes;
 
 fn day() -> NaiveDate {
     "2026-11-07".parse().unwrap()
@@ -33,6 +34,24 @@ fn value(currency: &str) -> FundamentalValue {
         value: dec!(100),
         currency: Some(currency.into()),
     }
+}
+/// One quarter with every group of inputs the app needs.
+pub(super) fn complete_quarter(currency: &str, period_end: &str) -> Vec<FundamentalValue> {
+    [
+        (PeriodType::Quarter, Metric::Revenue, dec!(100)),
+        (PeriodType::Quarter, Metric::CommonNetIncome, dec!(10)),
+        (PeriodType::Quarter, Metric::OrdinaryShares, dec!(10)),
+        (PeriodType::Evidence, Metric::PriceToBook, dec!(2)),
+    ]
+    .into_iter()
+    .map(|(period_type, metric, value)| FundamentalValue {
+        period_type,
+        period_end: period_end.parse().unwrap(),
+        metric,
+        value,
+        currency: Some(currency.into()),
+    })
+    .collect()
 }
 fn definition(symbol: &str) -> LinkDefinition {
     LinkDefinition {
@@ -98,9 +117,7 @@ async fn latest_refresh_stores_figures_completes_new_eur_and_persists_separate_s
     figures.push_listing(Ok(listing()));
     // This quarter makes the estimated next report due on October 30. A second
     // fetch today would be due unless the once-per-day guard prevents it.
-    let mut quarter = value("EUR");
-    quarter.period_end = "2026-06-30".parse().unwrap();
-    figures.push_response(Ok(vec![quarter]));
+    figures.push_response(Ok(complete_quarter("EUR", "2026-06-30")));
     let service = MarketDataService::with_provider_registry(registry(
         prices.clone(),
         fx.clone(),
@@ -140,7 +157,7 @@ async fn latest_refresh_stores_figures_completes_new_eur_and_persists_separate_s
             .await
             .unwrap()
             .len(),
-        1
+        4
     );
     assert_eq!(
         fundamental_values::active_observations(&pool, id, None)
@@ -277,6 +294,7 @@ async fn store(pool: &SqlitePool, id: i64, symbol: &str, currency: &str) {
             previous_success_on: None,
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await
@@ -670,6 +688,7 @@ async fn usable_discovered_link_preserves_generation_and_absence_across_empty_fe
             previous_success_on: None,
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await

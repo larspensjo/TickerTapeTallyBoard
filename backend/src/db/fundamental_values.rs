@@ -124,7 +124,11 @@ pub async fn report_currencies(
         .filter(|v| {
             !matches!(
                 v.input.metric,
-                Metric::MarketCap | Metric::DilutedShares | Metric::OrdinaryShares
+                Metric::MarketCap
+                    | Metric::DilutedShares
+                    | Metric::OrdinaryShares
+                    | Metric::CommonEquity
+                    | Metric::PriceToBook
             )
         })
         .filter_map(|v| v.input.currency)
@@ -164,6 +168,8 @@ pub struct FetchWrite {
     pub previous_success_on: Option<NaiveDate>,
     pub status: AttemptStatus,
     pub reason: Option<String>,
+    /// The request set the provider answered, or none when it gave no answer.
+    pub answered_request_set: Option<i64>,
 }
 
 /// The caller must hold the refresh lease through fenced_write. All derived
@@ -225,8 +231,8 @@ pub async fn write_fetch(
                 .bind(write.instrument_id).bind(symbol).bind(split.date.to_string()).bind(split.numerator.to_string()).bind(split.denominator.to_string()).bind(&write.at).execute(&mut *conn).await?;
         }
     }
-    sqlx::query("UPDATE instrument_fundamentals_sources SET last_attempt_at=?, last_attempt_status=?, last_attempt_reason=?, last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END, consecutive_empty=CASE WHEN ? THEN consecutive_empty+1 WHEN ? THEN 0 ELSE consecutive_empty END WHERE instrument_id=?")
-        .bind(&write.at).bind(write.status.as_str()).bind(&write.reason).bind(write.status != AttemptStatus::Failed).bind(&write.at).bind(write.status == AttemptStatus::Empty).bind(write.status == AttemptStatus::Succeeded).bind(write.instrument_id).execute(&mut *conn).await?;
+    sqlx::query("UPDATE instrument_fundamentals_sources SET last_attempt_at=?, last_attempt_status=?, last_attempt_reason=?, last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END, consecutive_empty=CASE WHEN ? THEN consecutive_empty+1 WHEN ? THEN 0 ELSE consecutive_empty END, answered_request_set=COALESCE(?, answered_request_set) WHERE instrument_id=?")
+        .bind(&write.at).bind(write.status.as_str()).bind(&write.reason).bind(write.status != AttemptStatus::Failed).bind(&write.at).bind(write.status == AttemptStatus::Empty).bind(write.status == AttemptStatus::Succeeded).bind(write.answered_request_set).bind(write.instrument_id).execute(&mut *conn).await?;
     Ok(GenerationWrite::Applied(
         fundamentals_sources::find(&mut *conn, write.instrument_id)
             .await?

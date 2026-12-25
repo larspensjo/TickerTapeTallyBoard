@@ -635,6 +635,7 @@ mod tests {
                 previous_success_on: None,
                 status: crate::domain::fundamentals::AttemptStatus::Succeeded,
                 reason: None,
+                answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
             },
         )
         .await

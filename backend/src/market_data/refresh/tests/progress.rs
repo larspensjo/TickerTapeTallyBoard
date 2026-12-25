@@ -1270,6 +1270,7 @@ async fn fetched_today(pool: &SqlitePool, id: i64, symbol: &str, report_currency
             previous_success_on: None,
             status: fundamentals_sources::AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await
@@ -1321,7 +1322,15 @@ async fn company_figures_counts_only_due_instruments() {
     let due = watched_stock(&pool, "CTALLY.ST").await;
     figures_link(&pool, due, Some("CTALLY.ST")).await;
 
-    let figures = figures_response("SEK");
+    let figures = FakeFundamentalsProvider::new();
+    figures.push_response(Ok(super::fundamentals::complete_quarter(
+        "SEK",
+        "2026-09-30",
+    )));
+    figures.push_listing(Ok(ListingDetails {
+        security_type: Some("EQUITY".into()),
+        splits: vec![],
+    }));
     let gate = Gate::default();
     let state = counting_state(
         pool,

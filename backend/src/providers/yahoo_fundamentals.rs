@@ -17,65 +17,157 @@ pub const TIMESERIES_ENDPOINT: &str =
     "https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries";
 pub const CHART_ENDPOINT: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
 
+/// Raise when `SERIES` gains an entry: every linked instrument is then asked once
+/// more, instead of waiting for its next report.
+pub const REQUEST_SET: i64 = 1;
+
+pub struct Series {
+    pub name: &'static str,
+    /// The provider's own label for the period, checked on every entry. Evidence is
+    /// stored apart from the quarters whatever the provider calls its period.
+    provider_period: &'static str,
+    period_type: PeriodType,
+    metric: Metric,
+}
+impl Series {
+    const fn new(
+        name: &'static str,
+        provider_period: &'static str,
+        period_type: PeriodType,
+        metric: Metric,
+    ) -> Self {
+        Self {
+            name,
+            provider_period,
+            period_type,
+            metric,
+        }
+    }
+}
+
 // Keep the native measures distinct: only matching annual/quarter measures can
 // be subtracted, and trailing values are evidence or cross-checks, never figures.
-pub const SERIES: &[(&str, PeriodType, Metric)] = &[
-    (
+pub const SERIES: &[Series] = &[
+    Series::new(
         "quarterlyTotalRevenue",
+        "3M",
         PeriodType::Quarter,
         Metric::Revenue,
     ),
-    (
+    Series::new(
         "quarterlyDilutedEPS",
+        "3M",
         PeriodType::Quarter,
         Metric::DilutedEps,
     ),
-    ("quarterlyNetIncome", PeriodType::Quarter, Metric::NetIncome),
-    (
+    Series::new(
+        "quarterlyNetIncome",
+        "3M",
+        PeriodType::Quarter,
+        Metric::NetIncome,
+    ),
+    Series::new(
         "quarterlyNetIncomeCommonStockholders",
+        "3M",
         PeriodType::Quarter,
         Metric::CommonNetIncome,
     ),
-    (
+    Series::new(
         "quarterlyDilutedNIAvailtoComStockholders",
+        "3M",
         PeriodType::Quarter,
         Metric::DilutedNetIncome,
     ),
-    (
+    Series::new(
         "quarterlyDilutedAverageShares",
+        "3M",
         PeriodType::Quarter,
         Metric::DilutedShares,
     ),
-    (
+    Series::new(
         "quarterlyOrdinarySharesNumber",
+        "3M",
         PeriodType::Quarter,
         Metric::OrdinaryShares,
     ),
-    ("annualTotalRevenue", PeriodType::Annual, Metric::Revenue),
-    ("annualNetIncome", PeriodType::Annual, Metric::NetIncome),
-    (
+    Series::new(
+        "annualTotalRevenue",
+        "12M",
+        PeriodType::Annual,
+        Metric::Revenue,
+    ),
+    Series::new(
+        "annualNetIncome",
+        "12M",
+        PeriodType::Annual,
+        Metric::NetIncome,
+    ),
+    Series::new(
         "annualNetIncomeCommonStockholders",
+        "12M",
         PeriodType::Annual,
         Metric::CommonNetIncome,
     ),
-    (
+    Series::new(
         "annualDilutedNIAvailtoComStockholders",
+        "12M",
         PeriodType::Annual,
         Metric::DilutedNetIncome,
     ),
-    ("annualDilutedEPS", PeriodType::Annual, Metric::DilutedEps),
-    (
+    Series::new(
+        "annualDilutedEPS",
+        "12M",
+        PeriodType::Annual,
+        Metric::DilutedEps,
+    ),
+    Series::new(
         "trailingTotalRevenue",
+        "TTM",
         PeriodType::Trailing,
         Metric::Revenue,
     ),
-    ("trailingNetIncome", PeriodType::Trailing, Metric::NetIncome),
-    (
+    Series::new(
+        "trailingNetIncome",
+        "TTM",
+        PeriodType::Trailing,
+        Metric::NetIncome,
+    ),
+    Series::new(
         "trailingDilutedEPS",
+        "TTM",
         PeriodType::Trailing,
         Metric::DilutedEps,
     ),
-    ("trailingMarketCap", PeriodType::Evidence, Metric::MarketCap),
+    Series::new(
+        "trailingMarketCap",
+        "TTM",
+        PeriodType::Evidence,
+        Metric::MarketCap,
+    ),
+    Series::new(
+        "quarterlyOperatingRevenue",
+        "3M",
+        PeriodType::Quarter,
+        Metric::OperatingRevenue,
+    ),
+    Series::new(
+        "annualOperatingRevenue",
+        "12M",
+        PeriodType::Annual,
+        Metric::OperatingRevenue,
+    ),
+    Series::new(
+        "quarterlyCommonStockEquity",
+        "3M",
+        PeriodType::Evidence,
+        Metric::CommonEquity,
+    ),
+    Series::new(
+        "quarterlyPbRatio",
+        "3M",
+        PeriodType::Evidence,
+        Metric::PriceToBook,
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +247,7 @@ impl YahooFundamentalsClient {
                 "type",
                 &SERIES
                     .iter()
-                    .map(|(name, _, _)| *name)
+                    .map(|series| series.name)
                     .collect::<Vec<_>>()
                     .join(","),
             );
@@ -193,15 +285,14 @@ impl YahooFundamentalsClient {
             .as_array()
             .ok_or_else(|| bad("missing timeseries result"))?;
         let mut values = Vec::new();
-        for series in results {
-            let name = series["meta"]["type"][0]
+        for answer in results {
+            let name = answer["meta"]["type"][0]
                 .as_str()
                 .ok_or_else(|| bad("missing series type"))?;
-            let Some((_, period_type, metric)) = SERIES.iter().find(|(code, _, _)| *code == name)
-            else {
+            let Some(series) = SERIES.iter().find(|series| series.name == name) else {
                 continue;
             };
-            let Some(entries) = series.get(name) else {
+            let Some(entries) = answer.get(name) else {
                 continue;
             };
             for entry in entries
@@ -211,12 +302,7 @@ impl YahooFundamentalsClient {
                 if entry.is_null() || entry["reportedValue"].is_null() {
                     continue;
                 }
-                let expected = match period_type {
-                    PeriodType::Quarter => "3M",
-                    PeriodType::Annual => "12M",
-                    _ => "TTM",
-                };
-                if entry["periodType"].as_str() != Some(expected) {
+                if entry["periodType"].as_str() != Some(series.provider_period) {
                     return Err(bad(format!("unexpected period type for {name}")));
                 }
                 let period_end = entry["asOfDate"]
@@ -230,9 +316,9 @@ impl YahooFundamentalsClient {
                 }
                 let value = decimal(raw)?;
                 values.push(FundamentalValue {
-                    period_type: *period_type,
+                    period_type: series.period_type,
                     period_end,
-                    metric: *metric,
+                    metric: series.metric,
                     value,
                     currency: entry["currencyCode"].as_str().map(str::to_owned),
                 });
@@ -454,6 +540,33 @@ mod tests {
             .any(|s| s.numerator == Decimal::from(15) && s.denominator == Decimal::ONE));
     }
     #[test]
+    fn answers_after_the_withdrawal_keep_new_inputs_apart_from_the_old_measures() {
+        for symbol in ["msft", "sap", "baba", "tm", "jpm"] {
+            let values = YahooFundamentalsClient::parse_response(&fixture(&format!(
+                "yahoo_timeseries_withdrawn_{symbol}.json"
+            )))
+            .unwrap();
+            let count = |period: PeriodType, metric: Metric| {
+                values
+                    .iter()
+                    .filter(|v| v.period_type == period && v.metric == metric)
+                    .count()
+            };
+            assert_eq!(count(PeriodType::Quarter, Metric::OperatingRevenue), 5);
+            assert_eq!(count(PeriodType::Annual, Metric::OperatingRevenue), 4);
+            assert_eq!(count(PeriodType::Quarter, Metric::OrdinaryShares), 5);
+            // Yahoo labels both 3M, yet neither may ever create a quarter.
+            for metric in [Metric::CommonEquity, Metric::PriceToBook] {
+                assert_eq!(count(PeriodType::Evidence, metric), 5, "{symbol}");
+                assert_eq!(count(PeriodType::Quarter, metric), 0);
+            }
+            assert!(!values.iter().any(|v| matches!(
+                v.metric,
+                Metric::Revenue | Metric::DilutedEps | Metric::DilutedShares | Metric::MarketCap
+            )));
+        }
+    }
+    #[test]
     fn search_fixtures_preserve_security_type_and_empty_results() {
         for file in [
             "yahoo_search_etf_isin.json",
@@ -489,7 +602,7 @@ mod tests {
         .unwrap();
         let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(query["period1"], "1420070400");
-        assert_eq!(query["type"].split(',').count(), 16);
+        assert_eq!(query["type"].split(',').count(), 20);
         assert!(query["type"].contains("annualDilutedNIAvailtoComStockholders"));
         assert!(YahooFundamentalsClient::parse_response("{}").is_err());
         assert_eq!(

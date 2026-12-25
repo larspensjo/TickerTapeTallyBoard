@@ -79,6 +79,7 @@ async fn write(
             previous_success_on,
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         },
     )
     .await

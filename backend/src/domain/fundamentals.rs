@@ -29,7 +29,9 @@ codes!(Metric {
     Revenue => "TOTAL_REVENUE", DilutedEps => "DILUTED_EPS",
     NetIncome => "NET_INCOME", CommonNetIncome => "COMMON_NET_INCOME",
     DilutedNetIncome => "DILUTED_NET_INCOME", DilutedShares => "DILUTED_SHARES",
-    OrdinaryShares => "ORDINARY_SHARES", MarketCap => "MARKET_CAP"
+    OrdinaryShares => "ORDINARY_SHARES", MarketCap => "MARKET_CAP",
+    OperatingRevenue => "OPERATING_REVENUE", CommonEquity => "COMMON_EQUITY",
+    PriceToBook => "PRICE_TO_BOOK"
 });
 codes!(PeriodType { Quarter => "QUARTER", Annual => "ANNUAL", Trailing => "TRAILING", Evidence => "EVIDENCE" });
 codes!(LinkOrigin { Discovered => "DISCOVERED", Manual => "MANUAL" });

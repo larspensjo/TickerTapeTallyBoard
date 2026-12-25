@@ -101,6 +101,7 @@ async fn run(
         previous_success_on: None,
         status: AttemptStatus::Succeeded,
         reason: result.reason.clone(),
+        answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
     };
     let written = market_data_runs::fenced_write(&pool, run_id, "discovery-test", |conn| {
         Box::pin(async move { fundamental_values::write_fetch(conn, &write).await })

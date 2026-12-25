@@ -1,10 +1,16 @@
 //! Company figures from source-neutral reported inputs. No I/O or provider ratios.
+mod completeness;
 mod eps_consistency;
 mod price_ratios;
 mod quarter_valuation;
 mod quarters;
+mod unit_check;
+pub use completeness::missing_inputs;
 pub use eps_consistency::*;
-pub use quarter_valuation::{LatestQuarterNow, LocatedClose, QuarterEndClose, QuarterValuation};
+pub use quarter_valuation::{
+    too_old_for_quarter_end, LatestQuarterNow, LocatedClose, QuarterEndClose, QuarterValuation,
+};
+pub use unit_check::{book_check_quarter, recent_market_value};
 #[cfg(test)]
 mod quarter_valuation_tests;
 #[cfg(test)]

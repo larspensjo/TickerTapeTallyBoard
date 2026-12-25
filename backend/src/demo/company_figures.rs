@@ -207,6 +207,7 @@ fn figure_captures(
         previous_success_on: None,
         status: AttemptStatus::Succeeded,
         reason: None,
+        answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
     };
 
     let mut captures = Vec::new();
@@ -234,6 +235,7 @@ fn figure_captures(
             previous_success_on: None,
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         });
         captures.push(FetchWrite {
             instrument_id: id,
@@ -247,6 +249,7 @@ fn figure_captures(
             previous_success_on: Some(today - Duration::days(362)),
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         });
     }
     if matches!(case, FigureCase::Recovery | FigureCase::RecentListing) {
@@ -282,6 +285,7 @@ fn figure_captures(
             previous_success_on: Some(seen),
             status: AttemptStatus::Succeeded,
             reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
         };
     }
     captures.push(current);

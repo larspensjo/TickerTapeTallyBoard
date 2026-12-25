@@ -64,6 +64,7 @@ fn item(target: &Target, status: FundamentalsItemStatus, reason: &str) -> Fundam
         status,
         reason: Some(reason.into()),
         fx_pair: None,
+        missing_inputs: vec![],
     }
 }
 fn log_failure(target: &Target, lease: &RefreshLease, url: &str, error: &ProviderError) {

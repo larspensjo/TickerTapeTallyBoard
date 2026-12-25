@@ -624,7 +624,8 @@ mod tests {
                         previous_failed: false,
                         next_report: next.date,
                         unresolved_announcement: true,
-                        newer_quarter_seen_on: None
+                        newer_quarter_seen_on: None,
+                        request_set_changed: false,
                     }
                 ),
                 FetchDecision::Due

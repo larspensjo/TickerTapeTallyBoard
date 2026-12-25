@@ -21,6 +21,8 @@ pub struct FetchTiming {
     pub next_report: Option<NaiveDate>,
     pub unresolved_announcement: bool,
     pub newer_quarter_seen_on: Option<NaiveDate>,
+    /// The provider has not yet answered the series the app now asks for.
+    pub request_set_changed: bool,
 }
 
 pub fn fetch_decision(today: NaiveDate, timing: &FetchTiming) -> FetchDecision {
@@ -30,6 +32,9 @@ pub fn fetch_decision(today: NaiveDate, timing: &FetchTiming) -> FetchDecision {
     let Some(success) = timing.last_success else {
         return FetchDecision::NeverFetched;
     };
+    if timing.request_set_changed {
+        return FetchDecision::Due;
+    }
     if timing.next_report.is_some_and(|due| {
         (due <= today && (timing.unresolved_announcement || (today - due).num_days() <= 21))
             && !timing.newer_quarter_seen_on.is_some_and(|seen| seen >= due)
@@ -287,6 +292,7 @@ mod tests {
             next_report: None,
             unresolved_announcement: false,
             newer_quarter_seen_on: None,
+            request_set_changed: false,
         };
         assert_eq!(fetch_decision(today, &t), FetchDecision::NeverFetched);
         t.last_attempt = Some(today);
