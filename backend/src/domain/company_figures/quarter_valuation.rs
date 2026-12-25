@@ -1,6 +1,8 @@
 use super::{
     price_ratios::{self, Aggregation, PriceRatios},
-    quarters, Figure, FxConversion, FxRate, Inputs, Price, Quarter, Reason, ShareBasis,
+    quarters::{self, one_measure},
+    unit_check::ShareBases,
+    Figure, FxConversion, FxRate, Inputs, Price, Quarter, Reason, ShareBasis,
 };
 use crate::domain::{
     market_snapshot::trading_days_stale, split_restatement::close_needs_restatement, ProviderCode,
@@ -65,7 +67,7 @@ impl QuarterValuation {
 pub(super) fn attach_bars(
     grid: &mut [Quarter],
     input: &Inputs<'_>,
-    basis: &ShareBasis,
+    bases: &ShareBases,
     blocked: Option<&Figure>,
 ) {
     let start = grid.len().saturating_sub(quarters::CARD_QUARTERS);
@@ -87,27 +89,30 @@ pub(super) fn attach_bars(
         .collect();
     let card = quarters::card_quarters(input.values, &splits);
     for (quarter, bar) in grid[start..].iter_mut().zip(&card) {
-        quarter.valuation = Some(value_bar(bar, input, basis, &splits));
+        quarter.valuation = Some(value_bar(bar, input, bases, &splits));
     }
 }
 
 pub(super) fn now(
     quarter: &Quarter,
     input: &Inputs<'_>,
-    basis: &ShareBasis,
-    split_since_report: bool,
+    bases: &ShareBases,
+    split_since_report: impl Fn(&ShareBasis) -> bool,
     blocked: Option<&Figure>,
 ) -> LatestQuarterNow {
     let valuation = if let Some(figure) = blocked {
         QuarterValuation::blocked(input.price, figure)
     } else {
+        // One quarter is its own calculation and chooses its own measures.
+        let own = one_measure([quarter]);
+        let basis = bases.of(own[0].share_measure);
         let ratios = price_ratios::compute(
-            std::slice::from_ref(quarter),
+            &own,
             Aggregation::SingleQuarterAnnualised,
             input.price,
             input.fx,
             basis,
-            split_since_report,
+            split_since_report(basis),
         );
         QuarterValuation::from_ratios(input.price, ratios)
     };
@@ -117,7 +122,10 @@ pub(super) fn now(
     }
 }
 
-fn located_close<'a>(input: &Inputs<'a>, period_end: NaiveDate) -> Option<&'a LocatedClose> {
+pub(super) fn located_close<'a>(
+    input: &Inputs<'a>,
+    period_end: NaiveDate,
+) -> Option<&'a LocatedClose> {
     input
         .quarter_closes
         .iter()
@@ -128,7 +136,7 @@ fn located_close<'a>(input: &Inputs<'a>, period_end: NaiveDate) -> Option<&'a Lo
 fn value_bar(
     quarter: &Quarter,
     input: &Inputs<'_>,
-    basis: &ShareBasis,
+    bases: &ShareBases,
     splits: &[NaiveDate],
 ) -> QuarterValuation {
     let close = located_close(input, quarter.period_end);
@@ -137,18 +145,19 @@ fn value_bar(
         return QuarterValuation::blocked(price, &Figure::unavailable("quarter_missing"));
     }
     let rates = close.map(|close| close.fx.as_slice()).unwrap_or_default();
+    let own = one_measure([quarter]);
     let ratios = price_ratios::compute_at(
-        std::slice::from_ref(quarter),
+        &own,
         Aggregation::SingleQuarterAnnualised,
         usable_close(quarter.period_end, close, splits),
         rates,
-        basis,
+        bases.of(own[0].share_measure),
         |fx| check_fx_age(quarter.period_end, fx),
     );
     QuarterValuation::from_ratios(price, ratios)
 }
 
-fn usable_close<'a>(
+pub(super) fn usable_close<'a>(
     end: NaiveDate,
     close: Option<&'a LocatedClose>,
     splits: &[NaiveDate],
@@ -174,7 +183,7 @@ fn usable_close<'a>(
     Ok(price)
 }
 
-fn check_fx_age(end: NaiveDate, fx: &FxConversion) -> Result<(), Reason> {
+pub(super) fn check_fx_age(end: NaiveDate, fx: &FxConversion) -> Result<(), Reason> {
     for (currency, date) in [(&fx.from, fx.from_rate_date), (&fx.to, fx.to_rate_date)] {
         if too_old_for_quarter_end(end, date) {
             return Err(Reason::detail(

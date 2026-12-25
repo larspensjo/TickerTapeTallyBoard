@@ -87,6 +87,7 @@ pub struct QuarterResponse {
 }
 impl From<figures::Quarter> for QuarterResponse {
     fn from(quarter: figures::Quarter) -> Self {
+        let quarter = figures::one_measure([&quarter]).remove(0);
         Self {
             period_end: quarter.period_end,
             missing: quarter.missing,

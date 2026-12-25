@@ -1,8 +1,8 @@
 use super::parameters::{EARNINGS_SLIDING_PERCENT, PROFITABLE_MARGIN_PERCENT};
 use crate::domain::{
     company_figures::{
-        evaluate_eps_consistency, CompanyFigures, EpsConsistency, EpsConsistencyState, Figure,
-        Reason, SourceState,
+        evaluate_eps_consistency, one_measure, CompanyFigures, EpsConsistency, EpsConsistencyState,
+        Figure, Reason, SourceState,
     },
     fundamentals::Classification,
     report_dates::ReportDate,
@@ -75,13 +75,18 @@ pub fn business_check(
     next: &ReportDate,
 ) -> BusinessOutcome {
     let grid = &figures.quarters;
-    let pair = (grid.len() >= 5).then(|| [&grid[grid.len() - 1], &grid[grid.len() - 5]]);
-    let missing = Figure::unavailable("year_ago_quarter_missing");
-    let (eps, old_eps) = match pair {
-        Some([latest, prior]) => (&latest.eps, &prior.eps),
-        None => (&missing, &missing),
+    // The two quarters choose one share measure together, apart from the trailing window.
+    let pair = if grid.len() >= 5 {
+        one_measure([&grid[grid.len() - 1], &grid[grid.len() - 5]])
+    } else {
+        vec![]
     };
-    let consistency = evaluate_eps_consistency(pair.into_iter().flatten(), 2);
+    let missing = Figure::unavailable("year_ago_quarter_missing");
+    let (eps, old_eps) = match pair.as_slice() {
+        [latest, prior] => (&latest.eps, &prior.eps),
+        _ => (&missing, &missing),
+    };
+    let consistency = evaluate_eps_consistency(&pair, 2);
     let mut out = BusinessOutcome {
         state: BusinessState::Unknown,
         reasons: vec![],
@@ -131,7 +136,7 @@ pub fn business_check(
     {
         out.reasons.push(Reason::new("newer_report_expected"));
     }
-    if pair.is_some_and(|[latest, prior]| latest.currency != prior.currency) {
+    if matches!(pair.as_slice(), [latest, prior] if latest.currency != prior.currency) {
         out.reasons.push(Reason::new("report_currency_changed"));
     }
     // Only known sub-test-local gaps/approximations leave another negative usable.
@@ -150,6 +155,8 @@ pub fn business_check(
                     | "eps_not_cross_checked"
                     | "eps_derived_from_net_income"
                     | "ttm_from_three_quarters"
+                    | "sales_from_operating_revenue"
+                    | "share_count_undiluted"
             ) || (figure.value.is_some() && reason.code == "source_unreachable");
             if !local && !out.reasons.contains(reason) {
                 out.reasons.push(reason.clone());

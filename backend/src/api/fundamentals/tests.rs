@@ -1160,3 +1160,135 @@ async fn current_ticker_and_wrong_company_corrections_exclude_old_next_and_last_
         assert_eq!(row["fundamentals"]["next_report"], after["next_report"]);
     }
 }
+
+/// Store a recorded public answer as this instrument's figures.
+async fn seed_recorded_answer(state: &AppState, id: i64, file: &str) {
+    let body = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fundamentals")
+            .join(file),
+    )
+    .unwrap();
+    let values =
+        crate::providers::yahoo_fundamentals::YahooFundamentalsClient::parse_response(&body)
+            .unwrap();
+    seed_company(state, id).await;
+    sqlx::query("DELETE FROM fundamental_values")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let link = fundamentals_sources::find(&state.pool, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let today = state.clock.today();
+    let mut tx = state.pool.begin().await.unwrap();
+    fundamental_values::write_fetch(
+        &mut tx,
+        &FetchWrite {
+            instrument_id: id,
+            expected: Some(link.token),
+            verified: None,
+            discovery: None,
+            values,
+            splits: vec![],
+            at: format!("{today}T00:00:00Z"),
+            seen_on: today,
+            previous_success_on: None,
+            status: AttemptStatus::Succeeded,
+            reason: None,
+            answered_request_set: Some(crate::providers::yahoo_fundamentals::REQUEST_SET),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn substitute_ratios_agree_on_every_page_and_no_provider_ratio_is_sent() {
+    let today = date("2026-12-25");
+    let state = AppState::for_tests().await.with_clock(Clock::fixed(today));
+    let id = seed_valued_at(
+        &state,
+        SeededHoldingSpec {
+            symbol: "TEST",
+            exchange: "NYSE",
+            currency: "USD",
+            quantity: 10,
+            price: "205.03",
+            conviction: "High",
+            price_date: today,
+            fx_date: Some(today),
+            fx_rate: Some("10"),
+        },
+    )
+    .await;
+    seed_recorded_answer(&state, id, "yahoo_timeseries_withdrawn_sap.json").await;
+    prices::upsert(
+        &state.pool,
+        &prices::NewPrice {
+            instrument_id: id,
+            provider: MarketDataProvider::Yahoo,
+            provider_symbol: "TEST".into(),
+            date: date("2026-09-30"),
+            close: dec!(208.48),
+            currency: "USD".into(),
+            fetched_at: "2026-10-01T12:00:00Z".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let store_rate = |base: &'static str, day: &'static str, rate: Decimal| {
+        let pool = state.pool.clone();
+        async move {
+            fx_rates::upsert(
+                &pool,
+                &fx_rates::NewFxRate {
+                    base: base.into(),
+                    quote: "SEK".into(),
+                    date: date(day),
+                    rate,
+                    provider: BASE_FX_PROVIDER,
+                    fetched_at: "2026-12-25T12:00:00Z".into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+    };
+    store_rate("EUR", "2026-12-25", dec!(10) / dec!(0.88283)).await;
+    store_rate("USD", "2026-09-30", dec!(10)).await;
+    let page = format!("/api/instruments/{id}/fundamentals");
+    // Without the quarter-end rate every page stays blank and says why.
+    let panel = get(&state, &page).await;
+    assert_unavailable_reason(&panel["pe"], "unit_rate_missing", None);
+    let holdings = get(&state, "/api/holdings").await;
+    assert_unavailable_reason(
+        &holdings["holdings"][0]["fundamentals"]["ps"],
+        "unit_rate_missing",
+        None,
+    );
+
+    store_rate("EUR", "2026-09-30", dec!(10) / dec!(0.88283)).await;
+    let panel = get(&state, &page).await;
+    let holdings = get(&state, "/api/holdings").await;
+    assert_eq!(panel["pe"]["certainty"], "approximate");
+    assert!(panel["pe"]["value"].as_str().unwrap().starts_with("26.1"));
+    assert!(panel["ps"]["value"].as_str().unwrap().starts_with("5.30"));
+    assert_eq!(panel["pe"]["reasons"][0]["code"], "share_count_undiluted");
+    for ratio in ["pe", "ps"] {
+        assert_eq!(holdings["holdings"][0]["fundamentals"][ratio], panel[ratio]);
+    }
+    let quarter = &panel["quarters"][4];
+    assert_eq!(quarter["sales"]["certainty"], "approximate");
+    assert_eq!(quarter["eps"]["certainty"], "approximate");
+
+    let opportunities = get(&state, "/api/opportunities").await;
+    for body in [&panel, &holdings, &opportunities] {
+        let text = body.to_string();
+        for provider_ratio in ["4.709901", "3.501063", "PRICE_TO_BOOK", "COMMON_EQUITY"] {
+            assert!(!text.contains(provider_ratio), "{provider_ratio}");
+        }
+    }
+}

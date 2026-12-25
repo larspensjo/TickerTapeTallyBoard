@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{
-    fundamentals::PeriodType,
+    fundamentals::{Metric, PeriodType},
     report_dates::{EstimateBasis, ReportExpectation},
     ProviderCode,
 };

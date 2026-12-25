@@ -1,6 +1,7 @@
 use super::{
     divide, evaluate_eps_consistency, fx_cross, quarters, EpsConsistency, EpsConsistencyState,
     Figure, FxConversion, FxRate, Price, Quarter, Reason, ShareBasis, ShareBasisState,
+    ShareMeasure,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -150,7 +151,13 @@ pub(super) fn compute_at(
     // Validate the selected count so only missing reports allow a fallback.
     let mut ps = match shares.filter(|s| *s > Decimal::ZERO) {
         Some(shares) => divide(
-            &Figure::available(price.close * shares / fx, vec![]),
+            &Figure::available(
+                price.close * shares / fx,
+                match quarters.first().map(|q| q.share_measure) {
+                    Some(ShareMeasure::Ordinary) => vec![Reason::new("share_count_undiluted")],
+                    _ => vec![],
+                },
+            ),
             &revenue,
             "non_positive_revenue",
         ),

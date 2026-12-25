@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::fundamentals::PeriodType;
+use crate::domain::fundamentals::{Metric, PeriodType};
 use crate::domain::report_dates::{EstimateBasis, ReportExpectation};
 use chrono::Duration;
 

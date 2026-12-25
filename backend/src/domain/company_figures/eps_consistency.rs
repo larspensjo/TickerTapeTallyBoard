@@ -27,6 +27,7 @@ pub struct EpsConsistency {
 /// chooses the required count: three for trailing ratios, both for an EPS pair.
 /// The allowance applies once to the aggregate gap. Summed absolute derived EPS
 /// is the scale, so offsetting profit and loss quarters do not inflate the gap.
+/// Earnings per ordinary share are built from the same net income and never enter.
 pub fn evaluate_eps_consistency<'a>(
     quarters: impl IntoIterator<Item = &'a Quarter>,
     minimum_pairs: usize,
@@ -35,9 +36,10 @@ pub fn evaluate_eps_consistency<'a>(
     let pairs: Vec<_> = quarters
         .iter()
         .filter_map(|q| {
+            let (eps, shares) = q.diluted();
             Some((
-                q.eps.value?,
-                q.net_income.value? / q.shares.filter(|s| *s > Decimal::ZERO)?,
+                eps.value?,
+                q.net_income.value? / shares.filter(|s| *s > Decimal::ZERO)?,
             ))
         })
         .collect();

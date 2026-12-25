@@ -266,9 +266,36 @@ pub async fn load_inputs(
     }
     let quarter_closes = match &mut stock_fx_reads {
         Some(reads) => {
-            load_quarter_closes(pool, id, today, price_sources, &values, &splits, reads).await?
+            let ends = company_figures::card_quarter_ends(&values);
+            load_quarter_closes(
+                pool,
+                id,
+                today,
+                price_sources,
+                &values,
+                &splits,
+                ends,
+                reads,
+            )
+            .await?
         }
-        None => Vec::new(),
+        // Without a recent market value the unit check needs the latest quarter end.
+        None => match company_figures::book_check_quarter(values.iter().map(|v| &v.input), today) {
+            Some(end) => {
+                load_quarter_closes(
+                    pool,
+                    id,
+                    today,
+                    price_sources,
+                    &values,
+                    &splits,
+                    vec![end],
+                    &mut FxReads::new(),
+                )
+                .await?
+            }
+            None => Vec::new(),
+        },
     };
     let input = Inputs {
         today,
@@ -321,6 +348,7 @@ async fn read_fx(
         .transpose()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn load_quarter_closes(
     pool: &SqlitePool,
     instrument_id: i64,
@@ -328,9 +356,9 @@ async fn load_quarter_closes(
     price_sources: &[effective_prices::PriceSourceMapping],
     values: &[ReportedValue],
     splits: &[NaiveDate],
+    ends: Vec<NaiveDate>,
     fx_reads: &mut FxReads,
 ) -> Result<Vec<QuarterEndClose>, ApiError> {
-    let ends = company_figures::card_quarter_ends(values);
     let mut closes = Vec::with_capacity(ends.len());
     for period_end in ends {
         let located =
@@ -358,10 +386,12 @@ async fn load_quarter_closes(
         });
     }
 
-    // Both card selectors use the same grid dates, including inserted gaps.
     let historical_splits: Vec<_> = splits.iter().copied().filter(|s| *s <= today).collect();
     let quarters = company_figures::card_quarters(values, &historical_splits);
-    for (entry, quarter) in closes.iter_mut().zip(quarters) {
+    for entry in &mut closes {
+        let Some(quarter) = quarters.iter().find(|q| q.period_end == entry.period_end) else {
+            continue;
+        };
         let Some(close) = entry.close.as_mut() else {
             continue;
         };

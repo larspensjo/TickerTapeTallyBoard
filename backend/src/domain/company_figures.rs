@@ -14,11 +14,13 @@ pub use unit_check::{book_check_quarter, recent_market_value};
 #[cfg(test)]
 mod quarter_valuation_tests;
 #[cfg(test)]
+mod substitute_tests;
+#[cfg(test)]
 mod tests;
 
-use super::fundamentals::{Classification, FundamentalValue, LinkStatus, Metric};
+use super::fundamentals::{Classification, FundamentalValue, LinkStatus};
 use chrono::NaiveDate;
-pub use quarters::{card_quarter_ends, quarter_grid, Quarter};
+pub use quarters::{card_quarter_ends, one_measure, quarter_grid, Quarter, ShareMeasure};
 pub(crate) use quarters::{card_quarters, CARD_QUARTERS};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -177,14 +179,49 @@ pub struct ShareBasis {
     pub state: ShareBasisState,
     pub ratio: Option<Decimal>,
     pub evidence_date: Option<NaiveDate>,
+    /// Why the unit could not be verified, when a specific input is to blame.
+    pub gap: Option<&'static str>,
+    /// The ratio comes from quarter-end evidence and is only approximate.
+    pub estimated: bool,
 }
 impl ShareBasis {
+    fn unverified(evidence_date: Option<NaiveDate>) -> Self {
+        Self {
+            state: ShareBasisState::Unverified,
+            ratio: None,
+            evidence_date,
+            gap: None,
+            estimated: false,
+        }
+    }
+    fn gap(evidence_date: Option<NaiveDate>, code: &'static str) -> Self {
+        Self {
+            gap: Some(code),
+            ..Self::unverified(evidence_date)
+        }
+    }
     fn reason(&self) -> Reason {
         match self.ratio {
-            Some(r) if self.state == ShareBasisState::ListingUnitMismatch => {
-                Reason::detail("listing_unit_mismatch", r)
-            }
-            _ => Reason::new("share_basis_unverified"),
+            Some(r) if self.state == ShareBasisState::ListingUnitMismatch => Reason::detail(
+                if self.estimated {
+                    "listing_unit_mismatch_estimated"
+                } else {
+                    "listing_unit_mismatch"
+                },
+                r,
+            ),
+            _ => Reason::new(self.gap.unwrap_or("share_basis_unverified")),
+        }
+    }
+    /// Report a mismatch when the units lie close to a whole ratio.
+    fn apply_clean_ratio(&mut self, units: Decimal) {
+        // Multiplicative distance is monotonic with absolute log distance, without float rounding.
+        let nearest = (2..=20)
+            .flat_map(|n| [Decimal::from(n), Decimal::ONE / Decimal::from(n)])
+            .min_by_key(|r| if units > *r { units / *r } else { *r / units });
+        if let Some(r) = nearest.filter(|r| (dec!(0.90)..=dec!(1.10)).contains(&(units / *r))) {
+            self.state = ShareBasisState::ListingUnitMismatch;
+            self.ratio = Some(r.round_dp(4).normalize());
         }
     }
 }
@@ -245,72 +282,6 @@ pub fn fx_cross(
     })
 }
 
-fn share_basis(input: &Inputs<'_>, grid: &[Quarter]) -> ShareBasis {
-    let evidence = input
-        .values
-        .iter()
-        .filter(|v| v.input.metric == Metric::MarketCap)
-        .max_by_key(|v| v.input.period_end);
-    let mut result = ShareBasis {
-        state: ShareBasisState::Unverified,
-        ratio: None,
-        evidence_date: evidence.map(|v| v.input.period_end),
-    };
-    let (Some(e), Some(price), Some(shares)) = (
-        evidence,
-        input.evidence_price,
-        grid.iter().rev().take(4).find_map(|q| q.shares),
-    ) else {
-        return result;
-    };
-    if !(0..=30).contains(&(input.today - e.input.period_end).num_days())
-        || price.date > e.input.period_end
-        || price.close <= Decimal::ZERO
-        || shares <= Decimal::ZERO
-        || e.input.value <= Decimal::ZERO
-    {
-        return result;
-    }
-    let currency = e.input.currency.as_deref().or_else(|| {
-        let currencies: Vec<_> = input
-            .values
-            .iter()
-            .filter(|v| v.input.metric == Metric::MarketCap)
-            .filter_map(|v| v.input.currency.as_deref())
-            .collect();
-        (!currencies.is_empty() && currencies.iter().all(|c| *c == price.currency))
-            .then_some(price.currency.as_str())
-    });
-    let Some(currency) = currency else {
-        return result;
-    };
-    let cross = if price.currency == currency {
-        Decimal::ONE
-    } else {
-        let Ok(fx) = fx_cross(&price.currency, currency, e.input.period_end, input.fx) else {
-            return result;
-        };
-        fx.rate
-    };
-    let units = e.input.value / (price.close * shares * cross);
-    if units <= Decimal::ZERO {
-        return result;
-    }
-    if (dec!(0.80)..=dec!(1.25)).contains(&units) {
-        result.state = ShareBasisState::Established;
-        return result;
-    }
-    // Multiplicative distance is monotonic with absolute log distance, without float rounding.
-    let nearest = (2..=20)
-        .flat_map(|n| [Decimal::from(n), Decimal::ONE / Decimal::from(n)])
-        .min_by_key(|r| if units > *r { units / *r } else { *r / units });
-    if let Some(r) = nearest.filter(|r| (dec!(0.90)..=dec!(1.10)).contains(&(units / *r))) {
-        result.state = ShareBasisState::ListingUnitMismatch;
-        result.ratio = Some(r.round_dp(4).normalize());
-    }
-    result
-}
-
 pub fn compute(input: &Inputs<'_>) -> CompanyFigures {
     compute_grid(input, ComputeScope::Headline)
 }
@@ -343,7 +314,13 @@ fn compute_grid(input: &Inputs<'_>, scope: ComputeScope) -> CompanyFigures {
         ComputeScope::Holdings => quarters::trailing_quarters(input.values, &splits),
         ComputeScope::Headline | ComputeScope::Card => quarter_grid(input.values, &splits),
     };
-    let basis = share_basis(input, &grid);
+    let bases = unit_check::ShareBases::establish(input, &grid);
+    let window = one_measure(&grid[grid.len().saturating_sub(4)..]);
+    let basis = bases
+        .of(window
+            .first()
+            .map_or(ShareMeasure::Diluted, |q| q.share_measure))
+        .clone();
     let aggregation = price_ratios::Aggregation::TrailingFour;
     let blocked = if let Some(reason) = input.source.blocking_reason(!grid.is_empty()) {
         let mut figure = Figure::missing(reason);
@@ -363,25 +340,27 @@ fn compute_grid(input: &Inputs<'_>, scope: ComputeScope) -> CompanyFigures {
     } else {
         None
     };
-    let split_since_report = input.price.is_some_and(|price| {
-        input.splits.iter().any(|s| {
-            *s <= price.date
-                && grid.last().is_some_and(|q| *s > q.period_end)
-                && !(basis.state == ShareBasisState::Established
-                    && basis.evidence_date.is_some_and(|e| e >= *s))
+    let last_quarter_end = grid.last().map(|q| q.period_end);
+    let split_since_report = |basis: &ShareBasis| {
+        input.price.is_some_and(|price| {
+            input.splits.iter().any(|s| {
+                *s <= price.date
+                    && last_quarter_end.is_some_and(|end| *s > end)
+                    && !(basis.state == ShareBasisState::Established
+                        && basis.evidence_date.is_some_and(|e| e >= *s))
+            })
         })
-    });
+    };
     let mut latest_quarter_now = None;
     if matches!(scope, ComputeScope::Card) {
-        quarter_valuation::attach_bars(&mut grid, input, &basis, blocked.as_ref());
+        quarter_valuation::attach_bars(&mut grid, input, &bases, blocked.as_ref());
         latest_quarter_now = grid.last().map(|quarter| {
-            quarter_valuation::now(quarter, input, &basis, split_since_report, blocked.as_ref())
+            quarter_valuation::now(quarter, input, &bases, split_since_report, blocked.as_ref())
         });
     }
 
-    let window = &grid[grid.len().saturating_sub(4)..];
     if let Some(figure) = blocked {
-        let eps_consistency = aggregation.eps_consistency(window);
+        let eps_consistency = aggregation.eps_consistency(&window);
         return CompanyFigures {
             pe: figure.clone(),
             ps: figure.clone(),
@@ -400,12 +379,12 @@ fn compute_grid(input: &Inputs<'_>, scope: ComputeScope) -> CompanyFigures {
         mut fx_conversion,
         eps_consistency,
     } = price_ratios::compute(
-        window,
+        &window,
         aggregation,
         input.price,
         input.fx,
         &basis,
-        split_since_report,
+        split_since_report(&basis),
     );
 
     let paired: Vec<_> = window
@@ -418,16 +397,13 @@ fn compute_grid(input: &Inputs<'_>, scope: ComputeScope) -> CompanyFigures {
         "non_positive_revenue",
     );
     let mut sales_growth = if grid.len() >= 5 {
-        let mut growth = if grid[grid.len() - 5].sales.value.is_none() {
+        let pair = one_measure([&grid[grid.len() - 5], &grid[grid.len() - 1]]);
+        let mut growth = if pair[0].sales.value.is_none() {
             Figure::unavailable("year_ago_quarter_missing")
-        } else if grid[grid.len() - 1].currency != grid[grid.len() - 5].currency {
+        } else if pair[1].currency != pair[0].currency {
             Figure::unavailable("report_currency_changed")
         } else {
-            divide(
-                &grid[grid.len() - 1].sales,
-                &grid[grid.len() - 5].sales,
-                "non_positive_revenue",
-            )
+            divide(&pair[1].sales, &pair[0].sales, "non_positive_revenue")
         };
         if let Some(v) = growth.value.as_mut() {
             *v -= Decimal::ONE;

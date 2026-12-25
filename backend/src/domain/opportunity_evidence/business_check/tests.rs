@@ -526,3 +526,112 @@ fn unrecognised_figure_reason_blocks_a_current_known_negative() {
         assert_eq!(run(&f).state, BusinessState::Unknown);
     }
 }
+
+/// `old` quarters keep the withdrawn series; every quarter has the substitutes.
+/// Ordinary shares are a tenth fewer, so mixing measures would shift earnings by 11%.
+fn after_withdrawal(old: &[&str], edit: impl Fn(&mut FundamentalValue)) -> CompanyFigures {
+    let mut data = values();
+    for end in [
+        "2025-09-30",
+        "2025-12-31",
+        "2026-03-31",
+        "2026-06-30",
+        "2026-09-30",
+    ] {
+        for (metric, value) in [
+            (Metric::OperatingRevenue, dec!(100)),
+            (Metric::OrdinaryShares, dec!(9)),
+        ] {
+            data.push(ReportedValue {
+                input: FundamentalValue {
+                    period_type: PeriodType::Quarter,
+                    period_end: date(end),
+                    metric,
+                    value,
+                    currency: Some("SEK".into()),
+                },
+                fetched_on: today(),
+            });
+        }
+    }
+    data.retain(|v| {
+        old.iter().any(|end| date(end) == v.input.period_end)
+            || !matches!(
+                v.input.metric,
+                Metric::Revenue | Metric::DilutedEps | Metric::DilutedShares
+            )
+    });
+    for value in &mut data {
+        edit(&mut value.input);
+    }
+    company_figures::compute_holdings(&Inputs {
+        today: today(),
+        values: &data,
+        splits: &[],
+        price: None,
+        quarter_closes: &[],
+        evidence_price: None,
+        fx: &[],
+        source: &source(),
+        next_report: None,
+    })
+}
+
+#[test]
+fn substitutes_reach_every_verdict_and_a_change_of_measure_alone_is_no_decline() {
+    let latest = date("2026-09-30");
+    let mixes: [&[&str]; 3] = [
+        &[],
+        &["2025-09-30", "2025-12-31"],
+        &["2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"],
+    ];
+    for old in mixes {
+        // Flat income and sales: only the measure changed.
+        let out = run(&after_withdrawal(old, |_| {}));
+        assert_eq!(out.state, BusinessState::Intact, "{old:?} {out:?}");
+        assert!(out.reasons.is_empty());
+        assert!(out.earnings_not_sliding.approximate);
+        assert!(out
+            .earnings_not_sliding
+            .reasons
+            .contains(&Reason::new("share_count_undiluted")));
+        assert!(out
+            .sales_not_shrinking
+            .reasons
+            .contains(&Reason::new("sales_from_operating_revenue")));
+
+        let earnings_fall = after_withdrawal(old, |v| {
+            if v.metric == Metric::DilutedNetIncome && v.period_end == latest {
+                v.value = dec!(8);
+            }
+        });
+        let out = run(&earnings_fall);
+        assert_eq!(out.state, BusinessState::Weakening, "{old:?}");
+        assert_eq!(out.earnings_not_sliding.passes, Some(false));
+        assert_eq!(out.sales_not_shrinking.passes, Some(true));
+
+        let sales_fall = after_withdrawal(old, |v| {
+            if v.metric == Metric::OperatingRevenue && v.period_end == latest {
+                v.value = dec!(90);
+            }
+        });
+        assert_eq!(run(&sales_fall).state, BusinessState::Weakening, "{old:?}");
+
+        let losses = after_withdrawal(old, |v| {
+            if matches!(v.metric, Metric::DilutedNetIncome | Metric::DilutedEps) {
+                v.value = -v.value;
+            }
+        });
+        assert_eq!(run(&losses).state, BusinessState::LossMaking, "{old:?}");
+    }
+}
+
+#[test]
+fn a_pair_without_a_common_measure_is_unknown() {
+    let mut f = after_withdrawal(&["2025-09-30"], |_| {});
+    let prior = f.quarters.len() - 5;
+    f.quarters[prior].substitute.eps = Figure::unavailable("quarter_missing");
+    let out = run(&f);
+    assert_eq!(out.state, BusinessState::Unknown);
+    assert_eq!(out.earnings_not_sliding.passes, None);
+}

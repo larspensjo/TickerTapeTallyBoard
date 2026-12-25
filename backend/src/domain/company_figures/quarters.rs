@@ -20,6 +20,79 @@ pub struct Quarter {
     pub shares: Option<Decimal>,
     pub valuation: Option<QuarterValuation>,
     pub(super) shares_split_excluded: bool,
+    /// The share count behind `eps` and `shares`.
+    pub share_measure: ShareMeasure,
+    /// The other measures. A calculation swaps them in for its whole window.
+    pub substitute: Substitute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareMeasure {
+    Diluted,
+    Ordinary,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Substitute {
+    pub sales: Figure,
+    pub eps: Figure,
+    pub shares: Option<Decimal>,
+    shares_split_excluded: bool,
+}
+
+impl Quarter {
+    /// Earnings per diluted share and the count behind them, whichever share
+    /// measure is in use. Only these can disagree with each other.
+    pub(super) fn diluted(&self) -> (&Figure, Option<Decimal>) {
+        match self.share_measure {
+            ShareMeasure::Diluted => (&self.eps, self.shares),
+            ShareMeasure::Ordinary => (&self.substitute.eps, self.substitute.shares),
+        }
+    }
+
+    pub(super) fn shares_of(&self, measure: ShareMeasure) -> Option<Decimal> {
+        if self.share_measure == measure {
+            self.shares
+        } else {
+            self.substitute.shares
+        }
+    }
+}
+
+/// Choose one revenue measure and one share measure for every quarter of a
+/// calculation. The substitute is used only when it covers more quarters, so a sum
+/// or comparison never mixes measures and complete old figures stay as they are.
+pub fn one_measure<'a>(quarters: impl IntoIterator<Item = &'a Quarter>) -> Vec<Quarter> {
+    let mut window: Vec<Quarter> = quarters.into_iter().cloned().collect();
+    let count = |usable: &dyn Fn(&Quarter) -> bool| window.iter().filter(|q| usable(q)).count();
+    let operating =
+        count(&|q| q.substitute.sales.value.is_some()) > count(&|q| q.sales.value.is_some());
+    let (diluted, ordinary) = (
+        count(&|q| q.eps.value.is_some()),
+        count(&|q| q.substitute.eps.value.is_some()),
+    );
+    let only_ordinary_shares = ordinary == 0
+        && diluted == 0
+        && count(&|q| q.shares.is_some()) == 0
+        && count(&|q| q.substitute.shares.is_some()) > 0;
+    let undiluted = ordinary > diluted || only_ordinary_shares;
+    for quarter in &mut window {
+        if operating {
+            std::mem::swap(&mut quarter.sales, &mut quarter.substitute.sales);
+            quarter.sales_missing = quarter.sales.value.is_none();
+        }
+        if undiluted && quarter.share_measure == ShareMeasure::Diluted {
+            std::mem::swap(&mut quarter.eps, &mut quarter.substitute.eps);
+            std::mem::swap(&mut quarter.shares, &mut quarter.substitute.shares);
+            std::mem::swap(
+                &mut quarter.shares_split_excluded,
+                &mut quarter.substitute.shares_split_excluded,
+            );
+            quarter.share_measure = ShareMeasure::Ordinary;
+            quarter.eps_missing = quarter.eps.value.is_none();
+        }
+    }
+    window
 }
 
 fn shift(date: NaiveDate, months: i32) -> NaiveDate {
@@ -99,11 +172,13 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], window: GridWindow
             v.input.period_end == date && v.input.metric == metric && v.input.period_type == period
         })
     };
+    let predates_split = |v: &ReportedValue| {
+        splits
+            .iter()
+            .any(|s| *s > v.input.period_end && *s > v.fetched_on)
+    };
     let split_excludes = |v: &ReportedValue| {
-        matches!(v.input.metric, Metric::DilutedEps | Metric::DilutedShares)
-            && splits
-                .iter()
-                .any(|s| *s > v.input.period_end && *s > v.fetched_on)
+        matches!(v.input.metric, Metric::DilutedEps | Metric::DilutedShares) && predates_split(v)
     };
     let get = |date, metric, period| reported(date, metric, period).filter(|v| !split_excludes(v));
     let additive = |date: NaiveDate, metric: Metric| -> Option<(Decimal, Option<String>)> {
@@ -188,7 +263,7 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], window: GridWindow
                 .chain(income.as_ref().and_then(|v| v.1.clone()))
                 .chain(reported_eps.and_then(|v| v.input.currency.clone()))
                 .collect();
-            let currency = currencies.iter().next().cloned();
+            let mut currency = currencies.iter().next().cloned();
             let changed = currencies.len() > 1;
             let figure = |v: Option<(Decimal, Option<String>)>| {
                 if changed {
@@ -199,6 +274,40 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], window: GridWindow
                 }
             };
             let sales = figure(revenue);
+            let substitute = {
+                let operating = additive(*date, Metric::OperatingRevenue);
+                let conflicts = changed
+                    || matches!((&currency, &operating), (Some(known), Some((_, Some(own)))) if known != own);
+                let raw_shares = reported(*date, Metric::OrdinaryShares, PeriodType::Quarter);
+                let shares_split_excluded = raw_shares.is_some_and(predates_split);
+                let shares = raw_shares
+                    .filter(|_| !shares_split_excluded)
+                    .map(|v| v.input.value);
+                if currency.is_none() {
+                    currency = operating.as_ref().and_then(|v| v.1.clone());
+                }
+                Substitute {
+                    sales: match operating {
+                        Some(_) if conflicts => Figure::unavailable("report_currency_changed"),
+                        Some((value, _)) => Figure::available(
+                            value,
+                            vec![Reason::new("sales_from_operating_revenue")],
+                        ),
+                        None => Figure::unavailable("quarter_missing"),
+                    },
+                    eps: match (&income, shares.filter(|s| *s > Decimal::ZERO)) {
+                        _ if changed => Figure::unavailable("report_currency_changed"),
+                        (Some((income, _)), Some(shares)) => Figure::available(
+                            *income / shares,
+                            vec![Reason::new("share_count_undiluted")],
+                        ),
+                        _ if shares_split_excluded => Figure::unavailable("split_since_report"),
+                        _ => Figure::unavailable("quarter_missing"),
+                    },
+                    shares,
+                    shares_split_excluded,
+                }
+            };
             let eps = if changed {
                 Figure::unavailable("report_currency_changed")
             } else {
@@ -216,6 +325,8 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], window: GridWindow
                 eps,
                 valuation: None,
                 shares_split_excluded,
+                share_measure: ShareMeasure::Diluted,
+                substitute,
             }
         })
         .collect()
