@@ -1,6 +1,8 @@
 //! Evidence for how many reported shares one listing unit represents.
 use super::{
-    fx_cross, quarter_valuation, Inputs, Quarter, ShareBasis, ShareBasisState, ShareMeasure,
+    fx_cross, quarter_valuation,
+    quarters::{one_measure, same_unit, undiluted},
+    Inputs, Quarter, ShareBasis, ShareBasisState, ShareMeasure,
 };
 use crate::domain::fundamentals::{FundamentalValue, Metric, PeriodType};
 use chrono::NaiveDate;
@@ -60,29 +62,94 @@ pub fn book_check_quarter<'a>(
 pub(super) struct ShareBases {
     diluted: ShareBasis,
     ordinary: ShareBasis,
+    /// The diluted verdict rests on the ordinary one, not on its own evidence.
+    carried: bool,
+    /// No trailing quarter reports two counts in different units.
+    counts_agree: bool,
+    ordinary_count: Option<Decimal>,
 }
 
 impl ShareBases {
     pub(super) fn establish(input: &Inputs<'_>, grid: &[Quarter]) -> Self {
         let latest = |measure| grid.iter().rev().take(4).find_map(|q| q.shares_of(measure));
         let from_market = |measure| market_value_basis(input, latest(measure));
+        // The same quarters on every page, so all pages reach the same verdict.
+        let counts_agree = grid
+            .iter()
+            .rev()
+            .take(5)
+            .all(|q| q.counts_agree() != Some(false));
+        let ordinary_count = latest(ShareMeasure::Ordinary);
         if recent_market_value(input.values.iter().map(|v| &v.input), input.today).is_some() {
             return Self {
                 diluted: from_market(ShareMeasure::Diluted),
                 ordinary: from_market(ShareMeasure::Ordinary),
+                carried: false,
+                counts_agree,
+                ordinary_count,
             };
         }
         let ordinary = book_basis(input, grid);
-        let diluted = same_unit_as_ordinary(&ordinary, grid)
-            .unwrap_or_else(|| from_market(ShareMeasure::Diluted));
-        Self { diluted, ordinary }
+        let carried = same_unit_as_ordinary(&ordinary, grid);
+        Self {
+            carried: carried.is_some(),
+            diluted: carried.unwrap_or_else(|| from_market(ShareMeasure::Diluted)),
+            ordinary,
+            counts_agree,
+            ordinary_count,
+        }
     }
 
-    pub(super) fn of(&self, measure: ShareMeasure) -> &ShareBasis {
-        match measure {
+    /// The measures one calculation uses, with the verdict for its share measure.
+    pub(super) fn choose<'a>(
+        &self,
+        quarters: impl IntoIterator<Item = &'a Quarter>,
+    ) -> (Vec<Quarter>, ShareBasis) {
+        let mut window = one_measure(quarters);
+        if self.only_ordinary_is_verified(&window) {
+            window = undiluted(window);
+        }
+        let measure = window
+            .first()
+            .map_or(ShareMeasure::Diluted, |q| q.share_measure);
+        let basis = match measure {
             ShareMeasure::Diluted => &self.diluted,
             ShareMeasure::Ordinary => &self.ordinary,
-        }
+        };
+        let covered = basis.state != ShareBasisState::Established
+            || match measure {
+                ShareMeasure::Diluted => !self.carried || self.carry_over_covers(&window),
+                ShareMeasure::Ordinary => window.iter().all(|q| {
+                    q.shares
+                        .is_none_or(|s| self.ordinary_count.is_some_and(|c| same_unit(s, c)))
+                }),
+            };
+        let basis = if covered {
+            basis.clone()
+        } else {
+            ShareBasis::gap(basis.evidence_date, "unit_share_counts_differ")
+        };
+        (window, basis)
+    }
+
+    /// Earnings per diluted share can return without the count behind them. The
+    /// complete, verified ordinary calculation is then the one that can be shown.
+    fn only_ordinary_is_verified(&self, window: &[Quarter]) -> bool {
+        let count = |usable: &dyn Fn(&Quarter) -> bool| window.iter().filter(|q| usable(q)).count();
+        self.diluted.state == ShareBasisState::Unverified
+            && self.diluted.gap.is_none()
+            && self.ordinary.state == ShareBasisState::Established
+            && window
+                .iter()
+                .all(|q| q.allowed.shares && q.share_measure == ShareMeasure::Diluted)
+            && count(&|q| q.substitute.eps.value.is_some()) >= count(&|q| q.eps.value.is_some())
+    }
+
+    /// Every quarter must itself agree, or lie among quarters that all do.
+    fn carry_over_covers(&self, window: &[Quarter]) -> bool {
+        window
+            .iter()
+            .all(|q| q.counts_agree().unwrap_or(self.counts_agree))
     }
 }
 
@@ -92,16 +159,12 @@ fn same_unit_as_ordinary(ordinary: &ShareBasis, grid: &[Quarter]) -> Option<Shar
     if ordinary.state == ShareBasisState::Unverified {
         return ordinary.gap.is_some().then(|| ordinary.clone());
     }
-    let (diluted, count) = grid.iter().rev().take(4).find_map(|q| {
-        Some((
-            q.shares_of(ShareMeasure::Diluted)?,
-            q.shares_of(ShareMeasure::Ordinary)
-                .filter(|s| *s > Decimal::ZERO),
-        ))
-    })?;
-    let same = count
-        .and_then(|count| diluted.checked_div(count))
-        .is_some_and(|ratio| (dec!(0.80)..=dec!(1.25)).contains(&ratio));
+    let newest = grid
+        .iter()
+        .rev()
+        .take(4)
+        .find(|q| q.shares_of(ShareMeasure::Diluted).is_some())?;
+    let same = newest.counts_agree() == Some(true);
     Some(if same {
         ordinary.clone()
     } else {

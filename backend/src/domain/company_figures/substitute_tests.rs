@@ -466,3 +466,89 @@ fn a_market_value_decides_for_thirty_days_and_then_gives_way_to_the_quarter_end_
         Some(quarter_end())
     );
 }
+
+fn with_every_close(mut company: Company) -> Company {
+    let latest = company.closes[0].clone();
+    company.closes = ENDS
+        .iter()
+        .map(|end| {
+            let mut close = latest.clone();
+            close.period_end = date(end);
+            if let Some(located) = close.close.as_mut() {
+                located.price.date = date(end);
+            }
+            close
+        })
+        .collect();
+    company
+}
+
+#[test]
+fn one_quarter_counted_in_another_unit_blocks_every_calculation_that_uses_it() {
+    let mut company = with_every_close(Company::msft());
+    restore_old_series(&mut company, dec!(1));
+    let bar = |f: &CompanyFigures, i: usize| f.quarters[i].valuation.clone().unwrap();
+    assert!(company.run().pe.value.is_some());
+    assert!(bar(&company.run(), 2).pe.value.is_some());
+    // Reported earnings per share follow the count, so they do not reveal it.
+    let count = company.at(Metric::DilutedShares, ENDS[2]) / dec!(5);
+    let eps = company.at(Metric::DilutedEps, ENDS[2]) * dec!(5);
+    company.set(Metric::DilutedShares, PeriodType::Quarter, ENDS[2], count);
+    company.set(Metric::DilutedEps, PeriodType::Quarter, ENDS[2], eps);
+    blank(&company, "unit_share_counts_differ");
+    let f = company.run();
+    for figure in [&bar(&f, 2).pe, &bar(&f, 2).ps] {
+        assert_eq!(codes(figure), ["unit_share_counts_differ"]);
+    }
+    for figure in [&bar(&f, 3).pe, &bar(&f, 3).ps] {
+        assert!(figure.value.is_some(), "{figure:?}");
+    }
+    // A quarter without its own pair cannot rely on contradictory neighbours.
+    company.values.retain(|v| {
+        v.input.metric != Metric::OrdinaryShares || v.input.period_end != date(ENDS[3])
+    });
+    assert_eq!(
+        codes(&bar(&company.run(), 3).pe),
+        ["unit_share_counts_differ"]
+    );
+}
+
+#[test]
+fn an_ordinary_count_that_jumps_is_not_used_across_the_jump() {
+    let mut company = with_every_close(Company::msft());
+    let count = company.at(Metric::OrdinaryShares, ENDS[1]) / dec!(1.5);
+    company.set(Metric::OrdinaryShares, PeriodType::Quarter, ENDS[1], count);
+    blank(&company, "unit_share_counts_differ");
+    let f = company.run();
+    let bar = |i: usize| f.quarters[i].valuation.clone().unwrap().ps;
+    assert_eq!(codes(&bar(1)), ["unit_share_counts_differ"]);
+    assert!(bar(2).value.is_some());
+    for quarter in one_measure([&f.quarters[1], &f.quarters[4]]) {
+        assert_eq!(codes(&quarter.eps), ["unit_share_counts_differ"]);
+    }
+}
+
+#[test]
+fn each_returning_series_alone_keeps_the_ratios() {
+    let full = {
+        let mut company = Company::msft();
+        restore_old_series(&mut company, dec!(1.01));
+        company
+    };
+    for metric in [Metric::DilutedEps, Metric::DilutedShares, Metric::Revenue] {
+        let mut company = Company::msft();
+        for end in ENDS {
+            company.set(metric, PeriodType::Quarter, end, full.at(metric, end));
+        }
+        let f = company.run();
+        for figure in [&f.pe, &f.ps] {
+            assert!(figure.value.is_some(), "{metric:?} {figure:?}");
+            assert_eq!(figure.certainty, Certainty::Approximate);
+        }
+    }
+    let mut company = Company::msft();
+    let cap = company.price.close * company.at(Metric::OrdinaryShares, "2026-09-30");
+    company.price.date = date("2026-12-24");
+    company.set(Metric::MarketCap, PeriodType::Evidence, "2026-12-24", cap);
+    near(&company.run().pe, dec!(24.3012));
+}

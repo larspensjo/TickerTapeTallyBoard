@@ -172,6 +172,34 @@ pub struct FetchWrite {
     pub answered_request_set: Option<i64>,
 }
 
+/// Count today's request before it is sent, so an interrupted one is not repeated the
+/// same day. The outcome columns keep describing the last request that finished.
+pub async fn reserve_attempt(
+    conn: &mut SqliteConnection,
+    instrument_id: i64,
+    expected: Option<&LinkToken>,
+    at: &str,
+) -> Result<GenerationWrite<SourceLink>, RepoError> {
+    if !fundamentals_sources::matches(conn, instrument_id, expected).await? {
+        return Ok(GenerationWrite::Superseded);
+    }
+    if expected.is_none() {
+        fundamentals_sources::replace(conn, instrument_id, &LinkDefinition::pending()).await?;
+    }
+    sqlx::query(
+        "UPDATE instrument_fundamentals_sources SET last_attempt_at=? WHERE instrument_id=?",
+    )
+    .bind(at)
+    .bind(instrument_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(GenerationWrite::Applied(
+        fundamentals_sources::find(&mut *conn, instrument_id)
+            .await?
+            .expect("reserved link"),
+    ))
+}
+
 /// The caller must hold the refresh lease through fenced_write. All derived
 /// rows and bookkeeping share this generation check and transaction.
 pub async fn write_fetch(

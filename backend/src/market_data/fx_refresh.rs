@@ -24,6 +24,7 @@ use super::{
     refresh_contract::{MarketDataError, RefreshItem, RefreshItemKind, RefreshItemStatus},
     refresh_progress::StepPart,
 };
+use crate::db::instruments::InstrumentRow;
 
 const SEK: &str = "SEK";
 const QUARTER_END_RATE_DAYS: i64 = 10;
@@ -258,7 +259,7 @@ pub(super) async fn complete_quarter_end_rates(
         let Some(link) = fundamentals_sources::find(pool, id).await? else {
             continue;
         };
-        for (currency, end) in missing_quarter_end_rates(pool, id, today).await? {
+        for (currency, end) in missing_quarter_end_rates(pool, &target.instrument, today).await? {
             needed
                 .entry((currency, end))
                 .or_default()
@@ -307,38 +308,41 @@ pub(super) async fn complete_quarter_end_rates(
 /// Currencies without a usable rate at the close the price-to-book check would use.
 async fn missing_quarter_end_rates(
     pool: &SqlitePool,
-    instrument_id: i64,
+    instrument: &InstrumentRow,
     today: NaiveDate,
 ) -> Result<Vec<(String, NaiveDate)>, MarketDataError> {
+    let instrument_id = instrument.id;
     let values = fundamental_values::active_values(pool, instrument_id).await?;
     let Some(end) = book_check_quarter(values.iter().map(|v| &v.input), today) else {
         return Ok(vec![]);
     };
     let sources = effective_prices::enabled_price_sources(pool, instrument_id).await?;
-    let Some(close) =
-        effective_prices::effective_quarter_end_close(pool, instrument_id, end, &sources).await?
-    else {
-        return Ok(vec![]);
-    };
-    let close = close.candidate;
-    if too_old_for_quarter_end(end, close.date) {
-        return Ok(vec![]);
-    }
+    // Older prices of a new instrument arrive after this step. Its own currency and
+    // the quarter end already tell which rates their close will need.
+    let (close_currency, close_date) =
+        match effective_prices::effective_quarter_end_close(pool, instrument_id, end, &sources)
+            .await?
+        {
+            Some(close) if !too_old_for_quarter_end(end, close.candidate.date) => {
+                (close.candidate.currency, close.candidate.date)
+            }
+            _ => (instrument.currency.clone(), end),
+        };
     let currencies: BTreeSet<_> = fundamental_values::report_currencies(pool, instrument_id)
         .await?
         .into_iter()
-        .filter(|currency| *currency != close.currency)
+        .filter(|currency| *currency != close_currency)
         .collect();
     if currencies.is_empty() {
         return Ok(vec![]);
     }
     let mut missing = Vec::new();
-    for currency in currencies.into_iter().chain([close.currency]) {
+    for currency in currencies.into_iter().chain([close_currency]) {
         if currency == SEK || !ECB_CURRENCIES.contains(&currency.as_str()) {
             continue;
         }
         let rate =
-            fx_rates::find_latest_on_or_before(pool, &currency, SEK, BASE_FX_PROVIDER, close.date)
+            fx_rates::find_latest_on_or_before(pool, &currency, SEK, BASE_FX_PROVIDER, close_date)
                 .await?
                 .map(|row| row.date_value())
                 .transpose()?;

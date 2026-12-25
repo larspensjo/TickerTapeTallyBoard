@@ -88,6 +88,7 @@ async fn an_old_request_set_is_asked_once_and_the_new_inputs_join_the_old_ones()
     figures.push_listing(Ok(listing()));
     let fx = FakeFxRateProvider::new();
     fx.push_response(Ok(vec![rate("EUR", today())]));
+    fx.push_response(Ok(vec![rate("EUR", quarter_end())]));
     let result = run(&pool, today(), &fx, &figures).await;
     // The withdrawn series alone never make an answer incomplete.
     assert_eq!(result.fundamentals.status, FundamentalsStatus::Succeeded);
@@ -287,4 +288,78 @@ fn every_recorded_answer_is_complete_and_old_answers_stay_complete() {
     negative.retain(|v| v.metric != Metric::CommonEquity);
     assert_eq!(missing_inputs(&negative, today()), ["share_unit"]);
     assert_eq!(REQUEST_SET, 1);
+}
+
+#[test]
+fn revenue_counts_as_sent_when_the_year_supplies_it_and_not_when_currencies_differ() {
+    use crate::domain::company_figures::missing_inputs;
+    let mut values = answer("msft");
+    let quarters: Vec<_> = values
+        .iter()
+        .filter(|v| v.metric == Metric::OperatingRevenue && v.period_type == PeriodType::Quarter)
+        .map(|v| (v.period_end, v.value))
+        .collect();
+    let mut annual = values
+        .iter()
+        .find(|v| v.metric == Metric::OperatingRevenue && v.period_end == quarter_end())
+        .unwrap()
+        .clone();
+    annual.period_type = PeriodType::Annual;
+    annual.value = quarters.iter().rev().take(4).map(|(_, value)| *value).sum();
+    let mut eps = annual.clone();
+    values.retain(|v| v.metric != Metric::OperatingRevenue || v.period_end != quarter_end());
+    assert_eq!(missing_inputs(&values, today()), ["revenue"]);
+    let mut reconstructed = values.clone();
+    reconstructed.push(annual);
+    assert!(missing_inputs(&reconstructed, today()).is_empty());
+    // Two currencies for the quarter say nothing about whether revenue was sent.
+    eps.period_type = PeriodType::Quarter;
+    eps.metric = Metric::DilutedEps;
+    eps.currency = Some("EUR".into());
+    values.push(eps);
+    assert_eq!(missing_inputs(&values, today()), ["revenue"]);
+}
+
+#[tokio::test]
+async fn a_new_holding_gets_the_quarter_end_rate_before_its_older_prices_arrive() {
+    let pool = db::testing::memory_pool().await;
+    target(&pool, "TEST").await;
+    let figures = FakeFundamentalsProvider::new();
+    figures.push_response(Ok(answer("sap")));
+    figures.push_listing(Ok(listing()));
+    let fx = FakeFxRateProvider::new();
+    fx.push_response(Ok(vec![rate("EUR", today())]));
+    fx.push_response(Ok(vec![rate("EUR", quarter_end())]));
+    run(&pool, today(), &fx, &figures).await;
+    let calls = fx.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(
+        (calls[1].base.as_str(), calls[1].end),
+        ("EUR", quarter_end())
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_request_counts_for_its_day_and_is_made_again_the_next() {
+    let pool = db::testing::memory_pool().await;
+    let id = target(&pool, "TEST").await;
+    stored_link(&pool, id, 0, 1).await;
+    let link = fundamentals_sources::find(&pool, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let at = Clock::fixed(today()).now_utc().to_rfc3339();
+    let mut conn = pool.acquire().await.unwrap();
+    fundamental_values::reserve_attempt(&mut conn, id, Some(&link.token), &at)
+        .await
+        .unwrap();
+    drop(conn);
+    let figures = FakeFundamentalsProvider::new();
+    figures.push_response(Ok(answer("msft")));
+    figures.push_listing(Ok(listing()));
+    run(&pool, today(), &FakeFxRateProvider::new(), &figures).await;
+    assert_eq!(figures.calls().len(), 0);
+    let tomorrow = today() + chrono::Duration::days(1);
+    run(&pool, tomorrow, &FakeFxRateProvider::new(), &figures).await;
+    assert_eq!(figures.calls().len(), 1);
 }

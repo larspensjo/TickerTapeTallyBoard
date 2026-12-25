@@ -159,6 +159,13 @@ which evidence is missing.
 **D7 — Offline replay.** Its company-pair statistic keeps counting reported EPS only, and is
 renamed to say so. It makes no claim about substitute figures.
 
+**Clarified after the implementation review.** Substitutes are used only when the market
+value is older than 30 days, or the old series lacks the latest quarter or more than one of
+the last four; this is what keeps acceptance 1. Diluted shares are approved through ordinary
+ones only if no quarter in the calculation contradicts it, and ordinary counts must stay
+within 0.80–1.25 of the verified one. Diluted EPS that returns without its share count gives
+way to the verified ordinary calculation. An attempt is recorded before it is sent.
+
 ## Phases
 
 Each phase: failing tests first, then code, then backend tests, clippy and fmt. Phases are

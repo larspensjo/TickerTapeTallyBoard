@@ -1,6 +1,6 @@
 use super::{
     price_ratios::{self, Aggregation, PriceRatios},
-    quarters::{self, one_measure},
+    quarters,
     unit_check::ShareBases,
     Figure, FxConversion, FxRate, Inputs, Price, Quarter, Reason, ShareBasis,
 };
@@ -87,8 +87,9 @@ pub(super) fn attach_bars(
         .copied()
         .filter(|s| *s <= input.today)
         .collect();
-    let card = quarters::card_quarters(input.values, &splits);
-    for (quarter, bar) in grid[start..].iter_mut().zip(&card) {
+    let mut card = quarters::card_quarters(input.values, &splits);
+    for (quarter, bar) in grid[start..].iter_mut().zip(&mut card) {
+        bar.allowed = quarter.allowed;
         quarter.valuation = Some(value_bar(bar, input, bases, &splits));
     }
 }
@@ -104,15 +105,14 @@ pub(super) fn now(
         QuarterValuation::blocked(input.price, figure)
     } else {
         // One quarter is its own calculation and chooses its own measures.
-        let own = one_measure([quarter]);
-        let basis = bases.of(own[0].share_measure);
+        let (own, basis) = bases.choose([quarter]);
         let ratios = price_ratios::compute(
             &own,
             Aggregation::SingleQuarterAnnualised,
             input.price,
             input.fx,
-            basis,
-            split_since_report(basis),
+            &basis,
+            split_since_report(&basis),
         );
         QuarterValuation::from_ratios(input.price, ratios)
     };
@@ -145,13 +145,13 @@ fn value_bar(
         return QuarterValuation::blocked(price, &Figure::unavailable("quarter_missing"));
     }
     let rates = close.map(|close| close.fx.as_slice()).unwrap_or_default();
-    let own = one_measure([quarter]);
+    let (own, basis) = bases.choose([quarter]);
     let ratios = price_ratios::compute_at(
         &own,
         Aggregation::SingleQuarterAnnualised,
         usable_close(quarter.period_end, close, splits),
         rates,
-        bases.of(own[0].share_measure),
+        &basis,
         |fx| check_fx_age(quarter.period_end, fx),
     );
     QuarterValuation::from_ratios(price, ratios)

@@ -1,5 +1,5 @@
 //! Which groups of inputs a provider answer lacks for its latest quarter.
-use super::{quarter_grid, unit_check, Figure, ReportedValue};
+use super::{quarter_grid, unit_check, ReportedValue};
 use crate::domain::fundamentals::{FundamentalValue, Metric, PeriodType};
 use chrono::NaiveDate;
 
@@ -10,7 +10,11 @@ pub fn missing_inputs(answer: &[FundamentalValue], today: NaiveDate) -> Vec<&'st
     let values: Vec<_> = answer
         .iter()
         .map(|input| ReportedValue {
-            input: input.clone(),
+            // Whether a figure was sent does not depend on the currencies agreeing.
+            input: FundamentalValue {
+                currency: None,
+                ..input.clone()
+            },
             fetched_on: today,
         })
         .collect();
@@ -24,13 +28,6 @@ pub fn missing_inputs(answer: &[FundamentalValue], today: NaiveDate) -> Vec<&'st
             .any(|v| v.metric == metric && v.period_type == period && v.period_end == date)
     };
     let quarter = |metric| has(metric, PeriodType::Quarter, latest.period_end);
-    let sent = |figure: &Figure| {
-        figure.value.is_some()
-            || figure
-                .reasons
-                .iter()
-                .any(|r| r.code == "report_currency_changed")
-    };
     let previous = unit_check::previous_quarter(answer, latest.period_end);
     let unit_evidence = unit_check::recent_market_value(answer.iter(), today).is_some()
         || (has(Metric::PriceToBook, PeriodType::Evidence, latest.period_end)
@@ -38,9 +35,9 @@ pub fn missing_inputs(answer: &[FundamentalValue], today: NaiveDate) -> Vec<&'st
     [
         (
             "revenue",
-            sent(&latest.sales) || quarter(Metric::OperatingRevenue),
+            latest.sales.value.is_some() || latest.substitute.sales.value.is_some(),
         ),
-        ("net_income", sent(&latest.net_income)),
+        ("net_income", latest.net_income.value.is_some()),
         (
             "share_count",
             quarter(Metric::DilutedShares) || quarter(Metric::OrdinaryShares),

@@ -113,6 +113,14 @@ async fn latest_refresh_stores_figures_completes_new_eur_and_persists_separate_s
     prices_for(&prices, "EVO.ST");
     let fx = FakeFxRateProvider::new();
     eur_fx(&fx);
+    // The rate at the quarter end, for the share-unit check.
+    fx.push_response(Ok(vec![FxRate {
+        provider: FxProvider::Frankfurter,
+        base: "EUR".into(),
+        quote: "SEK".into(),
+        date: "2026-06-30".parse().unwrap(),
+        rate: dec!(11),
+    }]));
     let figures = FakeFundamentalsProvider::new();
     figures.push_listing(Ok(listing()));
     // This quarter makes the estimated next report due on October 30. A second
@@ -150,7 +158,7 @@ async fn latest_refresh_stores_figures_completes_new_eur_and_persists_separate_s
             .iter()
             .map(|r| r.base.as_str())
             .collect::<Vec<_>>(),
-        ["EUR"]
+        ["EUR", "EUR"]
     );
     assert_eq!(
         fundamental_values::active_values(&pool, id)
@@ -499,7 +507,7 @@ async fn repository_failures_keep_prior_counts_and_allow_later_instruments() {
 }
 
 #[tokio::test]
-async fn deletion_during_discovery_is_an_instrument_failure_and_refresh_continues() {
+async fn deletion_during_discovery_supersedes_the_fetch_and_refresh_continues() {
     let (first, second, path) =
         super::lease_coordination::two_file_pools("fundamentals-deletion").await;
     let prices = FakePriceProvider::new();
@@ -548,11 +556,11 @@ async fn deletion_during_discovery_is_an_instrument_failure_and_refresh_continue
     let result = task.await.unwrap().unwrap();
     assert_eq!(result.status, RefreshRunStatus::Succeeded);
     assert_eq!(result.fundamentals.fetched, 1);
-    assert_eq!(result.fundamentals.failed, 1);
+    assert_eq!(result.fundamentals.failed, 0);
     assert_eq!(result.fundamentals.items[0].instrument_id, removed);
     assert_eq!(
         result.fundamentals.items[0].status,
-        FundamentalsItemStatus::Failed
+        FundamentalsItemStatus::Superseded
     );
     assert_eq!(
         fundamental_values::active_values(&second, retained)
@@ -563,7 +571,7 @@ async fn deletion_during_discovery_is_an_instrument_failure_and_refresh_continue
     );
     let stored = market_data_runs::latest(&second).await.unwrap().unwrap();
     assert_eq!(stored.fundamentals_fetched, 1);
-    assert_eq!(stored.fundamentals_failed, 1);
+    assert_eq!(stored.fundamentals_failed, 0);
     super::lease_coordination::close_file_pools(first, second, path).await;
 }
 
@@ -955,9 +963,16 @@ async fn lease_lost_during_fundamentals_io_refuses_all_writes_and_publishes_pric
         .await
         .unwrap()
         .is_empty());
-    assert!(fundamentals_sources::find(&second, id)
+    // Only the day of the request is kept, so a replacement run does not repeat it.
+    let link = fundamentals_sources::find(&second, id)
         .await
         .unwrap()
-        .is_none());
+        .unwrap();
+    assert_eq!(link.definition.status, LinkStatus::Pending);
+    assert!(link.last_attempt_at.is_some());
+    assert_eq!(
+        (link.last_attempt_status, link.answered_request_set),
+        (None, 0)
+    );
     super::lease_coordination::close_file_pools(first, second, path).await;
 }

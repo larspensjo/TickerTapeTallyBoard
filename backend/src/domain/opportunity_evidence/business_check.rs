@@ -157,6 +157,7 @@ pub fn business_check(
                     | "ttm_from_three_quarters"
                     | "sales_from_operating_revenue"
                     | "share_count_undiluted"
+                    | "unit_share_counts_differ"
             ) || (figure.value.is_some() && reason.code == "source_unreachable");
             if !local && !out.reasons.contains(reason) {
                 out.reasons.push(reason.clone());

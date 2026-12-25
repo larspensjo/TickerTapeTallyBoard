@@ -3,6 +3,7 @@ use crate::domain::calendar::month_end;
 use crate::domain::fundamentals::{Metric, PeriodType};
 use chrono::{Months, NaiveDate};
 use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use std::collections::BTreeSet;
 
 pub(crate) const CARD_QUARTERS: usize = 8;
@@ -24,6 +25,31 @@ pub struct Quarter {
     pub share_measure: ShareMeasure,
     /// The other measures. A calculation swaps them in for its whole window.
     pub substitute: Substitute,
+    pub(super) allowed: SubstitutesAllowed,
+}
+
+/// Substitutes stand in for withdrawn series. They do not fill single gaps in series
+/// the provider still sends, so such figures stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SubstitutesAllowed {
+    pub(super) sales: bool,
+    pub(super) shares: bool,
+}
+
+impl SubstitutesAllowed {
+    pub(super) fn decide(grid: &[Quarter], market_value_is_recent: bool) -> Self {
+        let recent = &grid[grid.len().saturating_sub(4)..];
+        let withdrawn = |sent: &dyn Fn(&Quarter) -> bool| {
+            !market_value_is_recent
+                || !recent.last().is_some_and(sent)
+                || recent.iter().filter(|q| sent(q)).count() < 3
+        };
+        Self {
+            sales: withdrawn(&|q| q.sales.value.is_some()),
+            shares: withdrawn(&|q| q.eps.value.is_some())
+                || recent.iter().all(|q| q.shares.is_none()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +83,53 @@ impl Quarter {
             self.substitute.shares
         }
     }
+
+    /// Whether this quarter's two counts use the same unit; None without both.
+    pub(super) fn counts_agree(&self) -> Option<bool> {
+        Some(same_unit(
+            self.shares_of(ShareMeasure::Diluted)?,
+            self.shares_of(ShareMeasure::Ordinary)?,
+        ))
+    }
+
+    fn use_ordinary(&mut self) {
+        if self.share_measure == ShareMeasure::Diluted {
+            std::mem::swap(&mut self.eps, &mut self.substitute.eps);
+            std::mem::swap(&mut self.shares, &mut self.substitute.shares);
+            std::mem::swap(
+                &mut self.shares_split_excluded,
+                &mut self.substitute.shares_split_excluded,
+            );
+            self.share_measure = ShareMeasure::Ordinary;
+            self.eps_missing = self.eps.value.is_none();
+        }
+    }
+}
+
+/// Dilution, buybacks and issues stay well within this band; a different unit or an
+/// unrestated split does not.
+pub(super) fn same_unit(a: Decimal, b: Decimal) -> bool {
+    b > Decimal::ZERO
+        && a.checked_div(b)
+            .is_some_and(|ratio| (dec!(0.80)..=dec!(1.25)).contains(&ratio))
+}
+
+/// Use ordinary shares throughout. Counts that jump cannot belong to one calculation.
+pub(super) fn undiluted(mut window: Vec<Quarter>) -> Vec<Quarter> {
+    window.iter_mut().for_each(Quarter::use_ordinary);
+    let counts: Vec<_> = window.iter().filter_map(|q| q.shares).collect();
+    let jumps = counts
+        .iter()
+        .max()
+        .zip(counts.iter().min())
+        .is_some_and(|(max, min)| !same_unit(*max, *min));
+    if jumps {
+        for quarter in &mut window {
+            quarter.eps = Figure::unavailable("unit_share_counts_differ");
+            quarter.eps_missing = true;
+        }
+    }
+    window
 }
 
 /// Choose one revenue measure and one share measure for every quarter of a
@@ -65,8 +138,8 @@ impl Quarter {
 pub fn one_measure<'a>(quarters: impl IntoIterator<Item = &'a Quarter>) -> Vec<Quarter> {
     let mut window: Vec<Quarter> = quarters.into_iter().cloned().collect();
     let count = |usable: &dyn Fn(&Quarter) -> bool| window.iter().filter(|q| usable(q)).count();
-    let operating =
-        count(&|q| q.substitute.sales.value.is_some()) > count(&|q| q.sales.value.is_some());
+    let operating = window.iter().all(|q| q.allowed.sales)
+        && count(&|q| q.substitute.sales.value.is_some()) > count(&|q| q.sales.value.is_some());
     let (diluted, ordinary) = (
         count(&|q| q.eps.value.is_some()),
         count(&|q| q.substitute.eps.value.is_some()),
@@ -75,22 +148,16 @@ pub fn one_measure<'a>(quarters: impl IntoIterator<Item = &'a Quarter>) -> Vec<Q
         && diluted == 0
         && count(&|q| q.shares.is_some()) == 0
         && count(&|q| q.substitute.shares.is_some()) > 0;
-    let undiluted = ordinary > diluted || only_ordinary_shares;
+    let use_ordinary =
+        window.iter().all(|q| q.allowed.shares) && (ordinary > diluted || only_ordinary_shares);
     for quarter in &mut window {
         if operating {
             std::mem::swap(&mut quarter.sales, &mut quarter.substitute.sales);
             quarter.sales_missing = quarter.sales.value.is_none();
         }
-        if undiluted && quarter.share_measure == ShareMeasure::Diluted {
-            std::mem::swap(&mut quarter.eps, &mut quarter.substitute.eps);
-            std::mem::swap(&mut quarter.shares, &mut quarter.substitute.shares);
-            std::mem::swap(
-                &mut quarter.shares_split_excluded,
-                &mut quarter.substitute.shares_split_excluded,
-            );
-            quarter.share_measure = ShareMeasure::Ordinary;
-            quarter.eps_missing = quarter.eps.value.is_none();
-        }
+    }
+    if use_ordinary {
+        window = undiluted(window);
     }
     window
 }
@@ -327,6 +394,10 @@ fn build_grid(values: &[ReportedValue], splits: &[NaiveDate], window: GridWindow
                 shares_split_excluded,
                 share_measure: ShareMeasure::Diluted,
                 substitute,
+                allowed: SubstitutesAllowed {
+                    sales: true,
+                    shares: true,
+                },
             }
         })
         .collect()

@@ -483,7 +483,7 @@ async fn fetch_due_figures(
         let mut generation = 0;
         let result: Result<(), MarketDataError> = async {
             let link = fundamentals_sources::find(pool, id).await?;
-            let expected = link.as_ref().map(|s| s.token.clone());
+            let mut expected = link.as_ref().map(|s| s.token.clone());
             if let Some(symbol) = expected.as_ref().and_then(|t| t.symbol.clone()) {
                 item.symbol = Some(symbol);
             }
@@ -514,6 +514,25 @@ async fn fetch_due_figures(
                     ) || s.consecutive_empty >= 3
                         || s.last_attempt_reason.as_deref() == Some("not_listed"))
             });
+            let (guard, at) = (expected.clone(), clock.now_utc().to_rfc3339());
+            let reserved = market_data_runs::fenced_write(pool, lease.run_id, &lease.owner, |conn| {
+                Box::pin(async move {
+                    fundamental_values::reserve_attempt(conn, id, guard.as_ref(), &at).await
+                })
+            })
+            .await?;
+            match reserved {
+                Err(_) => return Err(MarketDataError::LeaseLost),
+                Ok(GenerationWrite::Superseded) => {
+                    item.status = FundamentalsItemStatus::Superseded;
+                    item.reason = Some("superseded".to_owned());
+                    return Ok(());
+                }
+                Ok(GenerationWrite::Applied(link)) => {
+                    generation = link.token.generation;
+                    expected = Some(link.token);
+                }
+            }
             let result = if rediscover {
                 discovery::discover(
                     providers,

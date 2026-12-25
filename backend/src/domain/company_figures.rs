@@ -12,6 +12,8 @@ pub use quarter_valuation::{
 };
 pub use unit_check::{book_check_quarter, recent_market_value};
 #[cfg(test)]
+mod pre_withdrawal_tests;
+#[cfg(test)]
 mod quarter_valuation_tests;
 #[cfg(test)]
 mod substitute_tests;
@@ -314,13 +316,13 @@ fn compute_grid(input: &Inputs<'_>, scope: ComputeScope) -> CompanyFigures {
         ComputeScope::Holdings => quarters::trailing_quarters(input.values, &splits),
         ComputeScope::Headline | ComputeScope::Card => quarter_grid(input.values, &splits),
     };
+    let allowed = quarters::SubstitutesAllowed::decide(
+        &grid,
+        recent_market_value(input.values.iter().map(|v| &v.input), input.today).is_some(),
+    );
+    grid.iter_mut().for_each(|q| q.allowed = allowed);
     let bases = unit_check::ShareBases::establish(input, &grid);
-    let window = one_measure(&grid[grid.len().saturating_sub(4)..]);
-    let basis = bases
-        .of(window
-            .first()
-            .map_or(ShareMeasure::Diluted, |q| q.share_measure))
-        .clone();
+    let (window, basis) = bases.choose(&grid[grid.len().saturating_sub(4)..]);
     let aggregation = price_ratios::Aggregation::TrailingFour;
     let blocked = if let Some(reason) = input.source.blocking_reason(!grid.is_empty()) {
         let mut figure = Figure::missing(reason);

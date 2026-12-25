@@ -1,0 +1,159 @@
+msft holdings basis Established
+msft holdings pe Complete Some(28.89170159) []
+msft holdings ps Complete Some(11.89754509) []
+msft holdings margin Complete Some(0.41169883) []
+msft holdings growth Complete Some(0.18804475) []
+msft holdings business Intact [] Some(true) Some(true) Some(true)
+msft holdings 2025-09-30 sales Complete Some(77673000000) [] eps Complete Some(3.72) [] pe  ps 
+msft holdings 2025-12-31 sales Complete Some(81273000000) [] eps Complete Some(5.16) [] pe  ps 
+msft holdings 2026-03-31 sales Complete Some(82886000000) [] eps Complete Some(4.27) [] pe  ps 
+msft holdings 2026-06-30 sales Complete Some(90007000000) [] eps Complete Some(4.81) [] pe  ps 
+msft holdings 2026-09-30 sales Complete Some(92279000000) [] eps Complete Some(4.92) [] pe  ps 
+msft card basis Established
+msft card pe Complete Some(28.89170159) []
+msft card ps Complete Some(11.89754509) []
+msft card margin Complete Some(0.41169883) []
+msft card growth Complete Some(0.18804475) []
+msft card business Intact [] Some(true) Some(true) Some(true)
+msft card 2025-09-30 sales Complete Some(77673000000) [] eps Complete Some(3.72) [] pe Complete Some(37.20194909) [] ps Complete Some(13.30229394) []
+msft card 2025-12-31 sales Complete Some(81273000000) [] eps Complete Some(5.16) [] pe Complete Some(26.82000981) [] ps Complete Some(12.70285002) []
+msft card 2026-03-31 sales Complete Some(82886000000) [] eps Complete Some(4.27) [] pe Complete Some(32.41012895) [] ps Complete Some(12.4306018) []
+msft card 2026-06-30 sales Complete Some(90007000000) [] eps Complete Some(4.81) [] pe Complete Some(28.77156977) [] ps Complete Some(11.44406633) []
+msft card 2026-09-30 sales Complete Some(92279000000) [] eps Complete Some(4.92) [] pe Complete Some(28.12830297) [] ps Complete Some(11.16680124) []
+asml_as holdings basis Established
+asml_as holdings pe Complete Some(38.00571289) []
+asml_as holdings ps Complete Some(12.92339623) []
+asml_as holdings margin Complete Some(0.34135053) []
+asml_as holdings growth Complete Some(0.5516232) []
+asml_as holdings business Unknown ["quarter_missing"] Some(true) Some(true) None
+asml_as holdings 2025-09-30 sales Complete Some(7516000000) [] eps Unavailable None ["quarter_missing"] pe  ps 
+asml_as holdings 2025-12-31 sales Complete Some(9718100000) [] eps Complete Some(7.34) [] pe  ps 
+asml_as holdings 2026-03-31 sales Complete Some(8766900000) [] eps Complete Some(7.15) [] pe  ps 
+asml_as holdings 2026-06-30 sales Complete Some(9326500000) [] eps Complete Some(7.58) [] pe  ps 
+asml_as holdings 2026-09-30 sales Complete Some(11662000000) [] eps Complete Some(12.93) [] pe  ps 
+asml_as card basis Established
+asml_as card pe Complete Some(38.00571289) []
+asml_as card ps Complete Some(12.92339623) []
+asml_as card margin Complete Some(0.34135053) []
+asml_as card growth Complete Some(0.5516232) []
+asml_as card business Unknown ["quarter_missing"] Some(true) Some(true) None
+asml_as card 2025-06-30 sales Unavailable None ["quarter_missing"] eps Complete Some(5.9) [] pe Complete Some(56.36440471) [] ps Unavailable None ["quarter_missing"]
+asml_as card 2025-09-30 sales Complete Some(7516000000) [] eps Unavailable None ["quarter_missing"] pe Unavailable None ["quarter_missing"] ps Unavailable None ["quarter_shares_missing"]
+asml_as card 2025-12-31 sales Complete Some(9718100000) [] eps Complete Some(7.34) [] pe Complete Some(45.30653785) [] ps Complete Some(13.24300483) []
+asml_as card 2026-03-31 sales Complete Some(8766900000) [] eps Complete Some(7.15) [] pe Complete Some(46.5104878) [] ps Complete Some(14.63054561) []
+asml_as card 2026-06-30 sales Complete Some(9326500000) [] eps Complete Some(7.58) [] pe Complete Some(43.87203005) [] ps Complete Some(13.72417202) []
+asml_as card 2026-09-30 sales Complete Some(11662000000) [] eps Complete Some(12.93) [] pe Complete Some(25.7192566) [] ps Complete Some(10.93576748) []
+evo_st holdings basis Established
+evo_st holdings pe Complete Some(14.57943921) []
+evo_st holdings ps Complete Some(6.96054308) []
+evo_st holdings margin Complete Some(0.4962484) []
+evo_st holdings growth Unavailable None ["year_ago_quarter_missing"]
+evo_st holdings business Unknown ["report_currency_changed", "year_ago_quarter_missing", "quarter_missing"] Some(true) None None
+evo_st holdings 2025-09-30 sales Unavailable None ["quarter_missing"] eps Unavailable None ["quarter_missing"] pe  ps 
+evo_st holdings 2025-12-31 sales Complete Some(565871000) [] eps Complete Some(1.54) [] pe  ps 
+evo_st holdings 2026-03-31 sales Complete Some(513039000) [] eps Complete Some(1.26) [] pe  ps 
+evo_st holdings 2026-06-30 sales Complete Some(517791000) [] eps Complete Some(1.27) [] pe  ps 
+evo_st holdings 2026-09-30 sales Complete Some(526125000) [] eps Complete Some(1.29) [] pe  ps 
+evo_st card basis Established
+evo_st card pe Complete Some(14.57943921) []
+evo_st card ps Complete Some(6.96054308) []
+evo_st card margin Complete Some(0.4962484) []
+evo_st card growth Unavailable None ["year_ago_quarter_missing"]
+evo_st card business Unknown ["report_currency_changed", "year_ago_quarter_missing", "quarter_missing"] Some(true) None None
+evo_st card 2025-06-30 sales Complete Some(524269000) [] eps Complete Some(1.22) [] pe Complete Some(16.01348241) [] ps Complete Some(7.59953155) []
+evo_st card 2025-09-30 sales Unavailable None ["quarter_missing"] eps Unavailable None ["quarter_missing"] pe Unavailable None ["quarter_missing"] ps Unavailable None ["quarter_missing"]
+evo_st card 2025-12-31 sales Complete Some(565871000) [] eps Complete Some(1.54) [] pe Complete Some(12.68600555) [] ps Complete Some(6.89764109) []
+evo_st card 2026-03-31 sales Complete Some(513039000) [] eps Complete Some(1.26) [] pe Complete Some(15.50511789) [] ps Complete Some(7.58651969) []
+evo_st card 2026-06-30 sales Complete Some(517791000) [] eps Complete Some(1.27) [] pe Complete Some(15.38303035) [] ps Complete Some(7.4420392) []
+evo_st card 2026-09-30 sales Complete Some(526125000) [] eps Complete Some(1.29) [] pe Complete Some(15.14453375) [] ps Complete Some(7.02115553) []
+volv_a_st holdings basis Established
+volv_a_st holdings pe Complete Some(16.34565331) []
+volv_a_st holdings ps Complete Some(1.32890754) []
+volv_a_st holdings margin Complete Some(0.08132757) []
+volv_a_st holdings growth Complete Some(0.079798) []
+volv_a_st holdings business Unknown ["quarter_missing"] Some(true) Some(true) None
+volv_a_st holdings 2025-09-30 sales Complete Some(110692000000) [] eps Unavailable None ["quarter_missing"] pe  ps 
+volv_a_st holdings 2025-12-31 sales Complete Some(123803000000) [] eps Complete Some(4.73) [] pe  ps 
+volv_a_st holdings 2026-03-31 sales Complete Some(110765000000) [] eps Complete Some(4.09) [] pe  ps 
+volv_a_st holdings 2026-06-30 sales Complete Some(126273000000) [] eps Complete Some(5.1) [] pe  ps 
+volv_a_st holdings 2026-09-30 sales Complete Some(119525000000) [] eps Complete Some(5.29) [] pe  ps 
+volv_a_st card basis Established
+volv_a_st card pe Complete Some(16.34565331) []
+volv_a_st card ps Complete Some(1.32890754) []
+volv_a_st card margin Complete Some(0.08132757) []
+volv_a_st card growth Complete Some(0.079798) []
+volv_a_st card business Unknown ["quarter_missing"] Some(true) Some(true) None
+volv_a_st card 2025-06-30 sales Unavailable None ["quarter_missing"] eps Complete Some(3.64) [] pe Complete Some(21.56593407) [] ps Unavailable None ["quarter_missing"]
+volv_a_st card 2025-09-30 sales Complete Some(110692000000) [] eps Unavailable None ["quarter_missing"] pe Unavailable None ["quarter_missing"] ps Unavailable None ["quarter_shares_missing"]
+volv_a_st card 2025-12-31 sales Complete Some(123803000000) [] eps Complete Some(4.73) [] pe Complete Some(16.5961945) [] ps Complete Some(1.28906812) []
+volv_a_st card 2026-03-31 sales Complete Some(110765000000) [] eps Complete Some(4.09) [] pe Complete Some(19.19315403) [] ps Complete Some(1.4408026) []
+volv_a_st card 2026-06-30 sales Complete Some(126273000000) [] eps Complete Some(5.1) [] pe Complete Some(15.39215686) [] ps Complete Some(1.26385292) []
+volv_a_st card 2026-09-30 sales Complete Some(119525000000) [] eps Complete Some(5.29) [] pe Complete Some(14.83931947) [] ps Complete Some(1.33520602) []
+volv_b_st holdings basis Established
+volv_b_st holdings pe Complete Some(16.29880302) []
+volv_b_st holdings ps Complete Some(1.3250986) []
+volv_b_st holdings margin Complete Some(0.08132757) []
+volv_b_st holdings growth Complete Some(0.079798) []
+volv_b_st holdings business Unknown ["quarter_missing"] Some(true) Some(true) None
+volv_b_st holdings 2025-09-30 sales Complete Some(110692000000) [] eps Unavailable None ["quarter_missing"] pe  ps 
+volv_b_st holdings 2025-12-31 sales Complete Some(123803000000) [] eps Complete Some(4.73) [] pe  ps 
+volv_b_st holdings 2026-03-31 sales Complete Some(110765000000) [] eps Complete Some(4.09) [] pe  ps 
+volv_b_st holdings 2026-06-30 sales Complete Some(126273000000) [] eps Complete Some(5.1) [] pe  ps 
+volv_b_st holdings 2026-09-30 sales Complete Some(119525000000) [] eps Complete Some(5.29) [] pe  ps 
+volv_b_st card basis Established
+volv_b_st card pe Complete Some(16.29880302) []
+volv_b_st card ps Complete Some(1.3250986) []
+volv_b_st card margin Complete Some(0.08132757) []
+volv_b_st card growth Complete Some(0.079798) []
+volv_b_st card business Unknown ["quarter_missing"] Some(true) Some(true) None
+volv_b_st card 2025-06-30 sales Unavailable None ["quarter_missing"] eps Complete Some(3.64) [] pe Complete Some(21.5041213) [] ps Unavailable None ["quarter_missing"]
+volv_b_st card 2025-09-30 sales Complete Some(110692000000) [] eps Unavailable None ["quarter_missing"] pe Unavailable None ["quarter_missing"] ps Unavailable None ["quarter_shares_missing"]
+volv_b_st card 2025-12-31 sales Complete Some(123803000000) [] eps Complete Some(4.73) [] pe Complete Some(16.54862612) [] ps Complete Some(1.28537336) []
+volv_b_st card 2026-03-31 sales Complete Some(110765000000) [] eps Complete Some(4.09) [] pe Complete Some(19.13814218) [] ps Complete Some(1.43667294) []
+volv_b_st card 2026-06-30 sales Complete Some(126273000000) [] eps Complete Some(5.1) [] pe Complete Some(15.34803951) [] ps Complete Some(1.26023044) []
+volv_b_st card 2026-09-30 sales Complete Some(119525000000) [] eps Complete Some(5.29) [] pe Complete Some(14.79678668) [] ps Complete Some(1.33137903) []
+tsm holdings basis Established
+tsm holdings pe Unavailable None ["fx_unavailable"]
+tsm holdings ps Unavailable None ["fx_unavailable"]
+tsm holdings margin Complete Some(0.51115562) []
+tsm holdings growth Complete Some(0.50946139) []
+tsm holdings business Intact [] Some(true) Some(true) Some(true)
+tsm holdings 2025-09-30 sales Complete Some(989918000000) [] eps Complete Some(87.2) [] pe  ps 
+tsm holdings 2025-12-31 sales Complete Some(1046090449000) [] eps Complete Some(97.5) [] pe  ps 
+tsm holdings 2026-03-31 sales Complete Some(1134103440000) [] eps Complete Some(110.4) [] pe  ps 
+tsm holdings 2026-06-30 sales Complete Some(1270380250000) [] eps Complete Some(136.25) [] pe  ps 
+tsm holdings 2026-09-30 sales Complete Some(1494243000000) [] eps Complete Some(147.125773) [] pe  ps 
+tsm card basis Established
+tsm card pe Unavailable None ["fx_unavailable"]
+tsm card ps Unavailable None ["fx_unavailable"]
+tsm card margin Complete Some(0.51115562) []
+tsm card growth Complete Some(0.50946139) []
+tsm card business Intact [] Some(true) Some(true) Some(true)
+tsm card 2025-09-30 sales Complete Some(989918000000) [] eps Complete Some(87.2) [] pe Unavailable None ["fx_unavailable"] ps Unavailable None ["fx_unavailable"]
+tsm card 2025-12-31 sales Complete Some(1046090449000) [] eps Complete Some(97.5) [] pe Unavailable None ["fx_unavailable"] ps Unavailable None ["fx_unavailable"]
+tsm card 2026-03-31 sales Complete Some(1134103440000) [] eps Complete Some(110.4) [] pe Unavailable None ["fx_unavailable"] ps Unavailable None ["fx_unavailable"]
+tsm card 2026-06-30 sales Complete Some(1270380250000) [] eps Complete Some(136.25) [] pe Unavailable None ["fx_unavailable"] ps Unavailable None ["fx_unavailable"]
+tsm card 2026-09-30 sales Complete Some(1494243000000) [] eps Complete Some(147.125773) [] pe Unavailable None ["fx_unavailable"] ps Unavailable None ["fx_unavailable"]
+orly holdings basis Established
+orly holdings pe Complete Some(28.40030647) []
+orly holdings ps Approximate Some(4.06712098) ["ttm_from_three_quarters"]
+orly holdings margin Approximate Some(0.13878248) ["ttm_from_three_quarters"]
+orly holdings growth Unavailable None ["quarter_missing"]
+orly holdings business Unknown ["quarter_missing"] Some(true) None Some(true)
+orly holdings 2025-09-30 sales Complete Some(4705696000) [] eps Complete Some(0.85) [] pe  ps 
+orly holdings 2025-12-31 sales Complete Some(4414314000) [] eps Complete Some(0.71) [] pe  ps 
+orly holdings 2026-03-31 sales Complete Some(4560539000) [] eps Complete Some(0.72) [] pe  ps 
+orly holdings 2026-06-30 sales Complete Some(4892013000) [] eps Complete Some(0.86) [] pe  ps 
+orly holdings 2026-09-30 sales Unavailable None ["quarter_missing"] eps Complete Some(0.97) [] pe  ps 
+orly card basis Established
+orly card pe Complete Some(28.40030647) []
+orly card ps Approximate Some(4.06712098) ["ttm_from_three_quarters"]
+orly card margin Approximate Some(0.13878248) ["ttm_from_three_quarters"]
+orly card growth Unavailable None ["quarter_missing"]
+orly card business Unknown ["quarter_missing"] Some(true) None Some(true)
+orly card 2025-06-30 sales Complete Some(4525058000) [] eps Unavailable None ["quarter_missing"] pe Unavailable None ["quarter_missing"] ps Unavailable None ["quarter_shares_missing"]
+orly card 2025-09-30 sales Complete Some(4705696000) [] eps Complete Some(0.85) [] pe Complete Some(27.23088208) [] ps Complete Some(4.19425729) []
+orly card 2025-12-31 sales Complete Some(4414314000) [] eps Complete Some(0.71) [] pe Complete Some(32.60035179) [] ps Complete Some(4.44865074) []
+orly card 2026-03-31 sales Complete Some(4560539000) [] eps Complete Some(0.72) [] pe Complete Some(32.14756913) [] ps Complete Some(4.27604846) []
+orly card 2026-06-30 sales Complete Some(4892013000) [] eps Complete Some(0.86) [] pe Complete Some(26.91424392) [] ps Complete Some(3.92176958) []
+orly card 2026-09-30 sales Unavailable None ["quarter_missing"] eps Complete Some(0.97) [] pe Complete Some(23.86211317) [] ps Unavailable None ["quarter_missing"]
