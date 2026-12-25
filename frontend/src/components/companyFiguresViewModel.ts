@@ -85,7 +85,7 @@ export const COMPANY_FIGURE_REASON_TEXT: Record<FigureReasonCode, string> = {
   unit_ratio_unclear:
     "Could not check what one listing unit represents: price, equity and share count do not agree",
   unit_share_counts_differ:
-    "Could not check what one listing unit represents: the diluted and ordinary share counts differ too much",
+    "Could not check what one listing unit represents: the reported share counts do not agree",
 };
 
 export function companyFigureReason(reason: FigureReason): string {
