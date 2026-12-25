@@ -633,3 +633,18 @@ fn the_recorded_answer_fits_the_earlier_count_almost_exactly() {
         assert_eq!(company.run().share_basis.state, state, "{factor}");
     }
 }
+
+#[test]
+fn both_counts_changing_unit_in_the_latest_quarter_blocks_the_ratios() {
+    // The two counts agree with each other, only the earlier quarter reveals the change.
+    let mut company = Company::msft();
+    restore_old_series(&mut company, dec!(1));
+    let end = "2026-09-30";
+    for metric in [Metric::OrdinaryShares, Metric::DilutedShares] {
+        let count = company.at(metric, end) * dec!(5);
+        company.set(metric, PeriodType::Quarter, end, count);
+    }
+    let eps = company.at(Metric::DilutedEps, end) / dec!(5);
+    company.set(Metric::DilutedEps, PeriodType::Quarter, end, eps);
+    blank(&company, "unit_share_counts_differ");
+}
