@@ -60,8 +60,32 @@ export const COMPANY_FIGURE_REASON_TEXT: Record<FigureReasonCode, string> = {
   quarter_fx_too_old:
     "The exchange rate is more than five weekdays older than the quarter end",
   loss_quarter: "The quarter’s earnings are zero or negative",
-  quarter_shares_missing: "No diluted share count was reported for the quarter",
+  quarter_shares_missing: "No share count was reported for the quarter",
   quarter_currency_missing: "The quarter’s figures carry no report currency",
+  sales_from_operating_revenue:
+    "Sales are operating revenue; total revenue was not available",
+  share_count_undiluted:
+    "Uses the ordinary share count, without stock options and similar rights",
+  listing_unit_mismatch_estimated:
+    "One listing unit seems to represent a different number of reported shares; approximate ratio",
+  unit_quarter_too_old:
+    "Could not check what one listing unit represents: the latest quarter is too old",
+  unit_split_since_quarter:
+    "Could not check what one listing unit represents: a share split occurred after the latest quarter",
+  unit_equity_missing:
+    "Could not check what one listing unit represents: the previous quarter’s equity is missing",
+  unit_equity_not_positive:
+    "Could not check what one listing unit represents: reported equity is zero or negative",
+  unit_share_count_missing:
+    "Could not check what one listing unit represents: the latest quarter has no share count",
+  unit_close_missing:
+    "Could not check what one listing unit represents: no usable close near the quarter end",
+  unit_rate_missing:
+    "Could not check what one listing unit represents: no exchange rate near the quarter end",
+  unit_ratio_unclear:
+    "Could not check what one listing unit represents: price, equity and share count do not agree",
+  unit_share_counts_differ:
+    "Could not check what one listing unit represents: the diluted and ordinary share counts differ too much",
 };
 
 export function companyFigureReason(reason: FigureReason): string {

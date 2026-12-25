@@ -220,7 +220,9 @@ fn grid_groups(check: &ReplayChecks, window: RecentWindow) -> Vec<String> {
     groups
 }
 
-fn observed_company_pair(instrument: &ReplayInstrument, date: NaiveDate) -> bool {
+/// Counts reported EPS only. Earnings built from substitute figures are not included,
+/// so few pairs here do not mean that the app lacks usable earnings.
+fn reported_eps_pair(instrument: &ReplayInstrument, date: NaiveDate) -> bool {
     let mut ends: Vec<_> = instrument
         .observed_eps
         .iter()
@@ -361,8 +363,8 @@ pub fn run(
                     report.reject_universe(window, "no_computable_long_history_check");
                     continue;
                 }
-                if observed_company_pair(instrument, date) {
-                    *report.company_pairs.entry(window.as_str()).or_default() += 1;
+                if reported_eps_pair(instrument, date) {
+                    *report.reported_eps_pairs.entry(window.as_str()).or_default() += 1;
                 }
                 let observation = Observation {
                     instrument: instrument.key,

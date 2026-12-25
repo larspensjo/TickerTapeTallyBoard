@@ -245,6 +245,8 @@ const SOURCE_REASONS: Record<string, string> = {
   ambiguous: "More than one company matches",
   security_type_unknown: "Security type could not be established",
   no_quarterly_data: "No quarterly figures returned",
+  figures_incomplete:
+    "The latest answer left out figures the app needs, so some values may be missing",
   provider_unavailable: "Provider unavailable",
   rate_limited: "Provider rate limit reached",
   not_listed: "Symbol is not listed",

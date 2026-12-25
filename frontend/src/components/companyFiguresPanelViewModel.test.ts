@@ -302,6 +302,15 @@ describe("company figures panel", () => {
       candidates: ["A.ST — Company A"],
     });
   });
+  it("says when a successful answer left out needed figures", () => {
+    const source = instrumentFundamentals().source;
+    source.last_attempt_reason = "figures_incomplete";
+    expect(fundamentalsSourceView(source)).toMatchObject({
+      outcome: "Figures updated",
+      reason:
+        "The latest answer left out figures the app needs, so some values may be missing",
+    });
+  });
   it("names security types in plain words", () => {
     const source = instrumentFundamentals().source;
     for (const [type, label] of [

@@ -179,6 +179,13 @@ async fn offline_query_only_demo_endpoints_expose_every_figure_state_and_source_
                 );
                 assert_eq!(f["profit_margin"]["certainty"], "complete");
             }
+            "BRIM" => {
+                // Only the substitute figures, verified without a market value.
+                assert_eq!(f["share_basis"]["state"], "established");
+                assert_eq!(f["pe"]["reasons"][0]["code"], "loss_making");
+                assert_eq!(f["ps"]["certainty"], "approximate");
+                assert_eq!(f["ps"]["reasons"][0]["code"], "share_count_undiluted");
+            }
             _ => {}
         }
     }

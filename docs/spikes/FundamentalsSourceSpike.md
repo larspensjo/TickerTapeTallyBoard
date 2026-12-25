@@ -460,8 +460,10 @@ EVO's P/S shows no sign of the roughly 11× currency error.
 | Ref | Parameter | Value |
 |---|---|---|
 | S1 | Timeseries request types | the 15 types listed under S1 plus `annualDilutedNIAvailtoComStockholders`; `period1` 2015-01-01 |
+| S1 | Added 2026-12-25 | `quarterlyOperatingRevenue`, `annualOperatingRevenue`, `quarterlyCommonStockEquity`, `quarterlyPbRatio`; Yahoo no longer fills total revenue, diluted EPS, diluted shares or market value |
 | S1 | Net income measure for EPS derivation, consistency and margin | `DilutedNIAvailtoComStockholders`, fallback `NetIncomeCommonStockholders` |
-| S1/S7 | Share series for P/S and evidence | `quarterlyDilutedAverageShares` (latest window quarter that has it) |
+| S1/S7 | Share series for P/S and evidence | `quarterlyDilutedAverageShares` (latest window quarter that has it); since 2026-12-25 `quarterlyOrdinarySharesNumber` when it covers more of the window, marked approximate |
+| S7 | Unit evidence without a recent market value | price-to-book × previous quarter's common equity ÷ (quarter-end close × ordinary shares × FX), accepted at 0.95–1.05. Measured on 20 one-to-one listings over 76 quarters: 0.970–1.025 for 75, one at 1.134. TSMC 0.194–0.201, Alibaba 0.122–0.130, Toyota 0.095–0.108 |
 | S2 | Latest-quarter maximum age | 200 days |
 | S3 | Exact subtraction | revenue, and the chosen net income measure where its annual type is the same measure; annual period ending on a stored slot with the other three quarters present; never EPS |
 | S3 | Trailing series | cross-check only |

@@ -67,7 +67,19 @@ export type FigureReasonCode =
   | "quarter_fx_too_old"
   | "loss_quarter"
   | "quarter_shares_missing"
-  | "quarter_currency_missing";
+  | "quarter_currency_missing"
+  | "sales_from_operating_revenue"
+  | "share_count_undiluted"
+  | "listing_unit_mismatch_estimated"
+  | "unit_quarter_too_old"
+  | "unit_split_since_quarter"
+  | "unit_equity_missing"
+  | "unit_equity_not_positive"
+  | "unit_share_count_missing"
+  | "unit_close_missing"
+  | "unit_rate_missing"
+  | "unit_ratio_unclear"
+  | "unit_share_counts_differ";
 export interface FigureReason {
   code: FigureReasonCode;
   detail?: string;

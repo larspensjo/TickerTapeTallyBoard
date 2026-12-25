@@ -253,16 +253,16 @@ async fn buy_more_returns_use_closes_independently_of_trade_price() {
 }
 
 #[tokio::test]
-async fn company_pairs_require_recent_latest_and_same_month_one_year_earlier() {
+async fn reported_eps_pairs_require_recent_latest_and_same_month_one_year_earlier() {
     let today = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
     let mut inputs = fixture(true).await;
     let i = &mut inputs[0];
     let latest = NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
     let prior = NaiveDate::from_ymd_opt(2025, 9, 30).unwrap();
     i.observed_eps = vec![(prior, today), (latest, today)];
-    assert!(observed_company_pair(i, today));
-    assert!(!observed_company_pair(i, today - Duration::days(1)));
-    assert!(!observed_company_pair(i, latest + Duration::days(201)));
+    assert!(reported_eps_pair(i, today));
+    assert!(!reported_eps_pair(i, today - Duration::days(1)));
+    assert!(!reported_eps_pair(i, latest + Duration::days(201)));
     i.observed_eps[0].0 = NaiveDate::from_ymd_opt(2025, 8, 31).unwrap();
-    assert!(!observed_company_pair(i, today));
+    assert!(!reported_eps_pair(i, today));
 }

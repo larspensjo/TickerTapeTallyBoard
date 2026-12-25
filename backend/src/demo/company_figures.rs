@@ -25,6 +25,7 @@ pub(super) enum FigureCase {
     Fund,
     NoSource,
     RecentListing,
+    /// Reports only the figures Yahoo still sends, without a market value.
     WeakeningLoss,
 }
 
@@ -140,6 +141,16 @@ fn figure_captures(
                 if case == FigureCase::ForeignReports && n == 0 && metric == Metric::DilutedShares {
                     continue;
                 }
+                let metric = match metric {
+                    Metric::DilutedEps if case == FigureCase::WeakeningLoss => continue,
+                    Metric::Revenue if case == FigureCase::WeakeningLoss => {
+                        Metric::OperatingRevenue
+                    }
+                    Metric::DilutedShares if case == FigureCase::WeakeningLoss => {
+                        Metric::OrdinaryShares
+                    }
+                    metric => metric,
+                };
                 values.push(FundamentalValue {
                     period_type: PeriodType::Quarter,
                     period_end,
@@ -149,6 +160,31 @@ fn figure_captures(
                 });
             }
         }
+    }
+    if case == FigureCase::WeakeningLoss {
+        let previous = month_end(latest.checked_sub_months(Months::new(3)).unwrap())
+            .expect("supported demo quarter end");
+        let close = data
+            .prices
+            .iter()
+            .filter(|p| p.instrument_index == index && p.date <= latest)
+            .max_by_key(|p| p.date)
+            .expect("demo close at the quarter end")
+            .close;
+        // One hundred shares trading at twice the previous quarter's equity.
+        for (metric, period_end, value) in [
+            (Metric::CommonEquity, previous, close * dec!(50)),
+            (Metric::PriceToBook, latest, dec!(2)),
+        ] {
+            values.push(FundamentalValue {
+                period_type: PeriodType::Evidence,
+                period_end,
+                metric,
+                value,
+                currency: Some(currency.into()),
+            });
+        }
+    } else if status == LinkStatus::Usable {
         let price = data
             .prices
             .iter()

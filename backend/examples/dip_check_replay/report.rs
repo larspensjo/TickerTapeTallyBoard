@@ -71,7 +71,7 @@ pub struct Report {
     pub exclusions: BTreeMap<(&'static str, usize, &'static str), usize>,
     pub buy_exclusions: BTreeMap<(&'static str, usize, &'static str), usize>,
     universe_exclusions: BTreeMap<(&'static str, &'static str), usize>,
-    pub company_pairs: BTreeMap<&'static str, usize>,
+    pub reported_eps_pairs: BTreeMap<&'static str, usize>,
 }
 
 fn value(value: Option<Decimal>) -> String {
@@ -192,9 +192,9 @@ impl Report {
                 CALIBRATION_MIN_INSTRUMENTS.saturating_sub(size.flagged_instruments),CALIBRATION_MIN_WEEKS.saturating_sub(size.flagged_weeks),outcome.as_str()).unwrap();
             writeln!(
                 out,
-                "window={} observed_company_pairs_not_point_in_time={} replayable_company_checks=0",
+                "window={} reported_eps_pairs_not_point_in_time={} replayable_company_checks=0",
                 window.as_str(),
-                self.company_pairs
+                self.reported_eps_pairs
                     .get(window.as_str())
                     .copied()
                     .unwrap_or(0)
