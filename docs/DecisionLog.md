@@ -923,3 +923,8 @@ Consequences: Manual entry still requires the security's currency.
 Decision: Morgan Stanley's product site supplies prices for JE00BJ7HNC92 only, on days without a Nasdaq close, and only when its ISIN, currency and price level check out. After Nasdaq's first unanswered price request, a refresh asks it for no more prices.
 Context: Nasdaq stopped answering the app, and no other source that allows it covers this certificate.
 Consequences: Backup prices are the market maker's last quotes, not official closes; the feed is undocumented and for personal use, so it needs a new check before any distribution.
+
+## 2026-12-25 - Company ratios may use substitute figures — refines 2026-11-08 Company Figures Follow Fixed Certainty Rules
+Decision: Without a recent market value, Yahoo's quarter-end price-to-book with reported equity may verify the share unit, only for the share count it was checked with. Operating revenue may replace total revenue, and ordinary shares diluted shares, always marked approximate and never mixed within one calculation.
+Context: Yahoo stopped sending total revenue, diluted EPS, diluted shares and market value.
+Consequences: The provider's ratio is evidence only and is never displayed. P/E reads slightly low for companies with many share options, and some foreign receipts stay blank.
